@@ -47,7 +47,9 @@ def main():
         subprocess.run(["sh", "tools/mkhdisk.sh", disk, "33554432",
                         options.runtime, root / "EMUCON.TOS", root / "PBENCH.CFG"],
                        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-        command = ["hatari", "--tos", options.rom.resolve(), "--machine", "falcon",
+        # Hatari's 24-bit Falcon bus aliases the high kernel window onto
+        # physical memory when NatFeats reads the supervisor stack.
+        command = ["hatari", "--tos", options.rom.resolve(), "--machine", "falcon", "--addr24", "on",
                    "--cpulevel", level, "--memsize", "14", "--dsp", "none",
                    "--sound", "off", "--mmu", "on", "--monitor", "vga",
                    "--ide-master", disk, "--fpu", fpu, "--fpu-softfloat", "true",
