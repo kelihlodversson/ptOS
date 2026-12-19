@@ -11,8 +11,10 @@ typedef struct {
     LONG screen_bytes;
     struct vdi_surface *surface;
     struct vdi_surface *paint_source, *paint_surface;
-    ULONG paint_owner, paint_revision;
+    ULONG paint_owner, paint_revision, started_revision;
     int paint_fd;
+    BOOL paint_ready;
+    WORD paint_width, paint_height;
     WORD surface_width, surface_height;
 } AES_DESKTOP_STATE;
 #endif

@@ -60,7 +60,7 @@ struct vdi_render_context {
 static struct vdi_render_context display_context;
 static int surface_fd, surface_window;
 static unsigned surface_count;
-static BOOL background_replaced;
+static BOOL background_replaced, replace_background_during_paint, contend_during_paint;
 static WORD (*render_pixels(void))[160]
 {
     if (!display_context.depth) return image;
@@ -678,6 +678,10 @@ int32_t vdi_context_end(VDI_RENDER_CONTEXT *context, int32_t token)
     VDI_SURFACE *surface;
     if (!context || token <= 0 || (unsigned)token != context->depth) return EACCDN;
     surface = context->scope[--context->depth];
+    if (context->paint[context->depth]) {
+        if (replace_background_during_paint) background_replaced = TRUE;
+        if (contend_during_paint) foreign_display = TRUE;
+    }
     if (surface->format != CDIS_INVERT_MASK_LE) scopes_closed++;
     aes_vdi_surface_unmap(surface);
     return E_OK;
@@ -1423,14 +1427,20 @@ static int desktop_drawing_checks(void)
     VERIFY(retained && surface_count == 1);
     for (y = 0; y < 120; y++) for (x = 0; x < 160; x++)
         VERIFY(retained->pixels[y][x] == 3 && image[y][x] == saved[y][x]);
-    background_state |= 2; background_replaced = TRUE;
+    background_state |= 2; replace_background_during_paint = TRUE;
     VERIFY(aes_desktop_dispatch(&aes_global,FALSE) == E_OK && background_state == 3 && !nesting);
-    VERIFY(aes_app_context(&aes_global)->desktop.surface == retained && surface_count == 1);
-    background_replaced = FALSE;
+    VERIFY(background_replaced && aes_app_context(&aes_global)->desktop.surface == retained && surface_count == 1);
+    replace_background_during_paint = background_replaced = FALSE;
     draw_error = TRUE;
     VERIFY(aes_desktop_dispatch(&aes_global,FALSE) == EACCDN && background_state == 3 && !nesting);
     draw_error = FALSE;
-    VERIFY(aes_desktop_dispatch(&aes_global,FALSE) == E_OK && background_state == 1 && !nesting);
+    contend_during_paint = TRUE;
+    before = scopes_opened;
+    VERIFY(aes_desktop_dispatch(&aes_global,TRUE) == EAGAIN && background_state == 1 && !nesting);
+    VERIFY(aes_app_context(&aes_global)->desktop.surface == retained && surface_count == 2);
+    contend_during_paint = foreign_display = FALSE;
+    VERIFY(aes_desktop_dispatch(&aes_global,TRUE) == E_OK && background_state == 1 && !nesting);
+    VERIFY(scopes_opened == before+1 && surface_count == 1);
     retained = aes_app_context(&aes_global)->desktop.surface;
     background_state |= 2; layer_error = TRUE; display_width = 159;
     VERIFY(aes_desktop_dispatch(&aes_global,FALSE) == EACCDN && background_state == 3 && !nesting);

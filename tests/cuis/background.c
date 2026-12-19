@@ -30,12 +30,28 @@ static int background_checks(void)
     CHECK(cuis_display_lock(a,1,0) == E_OK && cuis_background(a,3) == E_OK);
     CHECK(BGREG(a,0) == 1 && copied[0] == 0 && copied[1] == 0);
     CHECK(copied[2] == display_width && copied[3] == display_height && BGREG(a,1) == 0);
+#if CONF_WITH_CDIS_SURFACES
+    CHECK(cuis_window_service(CUIS_WINDOW_SURFACE,CUIS_REGION_BACKGROUND,0,0,0,CUIS_SURFACE_DRAWN) == E_OK);
+    CHECK(cuis_background(a,4) == E_OK && cuis_background(a,CUIS_BACKGROUND_PAINT_BEGIN) == E_OK);
+#endif
     CHECK(cuis_display_lock(a,0,0) == E_OK);
     run = &second; b = cuis_service(CUIS_SESSION_START,0); cb = *find_owner(run);
     CHECK(b >= 0 && cuis_background(a,2) == EACCDN);
     CHECK(cuis_display_lock(b,1,0) == E_OK);
     CHECK(test_surface_install(b,20) == E_OK);
     CHECK(cuis_background(b,1) == E_OK && background_front == cb && cb->background_next == ca);
+#if CONF_WITH_CDIS_SURFACES
+    CHECK(cuis_display_lock(b,0,0) == E_OK);
+    run = &first;
+    CHECK(cuis_display_lock(a,1,0) == E_OK);
+    CHECK(cuis_window_service(CUIS_WINDOW_SURFACE,CUIS_REGION_BACKGROUND,1,0,0,
+                             CUIS_SURFACE_BACKGROUND_PAINT) == E_CHNG);
+    CHECK(ca->background->image == &test_images[0] && background_front == cb);
+    CHECK(cuis_background(a,CUIS_BACKGROUND_PAINT_ABORT) == E_OK);
+    CHECK(cuis_display_lock(a,0,0) == E_OK);
+    run = &second;
+    CHECK(cuis_display_lock(b,1,0) == E_OK);
+#endif
     CHECK(cuis_background(b,3) == E_OK);
     window = cuis_window_service(CUIS_WINDOW_CREATE,10,30,100,80,0);
     CHECK(window >= 0 && cuis_window_service(CUIS_WINDOW_OUTSET,window,2,2,0,0) == E_OK);

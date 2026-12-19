@@ -59,8 +59,8 @@ typedef char CUIS_RECT_LAYOUT[sizeof(CUIS_RECT) == 16 ? 1 : -1];
 #define CUIS_POINTER_STYLE 58UL
 #define CUIS_WINDOW_AT 59UL
 #define CUIS_BACKGROUND 60UL
-/* Claim pending background damage under the display grant and abort the
- * claim from the painting thread. Publishing a completed image settles it. */
+/* Claim pending background damage under the display grant. The painter
+ * can abort without the grant. Publishing a completed image settles it. */
 #define CUIS_BACKGROUND_PAINT_BEGIN 5UL
 #define CUIS_BACKGROUND_PAINT_ABORT 6UL
 #define CUIS_DISPLAY_INFO 62UL

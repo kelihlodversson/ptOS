@@ -81,6 +81,7 @@ static void discard_desktop_paint(AES_DESKTOP_STATE *retained)
     int fd;
 
     /* A later dispatcher may finish cleanup if this thread exits. */
+    __atomic_store_n(&retained->paint_ready,FALSE,__ATOMIC_RELEASE);
     retained->paint_source = NULL;
     aes_vdi_surface_unmap(surface);
     surface = retained->paint_surface;
@@ -90,6 +91,12 @@ static void discard_desktop_paint(AES_DESKTOP_STATE *retained)
     retained->paint_fd = -1;
     if (fd >= 0) aes_vdi_surface_close(fd);
     __atomic_store_n(&retained->paint_owner,0,__ATOMIC_RELEASE);
+}
+
+static void own_desktop_paint(AES_DESKTOP_STATE *retained)
+{
+    ULONG tid = aes_redraw_tid();
+    __atomic_store_n(&retained->paint_owner,tid ? tid : UINT32_MAX,__ATOMIC_RELEASE);
 }
 
 static BOOL desktop_painting(AES_APP_CONTEXT *app)
@@ -181,6 +188,51 @@ WORD aes_desktop_region(BOOL first, GRECT *rect, AESGLOBAL *global)
     } else rect->g_x = rect->g_y = rect->g_w = rect->g_h = 0;
     return 1;
 }
+static LONG publish_desktop(AES_APP_CONTEXT *app, AESGLOBAL *global, LONG session)
+{
+    AES_DESKTOP_STATE *retained = &app->desktop;
+    VDI_SURFACE *old = NULL;
+    GRECT current;
+    LONG result = cuis_call6(CUIS_DISPLAY_LOCK,session,1,0,0,0,0);
+
+    /* A busy display keeps the finished image for the next dispatch. */
+    if (result != E_OK) return result;
+    if (!__atomic_load_n(&retained->paint_ready,__ATOMIC_ACQUIRE)) {
+        /* A peer settled the completed paint while this thread waited. */
+        (void)cuis_call6(CUIS_DISPLAY_LOCK,session,0,0,0,0,0);
+        return E_OK;
+    }
+    if (aes_frames_suspended(global)) result = EAGAIN;
+    else if (retained->started_revision != retained->paint_revision ||
+        !aes_desktop_geometry(&current,FALSE,global) ||
+        current.g_w != retained->paint_width || current.g_h != retained->paint_height) result = E_CHNG;
+    else result = cuis_call6(CUIS_WINDOW_SURFACE,CUIS_REGION_BACKGROUND,retained->paint_fd,0,0,
+                             CUIS_SURFACE_BACKGROUND_PAINT,0);
+    if (result == EAGAIN) {
+        (void)cuis_call6(CUIS_DISPLAY_LOCK,session,0,0,0,0,0);
+        return result;
+    }
+    own_desktop_paint(retained);
+    __atomic_store_n(&retained->paint_ready,FALSE,__ATOMIC_RELEASE);
+    if (result == E_OK) {
+        old = retained->surface;
+        retained->surface = retained->paint_surface;
+        retained->paint_surface = NULL;
+        retained->surface_width = retained->paint_width;
+        retained->surface_height = retained->paint_height;
+        vdi_context_revoke_surface(app->graphics.render_context,old);
+    } else (void)cuis_call6(CUIS_BACKGROUND,session,CUIS_BACKGROUND_PAINT_ABORT,0,0,0,0);
+    (void)cuis_call6(CUIS_DISPLAY_LOCK,session,0,0,0,0,0);
+    aes_vdi_surface_unmap(old);
+    discard_desktop_paint(retained);
+#if CONF_WITH_X32_DESKTOP_TEST
+    if (result == E_OK) aes_gemdos_call(9,(uintptr_t)"x32 desktop CDIS background mapped\r\n",0,0);
+#endif
+    /* A different background or display geometry may have become current
+     * while painting. Discard its stale candidate and continue the wait. */
+    return result == E_CHNG ? E_OK : result;
+}
+
 LONG aes_desktop_dispatch(AESGLOBAL *global, BOOL polling)
 {
     AES_APP_CONTEXT *app;
@@ -188,9 +240,7 @@ LONG aes_desktop_dispatch(AESGLOBAL *global, BOOL polling)
     LONG session = aes_application_session(global), status, result, token;
     OBJECT fallback = { NIL,NIL,NIL,G_BOX,LASTOB,NORMAL,{ 0x00001143L },0,0,0,0 };
     OBJECT *tree;
-    VDI_SURFACE *old = NULL;
-    GRECT full, current;
-    ULONG revision, tid;
+    GRECT full;
     WORD root;
 
     if (session < 0) return session;
@@ -200,6 +250,7 @@ LONG aes_desktop_dispatch(AESGLOBAL *global, BOOL polling)
     /* A timer poll inside an explicit update can leave the background for
      * the next wait, after the caller has released its outer grant. */
     if (polling && app->windows.update_depth && app->windows.redraw_owner_tid == aes_redraw_tid()) return E_OK;
+    if (__atomic_load_n(&retained->paint_ready,__ATOMIC_ACQUIRE)) return publish_desktop(app,global,session);
     status = cuis_call6(CUIS_BACKGROUND,session,2,0,0,0,0);
     if (status < 0) return status;
     if ((status & 3) != 3) return E_OK;
@@ -218,13 +269,14 @@ LONG aes_desktop_dispatch(AESGLOBAL *global, BOOL polling)
     }
     tree = retained->tree;
     root = retained->root;
-    revision = retained->paint_revision;
+    retained->started_revision = retained->paint_revision;
+    retained->paint_width = full.g_w;
+    retained->paint_height = full.g_h;
     retained->paint_source = retained->surface_width == full.g_w && retained->surface_height == full.g_h ?
                              retained->surface : NULL;
     if (retained->paint_source) vdi_surface_retain(retained->paint_source);
     retained->paint_fd = -1;
-    tid = aes_redraw_tid();
-    __atomic_store_n(&retained->paint_owner,tid ? tid : UINT32_MAX,__ATOMIC_RELEASE);
+    own_desktop_paint(retained);
     (void)cuis_call6(CUIS_DISPLAY_LOCK,session,0,0,0,0,0);
 
     if (!tree && !aes_classic_desktop_address(global)) {
@@ -241,35 +293,13 @@ LONG aes_desktop_dispatch(AESGLOBAL *global, BOOL polling)
             if (vdi_context_end(app->graphics.render_context,token) != E_OK || !drawn) result = EACCDN;
         }
     }
-    if (result == E_OK) {
-        result = cuis_call6(CUIS_DISPLAY_LOCK,session,1,!polling,0,0,0);
-        if (result == EACCDN && aes_application_session(global) == session) result = EAGAIN;
-        if (result == E_OK) {
-            if (revision != retained->paint_revision || !aes_desktop_geometry(&current,FALSE,global) ||
-                current.g_w != full.g_w || current.g_h != full.g_h || aes_frames_suspended(global)) result = EAGAIN;
-            else result = cuis_call6(CUIS_WINDOW_SURFACE,CUIS_REGION_BACKGROUND,retained->paint_fd,0,0,
-                                     CUIS_SURFACE_BACKGROUND_PAINT,0);
-            if (result == E_OK) {
-                old = retained->surface;
-                retained->surface = retained->paint_surface;
-                retained->paint_surface = NULL;
-                retained->surface_width = full.g_w;
-                retained->surface_height = full.g_h;
-                vdi_context_revoke_surface(app->graphics.render_context,old);
-            }
-            (void)cuis_call6(CUIS_DISPLAY_LOCK,session,0,0,0,0,0);
-        }
-    }
-    if (result != E_OK)
+    if (result != E_OK) {
         (void)cuis_call6(CUIS_BACKGROUND,session,CUIS_BACKGROUND_PAINT_ABORT,0,0,0,0);
-    aes_vdi_surface_unmap(old);
-    discard_desktop_paint(retained);
-#if CONF_WITH_X32_DESKTOP_TEST
-    if (result == E_OK) aes_gemdos_call(9,(uintptr_t)"x32 desktop CDIS background mapped\r\n",0,0);
-#endif
-    /* A different background may have become visible during the paint.
-     * Leave the damage pending without interrupting the application's wait. */
-    return result == E_CHNG ? E_OK : result;
+        discard_desktop_paint(retained);
+        return result;
+    }
+    __atomic_store_n(&retained->paint_ready,TRUE,__ATOMIC_RELEASE);
+    return publish_desktop(app,global,session);
 }
 /* Consume the prepared classic descriptor even when installation fails. */
 static WORD set_desktop(OBJECT *tree, void *classic, WORD root, AESGLOBAL *global)

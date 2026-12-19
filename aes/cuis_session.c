@@ -1067,7 +1067,6 @@ static LONG bind_surface(CUIS_CLIENT *client, UQUAD handle, UQUAD fd,
     if (options == CUIS_SURFACE_BACKGROUND_PAINT) {
         if (!owns_display(client)) result = EACCDN;
         else if (background_front != client || !client->background_paint) result = E_CHNG;
-        else if (client->background_paint_tid != kthread_tid(ksched_exit_thread(run))) result = EACCDN;
         if (result != E_OK) {
             cuis_input_unlock(flags);
             cdis_image_release(image);
@@ -1989,7 +1988,8 @@ LONG cuis_background(UQUAD handle, UQUAD action)
         1 | (client->background_dirty && !client->background_paint ? 2 : 0) : 0;
     else if (action == CUIS_BACKGROUND_PAINT_ABORT) {
         if (!client->background_paint ||
-            client->background_paint_tid != kthread_tid(ksched_exit_thread(run))) result = EACCDN;
+            (!owns_display(client) && client->background_paint_tid != kthread_tid(ksched_exit_thread(run))))
+            result = EACCDN;
         else {
             client->background_paint = FALSE;
             client->background_dirty = TRUE;
