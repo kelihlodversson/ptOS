@@ -96,6 +96,7 @@ Bindings share an existing filesystem instance, so U:/tmp, V:/ram and
 U:/Volumes/ram refer to the same files in the example.
 Within an attached volume catalogue, a mount covering an existing volume
 also covers its catalogue label and drive or partition alias in that view.
+Changing or rebinding that volume retires the attachment.
 
 The target must be an absolute directory pathname below U: with an existing
 parent. A mount covers an existing directory or supplies a virtual entry.

@@ -93,6 +93,10 @@ static UWORD second_attr = FA_SUBDIR | FA_HIDDEN;
 static const char *absolute_target = "/TARGET\\A";
 const struct ptos_xfs_mount *mint_fat_mount(void) { return &model_mount; }
 LONG mint_fat_check(const fcookie *cookie) { CHECK(cookie->fs); return E_OK; }
+#if CONF_WITH_XFS_BIO && CONF_WITH_VOLUMEFS
+static WORD invalidated_media = -1;
+BOOL xfs_bio_media_invalidated(WORD drive) { return drive == invalidated_media; }
+#endif
 
 #if XFS_BIO_PARTITION_SLOTS
 static BOOL private_media_present;
@@ -721,6 +725,43 @@ static long _cdecl volume_test_label(fcookie *cookie, char *out, int size)
     return strlcpy(out,label,size) < (size_t)size ? E_OK : ERANGE;
 }
 
+static void test_covered_volume_retirement(void)
+{
+    const XFS_JUNCTION_SOURCE catalogue = { .path = "V:/" };
+    const XFS_JUNCTION_SOURCE replacement = { .path = "C:/", .readonly = TRUE };
+    ULONG view, mount;
+    char cwd[32];
+
+    CHECK(xfs_bind_system_root(2,FALSE,NULL) == E_OK);
+    CHECK(xfs_attach_directory("U:/View",&catalogue,&view) == E_OK);
+    CHECK(xfs_attach_directory("U:/View/D",&replacement,&mount) == E_OK);
+    check_attachment_alias("U:/View/Shared Disk~D/A",2);
+    CHECK(xfs_do_chdir("U:/View/D") == E_OK);
+    CHECK(xfs_rebind_drive(3,&second_mount,4) == E_OK);
+    CHECK(xfs_detach_directory(mount) == EFILNF);
+    CHECK(xfs_getcwd(cwd,ROOTFS_DRIVE+1,sizeof(cwd),FALSE) == E_OK && !cwd[0]);
+    check_attachment_alias("U:/View/D/A",4);
+    CHECK(xfs_rebind_drive(3,&second_mount,3) == E_OK);
+    CHECK(xfs_attach_directory("U:/View/D",&replacement,&mount) == E_OK);
+    xfs_invalidate_block_drive(&second_mount,3);
+    CHECK(xfs_detach_directory(mount) == EFILNF);
+#if CONF_WITH_XFS_BIO
+    {
+        const XFS_JUNCTION_SOURCE other = { .path = "D:/", .readonly = TRUE };
+        XFS_RESOLVED target = {0};
+
+        CHECK(xfs_attach_directory("U:/View/C",&other,&mount) == E_OK);
+        invalidated_media = 2;
+        CHECK(xfs_resolve_path(run,"U:/View/C/A",XFS_STAT_PATH,FALSE,&target) == E_CHNG);
+        CHECK(xfs_detach_directory(mount) == EFILNF);
+        invalidated_media = -1;
+    }
+#endif
+    CHECK(xfs_detach_directory(view) == E_OK);
+    CHECK(xfs_do_chdir("U:/") == E_OK);
+    CHECK(xfs_unbind_drive(ROOTFS_DRIVE) == E_OK);
+}
+
 static void test_volume_paths(void)
 {
     static VOLUMEFS_REGISTRATION shared, cache;
@@ -773,6 +814,7 @@ static void test_volume_paths(void)
     CHECK(xfs_next_entry(&dir,name,sizeof(name),&entry) == ENMFIL);
     CHECK(xfs_close_directory(&dir) == E_OK);
 
+    test_covered_volume_retirement();
     CHECK(xfs_do_chdir("V:/shared disk~d/SUB") == E_OK && last_device == 3);
     CHECK(xfs_getcwd(name,drive,sizeof(name),FALSE) == E_OK && !strcmp(name,"\\Shared Disk~D\\SUB"));
     CHECK(xfs_do_getdir(name,drive) == E_OK && !strcmp(name,"\\D\\SUB"));

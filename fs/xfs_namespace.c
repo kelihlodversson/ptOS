@@ -192,8 +192,9 @@ typedef struct {
     XFS_DIRREF source, parent;
     UQUAD parent_id;
     XFS_VOLUME_ROUTE source_volume, parent_volume, covered_volume;
+    const struct ptos_xfs_mount *covered_provider;
     ULONG id, source_view, parent_view, source_generation, root_generation;
-    WORD source_alias;
+    WORD source_alias, covered_device;
     BOOL readonly, verify_alias;
     char short_name[13];
     char short_utf8[37];
@@ -280,6 +281,21 @@ static LONG junction_verify_alias(const XFS_DIRREF *parent, const char *name, UL
     return rc == EFILNF ? E_OK : rc;
 }
 
+#if CONF_WITH_VOLUMEFS
+static BOOL junction_covered_live(const XFS_JUNCTION *mount)
+{
+    if (!xfs_volume_live(&mount->covered_volume)) return FALSE;
+#if CONF_WITH_XFS_BIO
+    if (mount->covered_provider == mint_fat_mount()
+#if CONF_WITH_EXT2
+        || mount->covered_provider == ext2_mount()
+#endif
+        ) return !xfs_bio_media_invalidated(mount->covered_device);
+#endif
+    return TRUE;
+}
+#endif
+
 static BOOL junction_name_candidate(const XFS_JUNCTION *mount, const char *name)
 {
     return junction_name(mount, name) || mount->covered_volume.id ||
@@ -316,13 +332,19 @@ static LONG junction_find(const XFS_DIRREF *parent, ULONG view, const XFS_VOLUME
                 continue;
         }
         if (mount->parent_id != identity) continue;
+#if CONF_WITH_VOLUMEFS
+        if (mount->covered_volume.id && !junction_covered_live(mount)) {
+            (void)xfs_detach_directory(mount->id);
+            return E_CHNG;
+        }
+#endif
         if (junction_name(mount, name)) { *out = mount; break; }
 #if CONF_WITH_VOLUMEFS
         if (mount->covered_volume.id) {
             ULONG id = mount->id;
 
             if (catalogue_entry) {
-                if (mount->covered_volume.id == catalogue_entry && xfs_volume_live(&mount->covered_volume)) {
+                if (mount->covered_volume.id == catalogue_entry && junction_covered_live(mount)) {
                     *out = mount;
                     break;
                 }
@@ -351,6 +373,7 @@ static BOOL junction_live(const XFS_JUNCTION *mount)
            (mount->source_alias < 0 || mount->source_generation == xfs_aliases[mount->source_alias].generation)
 #if CONF_WITH_VOLUMEFS
            && xfs_volume_live(&mount->source_volume) && xfs_volume_live(&mount->parent_volume)
+           && junction_covered_live(mount)
 #endif
            ;
 }
@@ -425,7 +448,8 @@ static void junction_retire_alias(WORD alias)
         const XFS_JUNCTION *mount = junctions[i];
 
         if (mount && (alias == ROOTFS_DRIVE || mount->source_alias == alias ||
-                      mount->source_volume.id == alias + 1 || mount->parent_volume.id == alias + 1))
+                      mount->source_volume.id == alias + 1 || mount->parent_volume.id == alias + 1 ||
+                      mount->covered_volume.id == alias + 1))
             mask |= 1UL << i;
     }
     junction_retire(mask);
@@ -445,7 +469,9 @@ static void junction_retire_device(const struct ptos_xfs_mount *provider, WORD d
         const XFS_JUNCTION *mount = junctions[i];
 
         if (mount && (root || junction_on_device(&mount->source, provider, drive) ||
-                      junction_on_device(&mount->parent, provider, drive))) mask |= 1UL << i;
+                      junction_on_device(&mount->parent, provider, drive) ||
+                      (mount->covered_provider == provider && mount->covered_device == drive)))
+            mask |= 1UL << i;
     }
     junction_retire(mask);
 }
@@ -1663,7 +1689,7 @@ static LONG junction_component(XFS_RESOLVED *target, XFS_RESOLVED *shadow, char 
 
 static LONG junction_install(XFS_RESOLVED *target, XFS_RESOLVED *source, BOOL readonly,
                              const char *name, const char *alias, BOOL provider_alias,
-                             const XFS_VOLUME_ROUTE *covered, ULONG *id)
+                             const XFS_VOLUME_ROUTE *covered, const XFS_DIRREF *shadow, ULONG *id)
 {
     XFS_JUNCTION *mount;
     UQUAD identity;
@@ -1700,6 +1726,8 @@ static LONG junction_install(XFS_RESOLVED *target, XFS_RESOLVED *source, BOOL re
         .id = ++junction_serial, .source_view = source->view, .parent_view = target->view,
         .source_generation = source->binding.generation, .root_generation = target->binding.generation,
         .source_alias = source->drive,
+        .covered_provider = covered->id ? shadow->mount : NULL,
+        .covered_device = covered->id ? ptos_xfs_dir_cookie(shadow)->dev : -1,
         .readonly = readonly || junction_readonly(source->view),
         .verify_alias = provider_alias && strcmp(name, alias_utf8) && junction_case_sensitive(target->directory.mount)
     };
@@ -1729,7 +1757,7 @@ static LONG junction_prepare(const char *path, const XFS_JUNCTION_SOURCE *spec, 
     rc = xfs_resolve_path(run, path, XFS_NOFOLLOW_PATH, FALSE, shadow);
     if (!rc) rc = junction_component(target, shadow, alias, &name, &provider_alias, &covered);
     if (!rc) rc = junction_open_source(spec, source);
-    if (!rc) rc = junction_install(target, source, spec->readonly, name, alias, provider_alias, &covered, id);
+    if (!rc) rc = junction_install(target, source, spec->readonly, name, alias, provider_alias, &covered, &shadow->next, id);
     return rc;
 }
 
