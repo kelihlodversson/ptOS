@@ -35,6 +35,7 @@
 #define EINVFN      (-32L)
 #define EACCDN      (-36L)
 #define EIMBA       (-40L)
+#define ERANGE      (-64L)
 #define EINVAL      (-25L)
 #define EOPNOTSUPP  (-307L)
 
@@ -407,6 +408,24 @@ static void check_low_pipe_io(void)
     Fclose(fds[0]);
 }
 #endif
+
+#ifdef TEST_WITH_RAMFS
+static void check_low_rejected_write(void)
+{
+    static const char scratch[] = "V:\\ram\\MAPZERO.$$$";
+    const long position = 0x7fffffffL - 512;
+    long fd = Fcreate(scratch, 0);
+
+    ptest_assert_msg(fd >= 0, "could not open page-zero RAMFS fixture");
+    if (fd < 0) return;
+    ptest_assert_msg(Fseek(position, fd, 0) == position &&
+                     Fwrite(fd, 768, NULL) == ERANGE && Fseek(0, fd, 1) == position &&
+                     Fseek(0, fd, 2) == 0,
+                     "an oversized write from zero changed the file or its cursor");
+    Fclose(fd);
+    Fdelete(scratch);
+}
+#endif
 #endif
 
 #ifdef __m68k__
@@ -452,6 +471,9 @@ static void test_page_zero(void)
     check_low_file_io();
 #ifdef TEST_WITH_FPIPE
     check_low_pipe_io();
+#endif
+#ifdef TEST_WITH_RAMFS
+    check_low_rejected_write();
 #endif
     ptest_assert_msg(munmap(0, 6 * PAGE) == 0 && !accessible(0, PAGE, 1),
                      "unmapping page zero did not restore the guard");

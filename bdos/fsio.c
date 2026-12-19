@@ -26,9 +26,11 @@
 #include "scancode.h"
 #if CONF_WITH_MMAP
 #include "fileback.h"
-#include "kheap.h"
 #include "kproc.h"
 #include "xfs.h"
+#if ARCH_M68K
+#include "pmem32.h"
+#endif
 #endif
 
 
@@ -734,52 +736,43 @@ long xwrite_fd(PROCESS_FD h, long len, void *ubufr)
 }
 
 #if ARCH_M68K && CONF_WITH_MMAP
-static long bios_read_at_zero(WORD bios, long len, KPROC_USER_COPY *copy)
-{
-    DISK_ERROR disk = {0};
-    UBYTE *buffer;
-    long result;
-
-    if (len > (long)CNTMAX)
-        return 0;
-    buffer = kalloc((ULONG)len);
-    if (!buffer)
-        return ENSMEM;
-    /* A console read must keep one line-editing session for the entire
-     * request. Backspace can reach any character already read. */
-    result = DISK_CALL_ERROR(fs_read_physical_bios(bios, len, buffer), &disk);
-    if (result > 0 && !kproc_user_copy_range(copy, 0, buffer, result))
-        result = EIMBA;
-    kfree(buffer);
-    DISK_RETHROW(disk);
-    return result;
-}
-
 static long file_io_at_zero(const FS_HANDLE *handle, long len, BOOL write,
                             KPROC_USER_COPY *copy)
 {
-    UBYTE buffer[512];
-    long first = min(len, (long)sizeof(buffer));
-    long done, rest;
-    void *next = (void *)(uintptr_t)first;
+    DISK_ERROR disk = {0};
+    UBYTE small[512];
+    UBYTE *buffer = small;
+    PADDR phys = PMEM32_NONE;
+    ULONG pages = 0;
+    long result;
 
-    if (handle->bios && !write)
-        return bios_read_at_zero(handle->bios, len, copy);
+    if (handle->bios && !write && len > (long)CNTMAX)
+        return 0;
 
-    /* Kernel-buffer drivers expect a C pointer and may use NULL as a
-     * sentinel. Copy the leading bytes through the validated user lease. */
-    if (write && !kproc_user_copy_range(copy, 0, buffer, first))
-        return EIMBA;
-    done = write ? write_handle(handle, first, buffer, FALSE)
-                 : read_handle(handle, first, buffer, FALSE);
-    if (!write && done > 0 && !kproc_user_copy_range(copy, 0, buffer, done))
-        return EIMBA;
-    if (done != first || done == len)
-        return done;
+    /* Kernel-buffer drivers take a C pointer. Keep one call with the
+     * original count so they can validate it and complete it as a unit. */
+    if (len > (long)sizeof(small)) {
+        pages = ((ULONG)len + PMEM32_PAGE - 1) / PMEM32_PAGE;
+        phys = pmem32_alloc(pages, 1);
+        if (phys == PMEM32_NONE)
+            return ENSMEM;
+        buffer = pmem32_virt(phys);
+    }
 
-    rest = write ? write_handle(handle, len - first, next, TRUE)
-                 : read_handle(handle, len - first, next, TRUE);
-    return rest < 0 ? done : done + rest;
+    if (write) {
+        result = EIMBA;
+        if (kproc_user_copy_read(copy, buffer))
+            result = DISK_CALL_ERROR(write_handle(handle, len, buffer, FALSE), &disk);
+    } else {
+        memset(buffer, 0, len);
+        result = DISK_CALL_ERROR(read_handle(handle, len, buffer, FALSE), &disk);
+        if (result > 0 && !kproc_user_copy_range(copy, 0, buffer, result))
+            result = EIMBA;
+    }
+    if (phys != PMEM32_NONE)
+        pmem32_free(phys, pages);
+    DISK_RETHROW(disk);
+    return result;
 }
 #endif
 
