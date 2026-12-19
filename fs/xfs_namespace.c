@@ -189,8 +189,9 @@ typedef struct {
     XFS_VOLUME_ROUTE source_volume, parent_volume;
     ULONG id, source_view, parent_view, source_generation, root_generation;
     WORD source_alias;
-    BOOL readonly;
+    BOOL readonly, verify_alias;
     char short_name[13];
+    char short_utf8[37];
     char name[];
 } XFS_JUNCTION;
 
@@ -208,14 +209,20 @@ static XFS_JUNCTION *xfs_junction(ULONG id)
     return NULL;
 }
 
+static BOOL junction_case_sensitive(const struct ptos_xfs_mount *mount)
+{
+    /* FAT preserves the passed spelling for VFAT creation, but resolves
+     * both long names and short aliases case-insensitively. */
+    return mount != mint_fat_mount() && (mount->driver->fsflags & FS_CASESENSITIVE);
+}
+
 static BOOL junction_name(const XFS_JUNCTION *mount, const char *name)
 {
-    const FILESYS *driver = mount->parent.mount->driver;
-
-    if (driver->fsflags & FS_CASESENSITIVE)
-        return !strcmp(mount->name, name) || (mount->short_name[0] && !strcmp(mount->short_name, name));
+    if (junction_case_sensitive(mount->parent.mount))
+        return !strcmp(mount->name, name) || (!mount->verify_alias && mount->short_utf8[0] &&
+                                             !strcmp(mount->short_utf8, name));
     return vfat_equal(mount->name, name) ||
-           (mount->short_name[0] && vfat_equal(mount->short_name, name));
+           (mount->short_utf8[0] && vfat_equal(mount->short_utf8, name));
 }
 
 static BOOL junction_route(const XFS_JUNCTION *mount, const XFS_DIRREF *parent,
@@ -228,6 +235,51 @@ static BOOL junction_route(const XFS_JUNCTION *mount, const XFS_DIRREF *parent,
            mount->parent_volume.generation == volume->generation && a->fs == b->fs && a->dev == b->dev;
 }
 
+/* Some case-sensitive providers also expose folded aliases. Ask the
+ * provider which canonical entry wins before intercepting such a name. */
+static LONG junction_alias_name(const XFS_DIRREF *parent, const char *name, XFS_DIRREF *leaf,
+                                char *names)
+{
+    const struct ptos_xfs_extensions *ext = parent->mount->extensions;
+    UWORD type;
+    LONG rc = xfs_lookup_node(parent, name, leaf, &type);
+
+    if (rc < 0) return rc;
+    if (type != XFS_IFDIR || ptos_xfs_dir_cookie(parent)->fs != ptos_xfs_dir_cookie(leaf)->fs)
+        return EFILNF;
+    return ext->component_names(ptos_xfs_dir_cookie(parent), ptos_xfs_dir_cookie(leaf), name,
+                                names, names + VFS_NAME_MAX);
+}
+
+static LONG junction_try_alias_name(const XFS_DIRREF *parent, const char *name, XFS_DIRREF *leaf,
+                                    char *names, XFS_DISK_FAILURE *failure)
+{
+    return XFS_TRY(junction_alias_name(parent, name, leaf, names), failure);
+}
+
+static LONG junction_verify_alias(const XFS_DIRREF *parent, const char *name, ULONG id,
+                                  XFS_JUNCTION **out)
+{
+    XFS_DIRREF leaf = {0};
+    XFS_JUNCTION *mount;
+    char *names = xfs_buffer_alloc(VFS_NAME_MAX + 13);
+    LONG rc;
+
+    if (!names) return ENSMEM;
+    rc = XFS_GUARD(junction_try_alias_name(parent, name, &leaf, names, &_xfs_failure),
+                   if (leaf.directory) xfs_release_directory(&leaf); xfs_buffer_free(names));
+    if (leaf.directory) xfs_release_directory(&leaf);
+    mount = xfs_junction(id);
+    if (!rc && mount && memchr(names, 0, VFS_NAME_MAX) && !strcmp(names, mount->name)) *out = mount;
+    xfs_buffer_free(names);
+    return rc == EFILNF ? E_OK : rc;
+}
+
+static BOOL junction_name_candidate(const XFS_JUNCTION *mount, const char *name)
+{
+    return junction_name(mount, name) || (mount->verify_alias && vfat_equal(mount->short_utf8, name));
+}
+
 static LONG junction_find(const XFS_DIRREF *parent, ULONG view, const XFS_VOLUME_ROUTE *volume,
                           const char *name, XFS_JUNCTION **out)
 {
@@ -236,21 +288,25 @@ static LONG junction_find(const XFS_DIRREF *parent, ULONG view, const XFS_VOLUME
     unsigned i;
 
     *out = NULL;
+    if (!junction_serial) return E_OK;
     for (i = 0; i < XFS_JUNCTION_LIMIT; i++) {
         XFS_JUNCTION *mount = junctions[i];
         LONG rc;
 
-        if (!mount || !junction_route(mount, parent, view, volume) || !junction_name(mount, name))
+        if (!mount || !junction_route(mount, parent, view, volume) || !junction_name_candidate(mount, name))
             continue;
         if (!sampled) {
             rc = xfs_directory_identity(parent, &identity);
             if (rc < 0) return rc;
             sampled = TRUE;
             mount = junctions[i];
-            if (!mount || !junction_route(mount, parent, view, volume) || !junction_name(mount, name))
+            if (!mount || !junction_route(mount, parent, view, volume) || !junction_name_candidate(mount, name))
                 continue;
         }
-        if (mount->parent_id == identity) { *out = mount; break; }
+        if (mount->parent_id != identity) continue;
+        if (junction_name(mount, name)) { *out = mount; break; }
+        rc = junction_verify_alias(parent, name, mount->id, out);
+        if (rc < 0 || *out) return rc;
     }
     return E_OK;
 }
@@ -1512,10 +1568,10 @@ static LONG junction_open_source(const XFS_JUNCTION_SOURCE *source, XFS_RESOLVED
 }
 
 static LONG junction_component(XFS_RESOLVED *target, XFS_RESOLVED *shadow, char alias[13],
-                               const char **name)
+                               const char **name, BOOL *provider_alias)
 {
     const struct ptos_xfs_extensions *ext = target->directory.mount->extensions;
-    BOOL case_sensitive = (target->directory.mount->driver->fsflags & FS_CASESENSITIVE) != 0;
+    BOOL case_sensitive = junction_case_sensitive(target->directory.mount);
     LONG rc;
 
     if (shadow->next.directory) {
@@ -1531,6 +1587,7 @@ static LONG junction_component(XFS_RESOLVED *target, XFS_RESOLVED *shadow, char 
             if (rc < 0) return rc;
             if (!memchr(target->canonical, 0, VFS_NAME_MAX) || !memchr(alias, 0, 13)) return ERANGE;
             *name = target->canonical;
+            *provider_alias = *alias != 0;
         }
     }
     if (!*alias && xfs_short_component(*name)) {
@@ -1555,19 +1612,21 @@ static LONG junction_component(XFS_RESOLVED *target, XFS_RESOLVED *shadow, char 
 }
 
 static LONG junction_install(XFS_RESOLVED *target, XFS_RESOLVED *source, BOOL readonly,
-                             const char *name, const char *alias, ULONG *id)
+                             const char *name, const char *alias, BOOL provider_alias, ULONG *id)
 {
     XFS_JUNCTION *mount;
     UQUAD identity;
     unsigned slot;
-    LONG rc = xfs_directory_identity(&target->directory, &identity);
+    char alias_utf8[sizeof(mount->short_utf8)];
+    LONG rc = vfs_atari_to_utf8(alias, alias_utf8, sizeof(alias_utf8));
 
+    if (rc >= 0) rc = xfs_directory_identity(&target->directory, &identity);
     if (rc < 0) return rc;
     for (slot = 0; slot < XFS_JUNCTION_LIMIT; slot++) {
         mount = junctions[slot];
         if (mount && mount->parent_id == identity &&
             junction_route(mount, &target->directory, target->view, &target->volume) &&
-            (junction_name(mount, name) || (*alias && junction_name(mount, alias)))) return EEXIST;
+            (junction_name(mount, name) || (*alias_utf8 && junction_name(mount, alias_utf8)))) return EEXIST;
     }
     if (target->binding.generation != xfs_aliases[ROOTFS_DRIVE].generation ||
         (target->view && !junction_live(xfs_junction(target->view))) ||
@@ -1587,9 +1646,11 @@ static LONG junction_install(XFS_RESOLVED *target, XFS_RESOLVED *source, BOOL re
         .id = ++junction_serial, .source_view = source->view, .parent_view = target->view,
         .source_generation = source->binding.generation, .root_generation = target->binding.generation,
         .source_alias = source->drive,
-        .readonly = readonly || junction_readonly(source->view)
+        .readonly = readonly || junction_readonly(source->view),
+        .verify_alias = provider_alias && strcmp(name, alias_utf8) && junction_case_sensitive(target->directory.mount)
     };
     strcpy(mount->short_name, alias);
+    strcpy(mount->short_utf8, alias_utf8);
     strcpy(mount->name, name);
     source->directory = target->directory = (XFS_DIRREF){0};
     junctions[slot] = mount;
@@ -1602,6 +1663,7 @@ static LONG junction_prepare(const char *path, const XFS_JUNCTION_SOURCE *spec, 
 {
     char alias[13] = "";
     const char *name;
+    BOOL provider_alias = FALSE;
     LONG rc = xfs_resolve_path(run, path, XFS_PARENT_PATH, FALSE, target);
 
     if (rc < 0) return rc;
@@ -1610,9 +1672,9 @@ static LONG junction_prepare(const char *path, const XFS_JUNCTION_SOURCE *spec, 
     if (!*name || !strcmp(name, ".") || !strcmp(name, "..") || strchr(name, '*') || strchr(name, '?'))
         return EINVAL;
     rc = xfs_resolve_path(run, path, XFS_NOFOLLOW_PATH, FALSE, shadow);
-    if (!rc) rc = junction_component(target, shadow, alias, &name);
+    if (!rc) rc = junction_component(target, shadow, alias, &name, &provider_alias);
     if (!rc) rc = junction_open_source(spec, source);
-    if (!rc) rc = junction_install(target, source, spec->readonly, name, alias, id);
+    if (!rc) rc = junction_install(target, source, spec->readonly, name, alias, provider_alias, id);
     return rc;
 }
 
@@ -2171,7 +2233,10 @@ static LONG xfs_open_resolved(const char *path, UWORD mode, UWORD attr, BOOL cre
     rc = XFS_GUARD(xfs_try_open(&target.directory, target.name, &target.next, mode, attr, create,
                                 executable, out, &_xfs_failure),
                    xfs_release_path(&target));
-    if (!rc) (*out)->readonly = readonly;
+    if (!rc && readonly) {
+        (*out)->readonly = TRUE;
+        (*out)->fp.flags |= XFS_NOATIME;
+    }
     xfs_release_path(&target);
     return rc;
 }
@@ -2559,7 +2624,12 @@ static LONG peek_record(XFS_DIRREF *directory, XFS_DIR_VIEW *view, XFS_RECORD **
         if (rc == ENMFIL) { view->provider_done = TRUE; break; }
         if (rc < 0) return rc;
         name = record->name + (xfs_dir_short(directory) ? 0 : sizeof(ULONG));
-        if (view->system_root) {
+        if (view->system_root && junction_serial) {
+            if (xfs_dir_short(directory)) {
+                matched = vfs_atari_to_utf8(name, record->canonical, sizeof(record->canonical));
+                if (matched < 0) { xfs_drop_entry(&record->entry); return matched; }
+                name = record->canonical;
+            }
             matched = XFS_GUARD(try_junction_find(directory, view, name, &mount, &_xfs_failure),
                                 xfs_drop_entry(&record->entry));
             if (matched < 0) { xfs_drop_entry(&record->entry); return matched; }

@@ -106,6 +106,26 @@ static int move_mount_parent(int marker)
     return 0;
 }
 
+static int mount_metadata_probe(void)
+{
+    const char *path = "U:/SUB/ATIME.DAT";
+    struct stat64 initial, after;
+    long fd = Fcreate("U:/ATIMETMP", 0);
+
+    /* Enable ext2 metadata writes before reading through the ro alias. */
+    CHECK(fd >= 0 && Fclose(fd) == 0 && Fdelete("U:/ATIMETMP") == 0);
+    CHECK(stat64(path,&initial) == 0);
+    CHECK(read_byte("U:/Sealed/ATIME.DAT") == 'a');
+    CHECK(stat64(path,&after) == 0 && after.st_atime == initial.st_atime);
+    CHECK(read_byte(path) == 'a');
+    CHECK(stat64(path,&after) == 0 && after.st_atime != initial.st_atime);
+    CHECK(read_byte("U:/FatView/casegate/ITEM.DAT") == 's');
+    CHECK(read_byte("U:/FatView/CASEGATE/ITEM.DAT") == 's');
+    CHECK(Fopen("U:/FatView/casegate/ITEM.DAT", 2) == -13);
+    CHECK(native_listed("U:/FatView", "CaseGate") == 1);
+    return 0;
+}
+
 static int mounts_probe(int marker)
 {
     char backing[] = "A:/Dev/KEEP.DAT", catalog[] = "V:/A/Dev/KEEP.DAT";
@@ -151,6 +171,7 @@ static int mounts_probe(int marker)
     CHECK(Ddelete("U:/Dev") < 0 && Dsetpath("U:/Missing") < 0);
     CHECK(Fdelete("V:/ram/SHARED.DAT") == 0);
     CHECK(move_mount_parent(marker) == 0);
+    CHECK(mount_metadata_probe() == 0);
     return 0;
 }
 

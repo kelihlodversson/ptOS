@@ -366,4 +366,6 @@ options against the already acquired instance. The input is a comma-separated
 list with generic ro/rw removed. An unsupported option must return an error.
 This callback does not change shared driver or instance state, consume the
 cookie or grant write access to another alias. The namespace enforces ro for
-paths and open file descriptions independently of provider policy.
+paths and open file descriptions independently of provider policy. Providers
+that maintain local access times honor the kernel-only FILEPTR flag XFS_NOATIME
+on reads through a read-only attachment.

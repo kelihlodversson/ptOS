@@ -120,6 +120,8 @@ for held directories. A successful removal retires attachments to that parent.
 
 The default option is rw. The ro option blocks data and metadata changes
 through that mount, including provider ioctls and writable shared mappings.
+Reads through an ext2 ro attachment leave the file's access time intact.
+A remote server controls its own metadata updates when servicing reads.
 A bind of an existing read-only view keeps that restriction. Other aliases
 retain their own access policy. Additional comma-separated provider options
 are accepted only if the mounted provider validates them. The standard

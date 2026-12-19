@@ -272,7 +272,8 @@ static long _cdecl e_read(FILEPTR *f, char *buf, long bytes)
 
     if (rc > 0) {
         f->pos += rc;
-        if (c->s->writing && !(c->i_flags & MS_NOATIME) && !IS_IMMUTABLE(c)) {
+        if (c->s->writing && !(f->flags & O_NOATIME) &&
+            !(c->i_flags & MS_NOATIME) && !IS_IMMUTABLE(c)) {
             c->in.i_atime = cpu2le32(CURRENT_TIME);
             mark_inode_dirty(c);
         }

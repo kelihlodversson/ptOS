@@ -24,6 +24,8 @@
 #define XFS_CREAT     0x0200
 #define XFS_TRUNC     0x0400
 #define XFS_EXCL      0x0800
+/* Kernel-only FILEPTR flag, set after open on a read-only attachment. */
+#define XFS_NOATIME   0x8000
 
 static inline UWORD xfs_mint_mode(UWORD mode)
 {

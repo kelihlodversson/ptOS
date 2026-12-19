@@ -17,7 +17,7 @@ LONG drvrem;
 BLKDEV blkdev[BLKDEVNUM];
 static UBYTE parent_dirs[NUMCURDIR], child_dirs[NUMCURDIR], grandchild_dirs[NUMCURDIR];
 static unsigned char live[4096];
-static BOOL release_reentry, removing;
+static BOOL release_reentry, removing, mount_alias_test;
 static unsigned acquired, released, heap_objects;
 static LONG lookup_error;
 static unsigned fault_kind, root_calls;
@@ -242,6 +242,11 @@ static long _cdecl model_lookup(fcookie *dir, const char *name, fcookie *out)
 {
     long rc;
 
+    if (mount_alias_test && (!strcmp(name, "Long name") || !strcasecmp(name,"SHADOW~1"))) {
+        model_cookie(dir->fs, dir->dev, out);
+        out->aux = !strcmp(name, "Shadow~1") ? 7 : 6;
+        return E_OK;
+    }
     if (!strcmp(name, "MOUNT")) {
         model_cookie(&second_fs, 3, out);
         out->aux = 5;
@@ -356,6 +361,11 @@ static long _cdecl model_component_names(fcookie *parent, fcookie *child, const 
                                          char *canonical, char *alias)
 {
     if (!strcmp(input, "Attached")) CHECK(parent->fs == child->fs);
+    if (mount_alias_test && child->aux == 6) {
+        strcpy(canonical, "Long name");
+        strcpy(alias, "SHADOW~1");
+        return E_OK;
+    }
     strcpy(canonical, input);
     if (xfs_short_component(input)) strcpy(alias, input);
     return E_OK;
@@ -372,7 +382,8 @@ static const struct ptos_xfs_extensions model_extensions = {
 static struct ptos_xfs_extensions second_extensions = {
     .version = PTOS_XFS_EXT_VERSION,
     .size = sizeof(second_extensions),
-    .directory_identity = model_directory_identity
+    .directory_identity = model_directory_identity,
+    .component_names = model_component_names
 };
 
 static void check_mounted_open(const char *path, BOOL create, WORD device)
@@ -637,13 +648,23 @@ static void test_system_root_binding(void)
     CHECK(acquired == released && !heap_objects);
 }
 
+static void check_attachment_alias(const char *path, WORD device)
+{
+    XFS_RESOLVED target = {0};
+
+    CHECK(xfs_resolve_path(run,path,XFS_STAT_PATH,FALSE,&target) == E_OK);
+    CHECK(ptos_xfs_dir_cookie(&target.next)->dev == device);
+    xfs_release_path(&target);
+}
+
 static void test_directory_attachments(void)
 {
     const XFS_JUNCTION_SOURCE spec = { .path = "D:/", .readonly = TRUE };
     const XFS_JUNCTION_SOURCE bind = { .path = "U:/Attached" };
+    const XFS_JUNCTION_SOURCE alternate = { .path = "C:/", .readonly = TRUE };
     XFS_RESOLVED target = {0};
     XFS_FILE *file;
-    ULONG attachment, nested, copy;
+    ULONG attachment, nested, copy, aliased;
     char cwd[32];
     UBYTE value;
 
@@ -658,6 +679,15 @@ static void test_directory_attachments(void)
     CHECK(xfs_attach_directory("U:/Attached",&spec,&copy) == EEXIST);
     CHECK(xfs_attach_directory("U:/Attached/Nested",&bind,&nested) == E_OK);
     CHECK(xfs_attach_directory("U:/Copy",&bind,&copy) == E_OK);
+    second_fs.fsflags |= FS_CASESENSITIVE;
+    mount_alias_test = TRUE;
+    CHECK(xfs_attach_directory("U:/Attached/Long name",&alternate,&aliased) == E_OK);
+    check_attachment_alias("U:/Attached/Long name",2);
+    check_attachment_alias("U:/Attached/shadow~1",2);
+    check_attachment_alias("U:/Attached/Shadow~1",3);
+    CHECK(xfs_detach_directory(aliased) == E_OK);
+    mount_alias_test = FALSE;
+    second_fs.fsflags &= ~FS_CASESENSITIVE;
     CHECK(xfs_open_description("C:/Attached/A",RW_MODE,0,FALSE,&file) == E_OK);
     CHECK(xfs_read(file,1,&value) == 1 && value == 2 && xfs_close_file(file) == E_OK);
     CHECK(xfs_resolve_path(run,"U:/Attached/A",XFS_STAT_PATH,FALSE,&target) == E_OK);

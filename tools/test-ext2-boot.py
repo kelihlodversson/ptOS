@@ -361,6 +361,17 @@ target = U:/View
 source = BOOT
 target = U:/Boot
 options = ro
+[mount:fat-view]
+source = BOOT
+target = U:/FatView
+[mount:case-gate]
+source = U:/SUB
+target = U:/FatView/CaseGate
+options = ro
+[mount:sealed]
+source = U:/SUB
+target = U:/Sealed
+options = ro
 [mount:data]
 source = uuid:{root_uuid}
 type = ext2
@@ -374,6 +385,8 @@ required = no
         (system / "Dev").mkdir()
         (system / "Parent").mkdir()
         (system / "Dev" / "KEEP.DAT").write_bytes(b"d")
+        (boot / "CaseGate").mkdir()
+        (boot / "CaseGate" / "ITEM.DAT").write_bytes(b"f")
     elif case == "required-mount":
         settings += "\n[mount:absent]\nsource=Z:/\ntarget=U:/Missing\n"
     elif case == "cyclic-mount":
@@ -391,6 +404,9 @@ required = no
     (system / "SUB" / "ITEM.DAT").write_bytes(b"s")
     if case in ("mounts", "private-mounts"):
         (system / "SUB" / "ABS_DIR").symlink_to("/")
+        atime_sample = system / "SUB" / "ATIME.DAT"
+        atime_sample.write_bytes(b"a")
+        os.utime(atime_sample, (946684800, 946684800))
     if args.target == "x32":
         efi = boot / "EFI" / "BOOT"
         efi.mkdir(parents=True)
