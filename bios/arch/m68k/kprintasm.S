@@ -48,20 +48,20 @@
 
 C_SYM(stonx_kprintf_init):
         // first, try STonX
-        move.l  vec_linea,a0
+        move.l  KERNEL_VECTOR(vec_linea),a0
         move.l  sp,a1
-        move.l  #fail_stonx,vec_linea
+        move.l  #fail_stonx,KERNEL_VECTOR(vec_linea)
         pea     msg_empty
         sub.l   #4,sp
         .dc.w   0xa0ff
         .dc.l   0
         move.l  a1,sp
-        move.l  a0,vec_linea
+        move.l  a0,KERNEL_VECTOR(vec_linea)
         move.w  #1,C_SYM(stonx_kprintf_available)
         rts
 fail_stonx:
         move.l  a1,sp
-        move.l  a0,vec_linea
+        move.l  a0,KERNEL_VECTOR(vec_linea)
         clr.w   C_SYM(stonx_kprintf_available)
         rts
 

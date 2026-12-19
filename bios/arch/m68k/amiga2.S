@@ -103,7 +103,7 @@ exitcheck:
 
         .globl  C_SYM(amiga_init_keyboard_interrupt)
 C_SYM(amiga_init_keyboard_interrupt):
-        move.l  #C_SYM(amiga_int_2),0x68.w
+        move.l  #C_SYM(amiga_int_2),KERNEL_VECTOR(0x68)
 
         // Disable CIAA
         move.b  #0,AMIGA_IO(0xbfee01)             // CIAA control register A (serial)

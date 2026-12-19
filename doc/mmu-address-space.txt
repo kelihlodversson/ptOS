@@ -119,7 +119,7 @@ The user half
 The user half is laid out exactly like x32's (the constants of
 include/procmem.h; #562 gives them 32-bit types):
 
-    0x00000000 - 0x0000ffff   kernel low mappings and null guard (below)
+    0x00000000 - 0x0000ffff   reserved by default (see m68k exact mmap below)
     0x00010000 - 0x07ffffff   ELF images and private mappings
     0x08000000 - 0x0fffffff   reserved system window, including:
     0x0e000000 - 0x0e1fffff   basepage, environment and TPA blocks (window)
@@ -150,24 +150,18 @@ while a block is live.  Everything else is private: the image, the startup
 area, the Malloc() memory and the stack have the same virtual addresses in
 every process, and different physical pages behind them.
 
-Kernel low mappings. The lowest 64 KiB is reserved from private allocations.
+On m68k, the hardware uses a supervisor-only vector table in the kernel
+window, selected by VBR after the early CPU/MMU startup. Kernel system and
+crash state, the BIOS stack and the ST-RAM or Chip RAM disk buffer are
+addressed through that window as well. Physical reset vectors and the
+identity view used during boot and reset remain separate from process trees.
+Processes start with no mapping below 0x10000. An exact private Mmap request
+can use the low range, with MAP_LOW required below 0x6000 (doc/mmap.txt).
+These are ordinary process-owned pages. Ssystem still interprets historical
+system variable addresses as selectors for the kernel's checked operations.
 
-  m68k: the exception vectors (0x000-0x3ff, at VBR 0) and the TOS system
-  variables (0x380-0x7ff), and the low ST-RAM sections that end at
-  __low_stram_end (at most 32 KiB, emutos.ld asserts it), are mapped at
-  their own addresses, supervisor-only, in every process, because the BDOS
-  and the BIOS reach them there while they serve the process's calls.
-  This is x32's "kernel low mappings".  A user-mode access faults, as it
-  does on a real ST, where the GLUE protects the first 2 KiB.  The rest of
-  the 64 KiB is the null guard.
-
-  ARM: nothing is mapped there. The system variables and both the native
-  and emulated vector tables live in the kernel image. The 64 KiB guard
-  remains unavailable to userspace.
-
-What a user program may read in the low guard: nothing.  A process stays in
-user mode (below), and reads the system variables it needs through
-Ssystem(), the documented way, which works from user mode (#221, #237).
+On ARM, the system variables and vector tables live in the kernel image.
+The 64 KiB guard remains unavailable to userspace.
 
 
 Super() and Supexec()

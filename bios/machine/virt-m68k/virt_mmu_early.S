@@ -23,7 +23,6 @@
  */
 
 #include "asmdefs.h"
-#include "m68k_lowmem.h"
 #include "virt_mmu.h"
 
 #if defined(MACHINE_VIRT_M68K)
@@ -47,7 +46,6 @@
 UDT_RESIDENT    = 2             // pointer and root level: valid
 PDT_RESIDENT    = 1             // page level: valid; cache mode 0 (write-through)
 PTE_SUPER       = 0x80          // supervisor only
-PTE_GLOBAL      = 0x400         // the same in every address space
 
 TC_ENABLE       = 0x8000        // E; P clear: 4 KiB pages
 
@@ -128,8 +126,8 @@ vme_clear:
         cmp.l   a3,a4
         jcs     vme_clear
 
-        // the pages: the RAM, page n at n * 4096; the first one is the TOS
-        // low memory, and supervisor only
+        // The boot and kernel aliases share this table. Keep its leaves
+        // non-global so a low bootstrap translation cannot survive a switch.
         move.l  a2,a4
         moveq   #0,d4
 vme_page:
@@ -137,10 +135,6 @@ vme_page:
         jcc     vme_pages_done
         move.l  d4,d5
         or.l    #PDT_RESIDENT,d5
-        cmp.l   #M68K_LOW_KERNEL_LIMIT,d4
-        jcc     1f
-        or.l    #PTE_GLOBAL,d5          // identical low supervisor pages in every root
-1:
         // all of it, the window included (the pages are the same ones): the
         // kernel half is not for a process, and the memory of a process is
         // mapped in its own tables

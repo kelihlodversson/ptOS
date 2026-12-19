@@ -12,10 +12,9 @@
  * the root itself (after its 512 bytes), the others from the pages the core
  * hands out through its allocator and records for freeing.
  *
- * The first 24 KiB of every space is the kernel's low memory (the vectors,
- * the system variables, the BIOS stack, the low ST-RAM section), supervisor
- * only, at the addresses it has on every m68k machine: the same page table in
- * every root.  There is no execute permission on the 68040: every readable
+ * Process roots start with an empty user half, including page zero. All
+ * permanent kernel memory is in the upper half. There is no execute
+ * permission on the 68040: every readable
  * page can be executed. U1 records the requested logical EXEC policy for
  * kernel admission checks; it does not change CPU instruction permissions.
  *
@@ -26,7 +25,6 @@
  */
 
 #include "config.h"
-#include "m68k_lowmem.h"
 
 #if defined(__m68k__)
 
@@ -47,7 +45,6 @@
 #define USER_ROOT       64              /* entries 0-63: below 0x80000000 */
 #define PTR_ENTRIES     128
 #define PT_ENTRIES      64
-#define LOW_PAGES       (M68K_LOW_KERNEL_LIMIT / PAGE)
 
 /* root and pointer table descriptors */
 #define UDT_RESIDENT    0x3UL
@@ -88,7 +85,6 @@ struct carve {
 };
 
 static PADDR kernel_root;               /* the tree the MMU runs on when this starts: the kernel's half is its upper entries */
-static PADDR low_page_table;            /* the page table of the kernel's low memory */
 
 ULONG aspace_hw_root_pages(void)
 {
@@ -212,9 +208,6 @@ static BOOL map_ttram(volatile ULONG *r)
 
 BOOL aspace_hw_init(void)
 {
-    volatile ULONG *pt;
-    ULONG i;
-
     kernel_root = read_srp() & ~0x1ffUL;
 
 #if CONF_ATARI_HIGHER_HALF && CONF_WITH_TTRAM
@@ -236,24 +229,6 @@ BOOL aspace_hw_init(void)
     }
 #endif
 
-    /* the page table of the kernel's low memory, supervisor only (on the Amiga,
-     * where the pages above the chip RAM may be all there is, from any page: only
-     * the custom chips want the chip RAM, and the CPU walks this table) */
-#if CONF_AMIGA_HIGHER_HALF
-    /* from the chip RAM that is left if there is some, so that a board of 2 MiB
-     * stays whole for the process window that is allocated next */
-    low_page_table = pmem32_alloc_low(1, 1);
-    if (low_page_table == PMEM32_NONE)
-        low_page_table = pmem32_alloc(1, 1);
-#else
-    low_page_table = pmem32_alloc_low(1, 1);
-#endif
-    if (low_page_table == PMEM32_NONE)
-        return FALSE;
-    memset(pmem32_virt(low_page_table), 0, PAGE);
-    pt = table(low_page_table);
-    for (i = 0; i < LOW_PAGES; i++)
-        pt[i] = (i * PAGE) | PDT_RESIDENT | PTE_S | PTE_G;      /* write-through */
     return TRUE;
 }
 
@@ -283,26 +258,11 @@ static PADDR carve(PADDR root, ULONG size, ASPACE_TABLE_ALLOC alloc, void *ctx)
 void aspace_hw_init_root(PADDR root)
 {
     volatile ULONG *r = table(root);
-    PADDR ptr, pt;
     ULONG i;
 
     /* the kernel's half: the same pointer tables everywhere */
     for (i = USER_ROOT; i < ROOT_ENTRIES; i++)
         r[i] = table(kernel_root)[i];
-
-    /* the kernel's low memory: the first pointer table and the first page
-     * table (the 64 pages from 0, of which the first six are the kernel's
-     * and supervisor-only) are cut from this page.  The page table is a copy
-     * of the template: the descriptors of the kernel's pages are the same in
-     * every root, but the rest of it is the process's own, for the pages it
-     * maps from 0x6000 on (a shared one would put a private page into every
-     * address space, and free it with the first). */
-    ptr = carve(root, 512, NULL, NULL);
-    pt = carve(root, 256, NULL, NULL);
-    r[0] = (ULONG)ptr | UDT_RESIDENT;
-    table(ptr)[0] = (ULONG)pt | UDT_RESIDENT;
-    for (i = 0; i < PT_ENTRIES; i++)
-        table(pt)[i] = table(low_page_table)[i];
 }
 
 /* the page descriptor for a page */
@@ -363,8 +323,6 @@ BOOL aspace_hw_map(PADDR root, VADDR va, PADDR phys, UWORD prot, UWORD flags,
 {
     volatile ULONG *d;
 
-    if (va < M68K_LOW_KERNEL_LIMIT)
-        return FALSE;
     d = leaf(root, va, TRUE, alloc, ctx);
 
     if (!d)
@@ -378,7 +336,7 @@ BOOL aspace_hw_lookup(PADDR root, VADDR va, PADDR *phys, UWORD *prot, UWORD *fla
     volatile ULONG *d = leaf(root, va, FALSE, NULL, NULL);
     ULONG v;
 
-    if (!d || (va >> 12) < LOW_PAGES)   /* (the low memory is the kernel's, not a leaf of the process) */
+    if (!d)
         return FALSE;
     v = *d;
     if (!(v & PDT_MASK))
@@ -404,7 +362,7 @@ BOOL aspace_hw_unmap(PADDR root, VADDR va)
     volatile ULONG *d = leaf(root, va, FALSE, NULL, NULL);
     BOOL was;
 
-    if (!d || (va >> 12) < LOW_PAGES)
+    if (!d)
         return FALSE;
     was = (*d & PDT_MASK) != 0;
     *d = 0;
@@ -415,7 +373,7 @@ BOOL aspace_hw_update(PADDR root, VADDR va, UWORD prot, UWORD flags)
 {
     volatile ULONG *d = leaf(root, va, FALSE, NULL, NULL);
 
-    if (!d || (va >> 12) < LOW_PAGES || !(*d & PDT_MASK))
+    if (!d || !(*d & PDT_MASK))
         return FALSE;
     *d = make_desc(*d & ~(PAGE - 1), prot, flags) | (*d & 0x18UL); /* used/modified */
     return TRUE;
@@ -442,7 +400,7 @@ void aspace_hw_walk(PADDR root,
             for (gi = 0; gi < PT_ENTRIES; gi++) {
                 VADDR va = (ri << 25) | (pi << 18) | (gi << 12);
 
-                if ((pt[gi] & PDT_MASK) && (va >> 12) >= LOW_PAGES)
+                if ((pt[gi] & PDT_MASK))
                     fn(va, pt[gi] & ~(PAGE - 1), (pt[gi] & PTE_OWNED) ? ASPACE_LEAF_OWNED : 0, ctx);
             }
         }

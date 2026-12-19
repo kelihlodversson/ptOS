@@ -42,8 +42,8 @@
 C_SYM(detect_native_features):
         moveq   #0,d0               // assume no NatFeats available
         move.l  sp,a1
-        move.l  vec_illegal,a0
-        move.l  #fail_natfeat,vec_illegal
+        move.l  KERNEL_VECTOR(vec_illegal),a0
+        move.l  #fail_natfeat,KERNEL_VECTOR(vec_illegal)
         pea     nf_version_name
         sub.l   #4,sp
 #ifdef __mcoldfire__
@@ -57,7 +57,7 @@ C_SYM(detect_native_features):
 
 fail_natfeat:
         move.l  a1,sp
-        move.l  a0,vec_illegal
+        move.l  a0,KERNEL_VECTOR(vec_illegal)
 
         rts
 

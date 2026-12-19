@@ -1563,7 +1563,11 @@ static LONG bios_4(WORD r_w, UBYTE *adr, WORD numb, WORD first, WORD drive, LONG
 long setexc(WORD num, long vector)
 {
     long oldvector;
+#if ARCH_M68K && CONF_WITH_PROCESS_ASPACES
+    volatile PFVOID *addr;
+#else
     LONG *addr;
+#endif
 
     /*
      * vecnum 0x100-0x102 (etv_timer/etv_critic/etv_term) are not raw CPU
@@ -1598,18 +1602,27 @@ long setexc(WORD num, long vector)
         return oldvector;
     }
 
-#ifdef __arm__
+#if ARCH_M68K && CONF_WITH_PROCESS_ASPACES
+    if ((UWORD)num >= ARRAY_SIZE(m68k_vectors))
+        return EINVAL;
+    addr = &m68k_vectors[num];
+    oldvector = (long)*addr;
+    if (vector != -1)
+        *addr = (PFVOID)vector;
+#else
+# ifdef __arm__
     /* the emulated vector table is not at address 0 everywhere
      * (CONF_WITH_HIGHER_HALF) */
     addr = (LONG *) vector_address(4L * num);
-#else
+# else
     addr = (LONG *) (4L * num);
-#endif
+# endif
     oldvector = *addr;
 
     if(vector != -1) {
         *addr = (LONG)vector;
     }
+#endif
     return oldvector;
 }
 

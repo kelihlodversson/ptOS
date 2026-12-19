@@ -27,6 +27,7 @@
 #define MAP_FIXED           0x10
 #define MAP_ANONYMOUS       0x20
 #define MAP_FIXED_NOREPLACE 0x100000
+#define MAP_LOW             0x400000
 #define PTOS_MMAP_BASE      0x01000000UL
 #define PTOS_MMAP_LIMIT     0x0f000000UL
 
@@ -309,7 +310,7 @@ static void test_reservations(void)
     munmap(m, 4 * PAGE);
 }
 
-/* A native interpreter can reserve the first private m68k page explicitly. */
+/* A native interpreter can retain its original PRG layout. */
 static void test_low_window(void)
 {
     long flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE;
@@ -319,7 +320,7 @@ static void test_low_window(void)
     ptest_assert_msg(hint >= 0x10000, "low hint changed automatic placement");
     if (hint > 0) munmap(hint, PAGE);
     ptest_assert_msg(sys6(GEMDOS_MMAP, 0x5000, PAGE, PROT_READ, flags, -1, 0) == EIMBA,
-                     "last supervisor page admitted");
+                     "an exact request below the compatibility floor needs MAP_LOW");
     address = sys6(GEMDOS_MMAP, 0x6000, 2 * PAGE, PROT_READ | PROT_WRITE, flags, -1, 0);
 #ifdef __m68k__
     ptest_assert_msg(address == 0x6000, "could not reserve first private pages");
@@ -331,6 +332,67 @@ static void test_low_window(void)
     ptest_assert_msg(munmap(address, 2 * PAGE) == 0, "low reservation release");
 #else
     ptest_assert_msg(address == EIMBA, "low fixed mapping admitted on another architecture");
+#endif
+}
+
+#ifdef __m68k__
+/* Use an actual 68k absolute-short access, independent of C null pointers. */
+static unsigned short low_read_word(void)
+{
+    unsigned short value;
+
+    __asm__ volatile ("move.w 0x174.w,%0" : "=d" (value) : : "cc", "memory");
+    return value;
+}
+
+static void low_write_word(unsigned short value)
+{
+    __asm__ volatile ("move.w %0,0x174.w" : : "d" (value) : "cc", "memory");
+}
+#endif
+
+static void test_page_zero(void)
+{
+    const long flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE | MAP_LOW;
+    long result;
+
+    ptest_assert_msg(!accessible(0, PAGE, 1), "page zero should start unmapped");
+    result = sys6(GEMDOS_MMAP, 0, 6 * PAGE, PROT_READ | PROT_WRITE, flags, -1, 0);
+#ifdef __m68k__
+    ptest_assert_msg(result == 0, "MAP_LOW did not map page zero exactly");
+    if (result != 0) return;
+    ptest_assert_msg(low_read_word() == 0, "the process did not receive a zeroed low page");
+    low_write_word(0x1234);
+    ptest_assert_msg(accessible(0, 6 * PAGE, 0), "Maccess rejected the private low range");
+    ptest_assert_msg(sys6(GEMDOS_MMAP, 0, PAGE, PROT_READ, flags, -1, 0) == EACCDN &&
+                     low_read_word() == 0x1234, "exact mapping replaced private page zero");
+    ptest_assert_msg(mprot(0, PAGE, PROT_READ) == 0 && accessible(0, PAGE, 1) &&
+                     !accessible(0, PAGE, 0) && low_read_word() == 0x1234,
+                     "Mprot did not apply to page zero");
+    ptest_assert_msg(mprot(0, PAGE, PROT_READ | PROT_WRITE) == 0, "could not restore write access");
+#ifdef TEST_WITH_FORK
+    result = Pfork();
+    if (!result) {
+        if (low_read_word() != 0x1234) Pterm(1);
+        low_write_word(0x5678);
+        Pterm(low_read_word() != 0x5678);
+    }
+    if (result != EINVFN) {
+        ptest_assert_msg(result > 0 && Pwaitpid((short)result, 0, 0) == (result << 16),
+                         "fork child could not access its private low page");
+        ptest_assert_msg(low_read_word() == 0x1234, "fork child changed the parent's low page");
+    }
+#endif
+    ptest_assert_msg(munmap(0, 6 * PAGE) == 0 && !accessible(0, PAGE, 1),
+                     "unmapping page zero did not restore the guard");
+    result = sys6(GEMDOS_MMAP, 0, PAGE, PROT_READ, flags, -1, 0);
+    ptest_assert_msg(result == 0, "could not remap page zero");
+    if (result == 0) {
+        ptest_assert_msg(low_read_word() == 0, "remapped page zero retained stale data");
+        ptest_assert_msg(munmap(0, PAGE) == 0, "could not release remapped page zero");
+    }
+#else
+    ptest_assert_msg(result == EOPNOTSUPP, "MAP_LOW was admitted on another architecture");
 #endif
 }
 
@@ -536,6 +598,7 @@ void test_mmap(void)
 #endif
     test_reservations();
     test_low_window();
+    test_page_zero();
     test_file();
     test_9p_backing();
     test_lazy_stack();

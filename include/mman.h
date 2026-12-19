@@ -42,6 +42,9 @@
 /* The mapping follows the creating process and any descendants that retain
  * it. Other processes sharing the VM do not retain it merely by sharing VM. */
 #define MAP_SCOPED          0x200000
+/* On MMU m68k, a private MAP_FIXED_NOREPLACE request may opt in to
+ * addresses below the historical fixed floor, including address zero. */
+#define MAP_LOW             0x400000
 
 /* Preferred automatic placement; explicit mappings use the broader user
  * ranges of include/procmem.h, avoiding images and other reservations. */
@@ -49,10 +52,9 @@
 #define PTOS_MMAP_LIMIT 0x0f000000UL
 #define PTOS_MMAP_MIN   0x00010000UL
 
-/* The low m68k window is opt-in via MAP_FIXED_NOREPLACE. */
+/* Fixed floor for mappings without MAP_LOW. */
 #ifdef __m68k__
-#include "m68k_lowmem.h"
-#define PTOS_MMAP_FIXED_MIN M68K_LOW_KERNEL_LIMIT
+#define PTOS_MMAP_FIXED_MIN 0x00006000UL
 #else
 #define PTOS_MMAP_FIXED_MIN PTOS_MMAP_MIN
 #endif

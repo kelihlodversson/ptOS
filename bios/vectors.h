@@ -67,6 +67,9 @@ extern WORD trap_save_area[];
 #ifdef __arm__
 volatile PFVOID *vector_address(ULONG address);
 #define VEC_AT(address) (*vector_address(address))
+#elif ARCH_M68K && CONF_WITH_PROCESS_ASPACES
+extern volatile PFVOID m68k_vectors[256];
+#define VEC_AT(address) (m68k_vectors[(address) / 4])
 #elif defined(__LP64__)
 /* This whole table is a fixed, historical 32-bit-per-slot layout (see
  * #351): setexc()'s generic path (bios/bios.c) reads and writes every
@@ -122,19 +125,19 @@ volatile PFVOID *vector_address(ULONG address);
 #define VEC_UNIMPINT VEC_AT(0xf4) /* unimplemented integer instruction exception vector */
 
 /* MFP interrupt vectors */
-#define VEC_MFP6   (*(volatile PFVOID*)0x118) /* MFP level 6 interrupt vector */
+#define VEC_MFP6    VEC_AT(0x118) /* MFP level 6 interrupt vector */
 
 #if CONF_WITH_SCC
 /* SCC interrupt vectors, default addresses */
-#define VEC_SCCB_TBE (*(volatile PFVOID*)0x180) /* Channel B, transmit buffer empty */
-#define VEC_SCCB_EXT (*(volatile PFVOID*)0x188) /* Channel B, external status change */
-#define VEC_SCCB_RXA (*(volatile PFVOID*)0x190) /* Channel B, receive character available */
-#define VEC_SCCB_SRC (*(volatile PFVOID*)0x198) /* Channel B, special receive condition */
+#define VEC_SCCB_TBE VEC_AT(0x180) /* Channel B, transmit buffer empty */
+#define VEC_SCCB_EXT VEC_AT(0x188) /* Channel B, external status change */
+#define VEC_SCCB_RXA VEC_AT(0x190) /* Channel B, receive character available */
+#define VEC_SCCB_SRC VEC_AT(0x198) /* Channel B, special receive condition */
 
-#define VEC_SCCA_TBE (*(volatile PFVOID*)0x1a0) /* Channel A, transmit buffer empty */
-#define VEC_SCCA_EXT (*(volatile PFVOID*)0x1a8) /* Channel A, external status change */
-#define VEC_SCCA_RXA (*(volatile PFVOID*)0x1b0) /* Channel A, receive character available */
-#define VEC_SCCA_SRC (*(volatile PFVOID*)0x1b8) /* Channel A, special receive condition */
+#define VEC_SCCA_TBE VEC_AT(0x1a0) /* Channel A, transmit buffer empty */
+#define VEC_SCCA_EXT VEC_AT(0x1a8) /* Channel A, external status change */
+#define VEC_SCCA_RXA VEC_AT(0x1b0) /* Channel A, receive character available */
+#define VEC_SCCA_SRC VEC_AT(0x1b8) /* Channel A, special receive condition */
 #endif
 
 /* Atari hardware interrupt mapping */
