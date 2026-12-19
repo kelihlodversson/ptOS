@@ -621,8 +621,7 @@ and aspace_hw.c):
     24 bits are not used;
   - the pages are write-through on the 68040 and the 68060, as on the Atari, and the way
     back to user mode clears the data cache of the 68030, whose cache is addressed
-    logically; the page table of the kernel's low memory is taken from the chip RAM
-    that is left, from any page when there is none;
+    logically;
   - the movep of a 68060, emulated with the supervisor's accesses, ends a process that
     executes it (int_unimpint, vectors.S), and the traps of the UAE Boot ROM are not
     used (they work from the address it is at, which is in the lower half).
@@ -816,9 +815,8 @@ What is shared by both architectures:
     and does not shrink it (lib/pt-libc, crt0 and main.c); a classic PRG on the
     68k is started the TOS way, below.  EmuCON for such a
     kernel is built with CLI_SSYSTEM=1 (cli/Makefile): it asks Ssystem() for
-    what it read from the system variables and the cookie jar.  A program must
-    not be linked below 32 KiB (m68k: the kernel's low memory is there) and no
-    two of its segments may share a page.
+    what it read from the system variables and the cookie jar. Normal ELF
+    placement starts at 0x10000. No two segments may share a page.
 
 ARM (virt-arm, Raspberry Pi 2 and up; the Pi 1 builds, ARMv6):
 

@@ -349,6 +349,20 @@ static void low_write_word(unsigned short value)
 {
     __asm__ volatile ("move.w %0,0x174.w" : : "d" (value) : "cc", "memory");
 }
+
+static void check_low_copyout(void)
+{
+    unsigned char bytes[2];
+    long fd = Fopen(FIXTURE, 0);
+
+    ptest_assert_msg(fd >= 0, "could not open low-page copyout fixture");
+    if (fd < 0) return;
+    ptest_assert_msg(Fread((short)fd, 2, bytes) == 2 && Fseek(0, (short)fd, 0) == 0 &&
+                     Fread((short)fd, 2, (void *)0x174) == 2 &&
+                     low_read_word() == ((unsigned short)bytes[0] << 8 | bytes[1]),
+                     "GEMDOS copyout did not use private low backing");
+    Fclose((short)fd);
+}
 #endif
 
 static void test_page_zero(void)
@@ -357,6 +371,10 @@ static void test_page_zero(void)
     long result;
 
     ptest_assert_msg(!accessible(0, PAGE, 1), "page zero should start unmapped");
+#ifdef __m68k__
+    ptest_assert_msg(sys6(GEMDOS_MMAP, 0, PAGE, PROT_READ, flags & ~MAP_FIXED_NOREPLACE, -1, 0) == EINVAL,
+                     "MAP_LOW accepted an advisory hint");
+#endif
     result = sys6(GEMDOS_MMAP, 0, 6 * PAGE, PROT_READ | PROT_WRITE, flags, -1, 0);
 #ifdef __m68k__
     ptest_assert_msg(result == 0, "MAP_LOW did not map page zero exactly");
@@ -383,6 +401,7 @@ static void test_page_zero(void)
         ptest_assert_msg(low_read_word() == 0x1234, "fork child changed the parent's low page");
     }
 #endif
+    check_low_copyout();
     ptest_assert_msg(munmap(0, 6 * PAGE) == 0 && !accessible(0, PAGE, 1),
                      "unmapping page zero did not restore the guard");
     result = sys6(GEMDOS_MMAP, 0, PAGE, PROT_READ, flags, -1, 0);

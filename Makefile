@@ -2197,11 +2197,8 @@ endif
 # doc/elfload.txt's own bare m68k recipe does, avoids both: verified
 # directly with this toolchain (a real libcmini-linked binary linked
 # this way, packed by ptos-elf-pack, and its 90 DIR32 relocations
-# decoded correctly).  The base is 0x10000, above the first 32 KiB: an
-# address space of its own on the m68k keeps the kernel's low memory there,
-# supervisor-only (doc/mmu-address-space.txt), and a program cannot be linked
-# into it, and the data and the bss are on pages of their own (no two segments of a
-# process share a page).
+# decoded correctly). The base is 0x10000, the normal ELF placement floor
+# (doc/mmu-address-space.txt). Data and BSS start on their own pages.
 obj/reloc_probe.o: tests/ptos_reloc_load/reloc_probe.c $(AUTOCONF_H) | obj
 	$(TEST_CC) $(TEST_CFLAGS) $(DEPFLAGS) -c $< -o $@
 
