@@ -83,6 +83,29 @@ static int native_listed(const char *path, const char *name)
     return Fclose(fd) || bytes < 0 ? -1 : count;
 }
 
+static int move_mount_parent(int marker)
+{
+    char path[64], physical[] = "A:/Other/Parent";
+
+    physical[0] = marker;
+    CHECK(Ddelete("U:/Parent") == -83);
+    CHECK(Dcreate("U:/Replace") == 0);
+    CHECK(Frename(0,"U:/Replace","U:/Parent") == -83);
+    CHECK(Dcreate("U:/Other") == 0);
+    CHECK(Frename(0,"U:/Parent","U:/Other/Parent") == 0);
+    CHECK(Dsetpath("U:/Other/Parent/Attach/..") == 0);
+    CHECK(Dgetcwd(path,0,sizeof(path)) == 0 && !strcmp(path,"\\Other\\Parent"));
+    CHECK(Dsetpath("Attach/ABS_DIR") == 0);
+    CHECK(read_byte("ITEM.DAT") == 's');
+    CHECK(Dsetpath("..") == 0);
+    CHECK(Dgetcwd(path,0,sizeof(path)) == 0 && !strcmp(path,"\\Other\\Parent"));
+    CHECK(Dsetpath("U:/") == 0);
+    CHECK(Ddelete(physical) == 0);
+    CHECK(Dcreate("U:/Other/Parent") == 0);
+    CHECK(Dsetpath("U:/Other/Parent/Attach") < 0);
+    return 0;
+}
+
 static int mounts_probe(int marker)
 {
     char backing[] = "A:/Dev/KEEP.DAT", catalog[] = "V:/A/Dev/KEEP.DAT";
@@ -127,6 +150,7 @@ static int mounts_probe(int marker)
     CHECK(Fclose(fd) == 0);
     CHECK(Ddelete("U:/Dev") < 0 && Dsetpath("U:/Missing") < 0);
     CHECK(Fdelete("V:/ram/SHARED.DAT") == 0);
+    CHECK(move_mount_parent(marker) == 0);
     return 0;
 }
 

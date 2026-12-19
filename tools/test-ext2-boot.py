@@ -347,6 +347,9 @@ target = U:/Dev
 [mount:pts-child]
 source = U:/Bound
 target = U:/Dev/pts/slot
+[mount:move]
+source = U:/SUB
+target = U:/Parent/Attach
 [mount:tmp]
 source = V:/ram
 type = ramfs
@@ -369,6 +372,7 @@ required = no
 """
         (system / "MOUNTS.DAT").write_bytes(b"m")
         (system / "Dev").mkdir()
+        (system / "Parent").mkdir()
         (system / "Dev" / "KEEP.DAT").write_bytes(b"d")
     elif case == "required-mount":
         settings += "\n[mount:absent]\nsource=Z:/\ntarget=U:/Missing\n"
@@ -385,6 +389,8 @@ required = no
     (system / "ROOTBOOT.DAT").write_bytes(marker)
     (system / "SUB").mkdir()
     (system / "SUB" / "ITEM.DAT").write_bytes(b"s")
+    if case in ("mounts", "private-mounts"):
+        (system / "SUB" / "ABS_DIR").symlink_to("/")
     if args.target == "x32":
         efi = boot / "EFI" / "BOOT"
         efi.mkdir(parents=True)

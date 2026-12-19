@@ -113,7 +113,10 @@ dependents. Source dependency cycles are rejected. Path traversal can return
 through .. to the mount's parent. Absolute links inside an attached subtree
 start at its attachment root, while explicit U: links start at the system
 root. Binding a subtree shares its filesystem contents. Child mounts belong
-to the view where they were installed.
+to the view where they were installed. Moving an attachment's parent moves
+the attachment with it. A directory with attached children is nonempty in
+that view. Removal through an ordinary alias follows the provider's rules
+for held directories. A successful removal retires attachments to that parent.
 
 The default option is rw. The ro option blocks data and metadata changes
 through that mount, including provider ioctls and writable shared mappings.
