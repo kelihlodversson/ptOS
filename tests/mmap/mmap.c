@@ -387,20 +387,23 @@ static void check_low_file_io(void)
 #ifdef TEST_WITH_FPIPE
 static void check_low_pipe_io(void)
 {
-    short fds[2];
+    mint_socket_fd_t fds[2];
     unsigned short word = 0x5678;
-    long rc = Fpipe(fds);
+    long rc = Fpipe(fds), closed;
 
     ptest_assert_msg(rc == 0, "could not open page-zero pipe fixture");
     if (rc) return;
     __asm__ volatile ("move.w %0,0.w" : : "d" (word) : "cc", "memory");
     rc = Fwrite(fds[1], 2, NULL);
     ptest_assert_msg(rc == 2, "Fwrite did not send bytes at address zero through a pipe");
-    Fclose(fds[1]);
-    __asm__ volatile ("clr.w 0.w" : : : "cc", "memory");
-    rc = Fread(fds[0], 2, NULL);
-    __asm__ volatile ("move.w 0.w,%0" : "=d" (word) : : "cc", "memory");
-    ptest_assert_msg(rc == 2 && word == 0x5678, "Fread did not receive pipe bytes at address zero");
+    closed = Fclose(fds[1]);
+    ptest_assert_msg(closed == 0, "could not close page-zero pipe writer");
+    if (rc == 2 && closed == 0) {
+        __asm__ volatile ("clr.w 0.w" : : : "cc", "memory");
+        rc = Fread(fds[0], 2, NULL);
+        __asm__ volatile ("move.w 0.w,%0" : "=d" (word) : : "cc", "memory");
+        ptest_assert_msg(rc == 2 && word == 0x5678, "Fread did not receive pipe bytes at address zero");
+    }
     Fclose(fds[0]);
 }
 #endif
