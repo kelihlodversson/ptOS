@@ -10,6 +10,8 @@
  * GET takes zero arguments. SET takes an opaque user address and zero size. */
 #define PINFO_AES_CONTEXT_GET 4
 #define PINFO_AES_CONTEXT_SET 5
+/* Pinfo(op, tid, 0) reports whether a same-PROCESS managed THREAD can run. */
+#define PINFO_THREAD_ALIVE 6
 /* long Pthjoin(long tid, int32_t *status): zero success; optional native
  * 32-bit output contains the raw zero-extended 16-bit THREAD exit status.
  * Same-PROCESS managed TIDs only. Unknown/reaped/unpublished: ESRCH;

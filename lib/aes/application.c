@@ -271,6 +271,13 @@ int32_t mt_appl_private_fd_68k(AESGLOBAL *global, int32_t after)
         fd = backing->fd;
         if (backing->surface && fd > after && (next < 0 || fd < next)) next = fd;
     }
+    for (i = 0; i < GEM_UPDATE_LIMIT; i++) {
+        const struct window_paint *paint = &app->windows.paints[i];
+        fd = paint->target.fd;
+        if (paint->tid && paint->target.surface && fd > after && (next < 0 || fd < next)) next = fd;
+        fd = paint->retired.fd;
+        if (paint->tid && paint->retired.surface && fd > after && (next < 0 || fd < next)) next = fd;
+    }
     return next;
 }
 
@@ -301,6 +308,11 @@ int16_t mt_appl_abandon_68k(AESGLOBAL *global)
         app->session = app->wait_fd = app->keyboard.fd = -1;
         for (i = 0; i < GEM_WINDOW_LIMIT; i++)
             app->windows.entries[i].backing.fd = -1;
+        for (i = 0; i < GEM_UPDATE_LIMIT; i++) {
+            app->windows.paints[i].target.fd = -1;
+            app->windows.paints[i].retired.fd = -1;
+        }
+        app->desktop.paint_fd = -1;
         reset_adapters(global);
     }
     return mt_appl_exit(global);

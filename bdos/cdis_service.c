@@ -20,11 +20,12 @@ struct cdis_image {
     struct cdis_image *deferred_next;
     ULONG frame_pins;
     ULONG deferred_references;
+    BOOL staged;
 };
 static const char surface_type;
 static CDIS_IMAGE *deferred_images;
 
-static LONG create_surface(ULONG buffer, ULONG bytes)
+static LONG create_surface(ULONG buffer, ULONG bytes, BOOL staged)
 {
     CDIS_LAYOUT layout;
     CDIS_IMAGE *surface;
@@ -42,6 +43,7 @@ static LONG create_surface(ULONG buffer, ULONG bytes)
     surface = ptos_xfs_alloc(sizeof(*surface));
     if (!surface) return ENSMEM;
     *surface = (CDIS_IMAGE){0};
+    surface->staged = staged;
     surface->surface.layout = layout;
     surface->surface.bytes = layout.stride * layout.height;
     rc = ram_xfs_init_fixed(&surface->file, surface->surface.bytes, &surface_type);
@@ -69,8 +71,14 @@ LONG cdis_image_acquire(ULONG fd, CDIS_IMAGE **result)
     CDIS_IMAGE *image = lookup_surface(fd);
     if (!image) return EIHNDL;
     if (!xfs_hold_file(&image->file)) return EAGAIN;
+    image->staged = FALSE;
     *result = image;
     return E_OK;
+}
+
+BOOL cdis_image_sample_mapping(const XFS_FILE *file)
+{
+    return file && ram_xfs_fixed_type(file,&surface_type) && !((const CDIS_IMAGE *)file)->staged;
 }
 
 /* The compositor holds these pins with IRQs masked. Reuse an existing
@@ -248,8 +256,10 @@ LONG cdis_service(ULONG operation, ULONG buffer, ULONG bytes, ULONG fd)
     CDIS_DISPLAY info;
 
 #if CONF_WITH_CDIS_SURFACES
-    if (operation == CDIS_SURFACE_CREATE)
-        return create_surface(buffer, bytes);
+    if (operation == CDIS_SURFACE_CREATE) {
+        if (fd > CDIS_SURFACE_STAGED) return EINVAL;
+        return create_surface(buffer, bytes, fd == CDIS_SURFACE_STAGED);
+    }
     if (operation == CDIS_SURFACE_INFO)
         return surface_info(fd, buffer, bytes);
 #else

@@ -71,16 +71,27 @@ int32_t aes_vdi_copy_region(short parent, const short points[8], const short cli
     return result;
 }
 
-int32_t aes_vdi_surface_create(int16_t width, int16_t height, uint32_t format, int *fd, VDI_SURFACE **surface)
+static int32_t create_surface(int16_t width, int16_t height, uint32_t format,
+                              unsigned int flags, int *fd, VDI_SURFACE **surface)
 {
     CDIS_LAYOUT layout = {format, width, height, (uint32_t)width * 4};
     int32_t result, backing;
-    backing = cdis_call(CDIS_SURFACE_CREATE, &layout, sizeof(layout), 0);
+    backing = cdis_call(CDIS_SURFACE_CREATE, &layout, sizeof(layout), flags);
     if (backing < 0) return backing;
     result = vdi_surface_map(backing, 0, 0, surface);
     if (result) Fclose(backing);
     else *fd = backing;
     return result;
+}
+
+int32_t aes_vdi_surface_create(int16_t width, int16_t height, uint32_t format, int *fd, VDI_SURFACE **surface)
+{
+    return create_surface(width,height,format,0,fd,surface);
+}
+
+int32_t aes_vdi_surface_stage(int16_t width, int16_t height, int *fd, VDI_SURFACE **surface)
+{
+    return create_surface(width,height,CDIS_XRGB8888_LE,CDIS_SURFACE_STAGED,fd,surface);
 }
 
 int32_t aes_vdi_prefill(short parent, VDI_RENDER_CONTEXT *context, VDI_SURFACE *surface,

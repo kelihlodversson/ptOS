@@ -480,6 +480,23 @@ LONG gemdos_get_thread_pointer(uintptr_t address)
 }
 
 ULONG kthread_tid(const KTHREAD *thread) { return thread ? thread->tid : 0; }
+BOOL kthread_peer_alive(const KTHREAD *caller, ULONG tid)
+{
+    const struct thread_completion *record;
+    BOOL alive = FALSE;
+    KOWNER_GUARD guard;
+
+    if (!caller || !tid) return FALSE;
+    kowner_enter(&guard,KOWNER_PROCESS);
+    for (record = completions; record; record = record->next) {
+        if (record->tid == tid && record->process == caller->process) {
+            alive = kthread_is_executing(record->thread);
+            break;
+        }
+    }
+    kowner_leave(&guard);
+    return alive;
+}
 #if CONF_WITH_VOLUMEFS
 UQUAD kthread_procfs_identity(const KTHREAD *thread) { return thread->procfs_identity; }
 #endif

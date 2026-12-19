@@ -31,7 +31,7 @@ LONG cuis_dispatch(ULONG fn, UQUAD a, UQUAD b, UQUAD c, UQUAD d, UQUAD e, UQUAD 
             cuis_peer_service(fn,a,b,c,d,e) :
         (fn == CUIS_ENTRY_PUBLISH || fn == CUIS_ENTRY_INFO) ?
             cuis_entry_service(fn,a,b,c,d,e) :
-        fn == CUIS_WINDOWS_RESET ? cuis_windows_reset(a,b) :
+        fn == CUIS_WINDOWS_RESET ? cuis_windows_reset(a,b,c) :
         fn == CUIS_CHILD_RECEIPT ?
             cuis_child_receipt(a,b,c,d,e,f) :
         fn == CUIS_KEYBOARD_LOCK ? cuis_keyboard_lock(a, b) :

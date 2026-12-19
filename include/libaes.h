@@ -265,7 +265,10 @@ short mt_graf_mkstate(short *mx, short *my, short *buttons, short *modifiers, AE
 #endif
 short mt_wind_update(short code, AESGLOBAL *global);
 /* An application-owned work area, including occluded pixels. Pair these
- * calls on one thread when an edit needs both drawing and readback. */
+ * calls on one thread when an edit needs both drawing and readback. With
+ * no enclosing update grant, the edit is published when the scope ends.
+ * A concurrent edit of the same backing may fail to start. An edit whose
+ * backing or geometry changed may fail to publish. */
 typedef struct { LONG token; unsigned int depth; } AES_WINDOW_SCOPE;
 short mt_wind_draw_begin(short id, AES_WINDOW_SCOPE *scope, AESGLOBAL *global);
 short mt_wind_draw_end(AES_WINDOW_SCOPE *scope, AESGLOBAL *global);

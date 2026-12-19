@@ -10,6 +10,7 @@ struct render_scope {
     int32_t token;
     int32_t owner;
     int16_t x, y, clip[4];
+    bool paint;
 };
 
 struct vdi_render_context {
@@ -83,8 +84,26 @@ void vdi_context_reset(VDI_RENDER_CONTEXT *context)
     for (i = 0; i < count; i++) vdi_surface_unmap(targets[i]);
 }
 
-int32_t vdi_context_begin(VDI_RENDER_CONTEXT *context, VDI_SURFACE *surface,
-                          int16_t x, int16_t y, const int16_t clip[4])
+void vdi_context_discard_thread(VDI_RENDER_CONTEXT *context, uint32_t tid, bool legacy_only)
+{
+    VDI_SURFACE *targets[sizeof(context->scopes) / sizeof(context->scopes[0])];
+    unsigned int i, depth = 0, count = 0;
+    if (!context) return;
+    context_lock(context);
+    for (i = 0; i < context->depth; i++) {
+        struct render_scope *scope = &context->scopes[i];
+        if ((uint32_t)scope->owner == tid && (!legacy_only || !scope->paint))
+            targets[count++] = scope->surface;
+        else
+            context->scopes[depth++] = *scope;
+    }
+    context->depth = depth;
+    context_unlock(context);
+    for (i = 0; i < count; i++) vdi_surface_unmap(targets[i]);
+}
+
+static int32_t context_begin(VDI_RENDER_CONTEXT *context, VDI_SURFACE *surface,
+                             int16_t x, int16_t y, const int16_t clip[4], bool paint)
 {
     struct render_scope *scope;
     int32_t token;
@@ -101,8 +120,35 @@ int32_t vdi_context_begin(VDI_RENDER_CONTEXT *context, VDI_SURFACE *surface,
     token = ++context->last_token;
     scope = &context->scopes[context->depth++];
     vdi_surface_retain(surface);
-    *scope = (struct render_scope){surface, token, owner, x, y, {INT16_MIN, INT16_MIN, INT16_MAX, INT16_MAX}};
+    *scope = (struct render_scope){surface, token, owner, x, y,
+                                  {INT16_MIN, INT16_MIN, INT16_MAX, INT16_MAX}, paint};
     if (clip) __builtin_memcpy(scope->clip, clip, sizeof(scope->clip));
+    context_unlock(context);
+    return token;
+}
+
+int32_t vdi_context_begin(VDI_RENDER_CONTEXT *context, VDI_SURFACE *surface,
+                          int16_t x, int16_t y, const int16_t clip[4])
+{
+    return context_begin(context,surface,x,y,clip,false);
+}
+
+int32_t vdi_context_begin_paint(VDI_RENDER_CONTEXT *context, VDI_SURFACE *surface,
+                                int16_t x, int16_t y, const int16_t clip[4])
+{
+    return context_begin(context,surface,x,y,clip,true);
+}
+
+int32_t vdi_context_current_paint(VDI_RENDER_CONTEXT *context)
+{
+    const struct render_scope *scope;
+    int32_t owner, token;
+    if (!context) return 0;
+    owner = context_owner();
+    if (owner < 0) return 0;
+    context_lock(context);
+    scope = current_scope(context,owner);
+    token = scope && scope->paint ? scope->token : 0;
     context_unlock(context);
     return token;
 }

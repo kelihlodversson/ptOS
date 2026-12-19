@@ -59,6 +59,10 @@ typedef char CUIS_RECT_LAYOUT[sizeof(CUIS_RECT) == 16 ? 1 : -1];
 #define CUIS_POINTER_STYLE 58UL
 #define CUIS_WINDOW_AT 59UL
 #define CUIS_BACKGROUND 60UL
+/* Claim pending background damage under the display grant. The painter
+ * can abort without the grant. Publishing a completed image settles it. */
+#define CUIS_BACKGROUND_PAINT_BEGIN 5UL
+#define CUIS_BACKGROUND_PAINT_ABORT 6UL
 #define CUIS_DISPLAY_INFO 62UL
 /* DISPLAY_INFO copies one authorized snapshot to a four-byte aligned address. */
 typedef struct {
@@ -72,6 +76,8 @@ typedef struct {
 } __attribute__((aligned(4))) CUIS_WINDOW_STATE;
 typedef char CUIS_WINDOW_STATE_LAYOUT[sizeof(CUIS_WINDOW_STATE) == 16 ? 1 : -1];
 #define CUIS_WINDOWS_RESET 63UL
+/* Keep one display grant while the client clears its window metadata. */
+#define CUIS_WINDOWS_RESET_KEEP_DISPLAY 1UL
 #define CUIS_CHILD_RECEIPT 94UL
 #define CUIS_KEYMAP_LOOKUP 71UL
 #define CUIS_KEY_REPEAT_CONFIG 101UL
@@ -86,6 +92,10 @@ typedef char CUIS_WINDOW_STATE_LAYOUT[sizeof(CUIS_WINDOW_STATE) == 16 ? 1 : -1];
 #define CUIS_SURFACE_DRAWN 1UL
 /* A clipped redraw may leave occluded content stale. */
 #define CUIS_SURFACE_PARTIAL 2UL
+/* Replace a backing of the same drawable area, retaining its coverage state. */
+#define CUIS_SURFACE_REPLACE 3UL
+/* Finish a background paint claim. E_CHNG means it is no longer current. */
+#define CUIS_SURFACE_BACKGROUND_PAINT 4UL
 #define CUIS_SURFACE_DETACH 0xffffffffUL
 #define CUIS_ENDPOINT_FD 97UL /* Query or acquire the GEMDOS wait descriptor. */
 #define CUIS_POINTER_UPDATE 99UL /* Session, operation, optional form. */

@@ -147,40 +147,46 @@ uint32_t vdi_raster_pen(const struct screen *w, unsigned int pen)
                         default_pixel(vdi_palette_index(pen));
 }
 
-int vdi_target_map(VDI_SURFACE *target, int fd, int16_t x, int16_t y,
-                   unsigned long max_stride)
+static int target_map(VDI_SURFACE *target, CDIS_SURFACE *surface, int fd,
+                      int16_t x, int16_t y, unsigned long max_stride)
 {
-    CDIS_SURFACE surface;
     int64_t address;
     long err;
     long backing;
     if (fd < 0) return EIHNDL;
     backing = Fdup(fd);
     if (backing < 0) return backing;
-    err = cdis_call(CDIS_SURFACE_INFO, &surface, sizeof(surface), backing);
+    err = cdis_call(CDIS_SURFACE_INFO, surface, sizeof(*surface), backing);
     if (err == 0) {
-        if ((surface.layout.format != CDIS_XRGB8888_LE && surface.layout.format != CDIS_MASKED_RGB8888_LE &&
-             surface.layout.format != CDIS_INVERT_MASK_LE) ||
-            surface.layout.width > INT16_MAX || surface.layout.height > INT16_MAX ||
-            surface.layout.stride > max_stride) {
+        if ((surface->layout.format != CDIS_XRGB8888_LE && surface->layout.format != CDIS_MASKED_RGB8888_LE &&
+             surface->layout.format != CDIS_INVERT_MASK_LE) ||
+            surface->layout.width > INT16_MAX || surface->layout.height > INT16_MAX ||
+            surface->layout.stride > max_stride) {
             err = EINVAL;
         } else {
-            address = dl_syscall(GEMDOS_MMAP, 0, surface.bytes,
+            address = dl_syscall(GEMDOS_MMAP, 0, surface->bytes,
                                  PROT_READ | PROT_WRITE, MAP_SHARED | MAP_SCOPED,
                                  backing, 0);
             if (address < 0) {
                 err = address;
             } else {
                 *target = (VDI_SURFACE){
-                    (void *)(uintptr_t)address, surface.layout.stride,
-                    surface.bytes, surface.layout.format,
-                    surface.layout.width, surface.layout.height, x, y
+                    (void *)(uintptr_t)address, surface->layout.stride,
+                    surface->bytes, surface->layout.format,
+                    surface->layout.width, surface->layout.height, x, y
                 };
             }
         }
     }
     Fclose(backing);
     return err;
+}
+
+int vdi_target_map(VDI_SURFACE *target, int fd, int16_t x, int16_t y,
+                   unsigned long max_stride)
+{
+    CDIS_SURFACE surface;
+    return target_map(target,&surface,fd,x,y,max_stride);
 }
 
 void vdi_target_unmap(const VDI_SURFACE *target)
@@ -190,7 +196,10 @@ void vdi_target_unmap(const VDI_SURFACE *target)
 }
 
 struct mapped_surface {
-    VDI_SURFACE target;
+    union {
+        VDI_SURFACE target;
+        CDIS_SURFACE info;
+    };
     unsigned int references;
 };
 
@@ -203,7 +212,9 @@ int32_t vdi_surface_map(int fd, int16_t x, int16_t y, VDI_SURFACE **result)
     address = Malloc(sizeof(*mapping));
     if (address <= 0) return ENSMEM;
     mapping = (void *)address;
-    err = vdi_target_map(&mapping->target, fd, x, y, UINT32_MAX);
+    /* Checked CDIS copyout backs the metadata page before we map pixels.
+     * A first-touch allocation failure can then unwind through Mfree. */
+    err = target_map(&mapping->target, &mapping->info, fd, x, y, UINT32_MAX);
     if (err < 0) {
         Mfree(mapping);
         return err;

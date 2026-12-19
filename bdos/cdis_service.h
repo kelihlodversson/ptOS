@@ -6,6 +6,8 @@ LONG cdis_service(ULONG operation, ULONG buffer, ULONG bytes, ULONG fd);
 #if CONF_WITH_CDIS_SURFACES
 typedef struct cdis_image CDIS_IMAGE;
 LONG cdis_image_acquire(ULONG fd, CDIS_IMAGE **result);
+struct xfs_file;
+BOOL cdis_image_sample_mapping(const struct xfs_file *file);
 /* Called while the compositor has IRQs masked and owns a bound image. */
 void cdis_image_pin(CDIS_IMAGE *image);
 void cdis_image_unpin(CDIS_IMAGE *image);

@@ -1517,11 +1517,8 @@ extern "C" WORD aes_classic_desktop_draw(AESGLOBAL *global, struct vdi_surface *
 {
     const auto *view = static_cast<const ClassicTree *>(aes_classic_trees(global)->desktop);
     if (!view) return 0;
-    const LONG token = aes_paint_begin(global, target, 0, 0);
-    if (token <= 0) return 0;
-    const WORD result = mt_objc_draw_68k_direct(view->address, root, MAX_DEPTH, clip, global,
-                                          &view->memory);
-    return aes_paint_end(global, token) && result;
+    (void)target;
+    return mt_objc_draw_68k_direct(view->address, root, MAX_DEPTH, clip, global, &view->memory);
 }
 
 extern "C" void aes_classic_trees_reset(AESGLOBAL *global)
