@@ -18,7 +18,7 @@
 
         .extern C_SYM(amiga_rs232_rbf_interrupt)
         .extern C_SYM(amiga_screen_width_in_bytes)
-        .extern C_SYM(amiga_screenbase)
+        .extern C_SYM(amiga_screenbase_phys)
         .extern C_SYM(amiga_is_ntsc)
         .extern C_SYM(int_vbl)
         .extern C_SYM(kbdvecs)
@@ -267,7 +267,7 @@ C_SYM(amiga_vbl):
         btst    #5,d0                   // VBL interrupt?
         jeq     amivblend
 
-        move.l  C_SYM(amiga_screenbase),d0    // Video Base address
+        move.l  C_SYM(amiga_screenbase_phys),d0 // Video DMA address
 
         tst.w   AMIGA_IO(0xdff004)                // VPOSR: Test bit 15 = LOF bit
         jmi     setcopper               // LOF = 1, odd field: start at line 1
