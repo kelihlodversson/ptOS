@@ -72,7 +72,7 @@ typedef BOOL bool;
 #define O_RWMODE 3
 #define O_APPEND XFS_APPEND
 #define O_TRUNC XFS_TRUNC
-#define O_NOATIME 0
+#define O_NOATIME XFS_NOATIME
 #define S_IFSOCK XFS_IFSOCK
 #define S_IFLNK XFS_IFLNK
 #define S_IFREG XFS_IFREG

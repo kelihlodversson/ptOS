@@ -105,7 +105,7 @@ done:
     closed = kdos_fclose(handle);
     if (rc >= 0 && closed < 0) rc = closed;
     if (rc < 0) {
-        registry.count = 0;
+        registry.count = registry.mount_count = 0;
         registry.fat = registry.ramfs = (PTOS_FS_DEFAULTS){0};
         registry.root.invalid = TRUE;
         kcprintf("PTOS.INI: configuration discarded (%ld)\n", (long)rc);
@@ -190,6 +190,107 @@ LONG binfmt_bind_system_root(WORD override, BOOL require_ext2)
 #endif
     return config_is_physical ? xfs_bind_system_root(config_device,TRUE,NULL) :
                                 xfs_bind_root_alias(config_device,TRUE);
+}
+
+static BOOL mount_prefix(const char *prefix, const char *path)
+{
+    size_t length = strlen(prefix);
+
+    return length && !strncmp(prefix, path, length) &&
+           (!path[length] || path[length] == '/');
+}
+
+static ULONG mount_dependencies(unsigned index)
+{
+    const PTOS_MOUNT_CONFIG *mount = &registry.mounts[index];
+    unsigned i;
+    ULONG dependencies = 0;
+
+    for (i = 0; i < registry.mount_count; i++) {
+        const PTOS_MOUNT_CONFIG *other = &registry.mounts[i];
+
+        if ((i != index && strlen(other->target) < strlen(mount->target) &&
+             mount_prefix(other->target, mount->target)) ||
+            (mount->source[0] == 'U' && mount_prefix(other->target, mount->source)))
+            dependencies |= 1UL << i;
+    }
+    return dependencies;
+}
+
+static LONG mount_system_directory(const PTOS_MOUNT_CONFIG *mount, ULONG *id)
+{
+    XFS_JUNCTION_SOURCE source = { .device = -1, .type = mount->type, .readonly = mount->readonly,
+                                   .options = mount->options };
+    char boot_path[] = "A:/";
+    LONG device;
+
+    if (mount->invalid) return EINVAL;
+    source.path = mount->source;
+    if (!*source.path)
+        source.path = mount->type == XFS_JUNCTION_DEVFS ? "V:/dev" : "V:/ram";
+    else if (mount->by_uuid) {
+        device = root_device(mount->uuid);
+        if (device < 0) return device;
+        source.device = device;
+        source.uuid = mount->uuid;
+        source.path = NULL;
+    } else if (!strncasecmp(source.path, "BOOT", sizeof("BOOT"))) {
+        if (config_is_physical) {
+            source.device = config_device;
+            source.path = NULL;
+        } else {
+            boot_path[0] += config_device;
+            source.path = boot_path;
+        }
+    } else if (!strncasecmp(source.path, "ROOT", sizeof("ROOT"))) {
+        source.path = "U:/";
+    }
+    return xfs_attach_directory(mount->target, &source, id);
+}
+
+LONG binfmt_mount_system_directories(void)
+{
+    ULONG attachments[XFS_JUNCTION_LIMIT], pending = (1UL << registry.mount_count) - 1;
+    ULONG failed = 0;
+    unsigned i, installed = 0;
+    LONG failure = registry.mounts_invalid || (registry.mount_count && registry.root.invalid) ? EINVAL : E_OK;
+
+    while (pending && failure == E_OK) {
+        ULONG previous = pending;
+
+        for (i = 0; i < registry.mount_count; i++) {
+            const PTOS_MOUNT_CONFIG *mount = &registry.mounts[i];
+            ULONG dependencies;
+            LONG rc;
+
+            if (!(pending & (1UL << i))) continue;
+            dependencies = mount_dependencies(i);
+            if (!mount->invalid && (dependencies & pending)) continue;
+            pending &= ~(1UL << i);
+            rc = (dependencies & failed) ? EPTHNF : mount_system_directory(mount, &attachments[installed]);
+            if (rc == E_OK) installed++;
+            else {
+                failed |= 1UL << i;
+                kcprintf("PTOS.INI:%lu: %s mount %s failed (%ld)\n", (unsigned long)mount->line,
+                         mount->required ? "required" : "optional", mount->name, (long)rc);
+                if (mount->required) { failure = rc; break; }
+            }
+        }
+        if (pending == previous) {
+            for (i = 0; i < registry.mount_count; i++) {
+                const PTOS_MOUNT_CONFIG *mount = &registry.mounts[i];
+
+                if (!(pending & (1UL << i))) continue;
+                kcprintf("PTOS.INI:%lu: mount %s has a cyclic dependency\n",
+                         (unsigned long)mount->line, mount->name);
+                if (mount->required) failure = ELOOP;
+            }
+            break;
+        }
+    }
+    if (failure < 0)
+        while (installed) xfs_detach_directory(attachments[--installed]);
+    return failure;
 }
 
 const PTOS_FS_DEFAULTS *binfmt_fs_defaults(BOOL ramfs)

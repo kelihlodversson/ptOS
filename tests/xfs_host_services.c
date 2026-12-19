@@ -21,6 +21,12 @@ BOOL devfs_is_legacy_character(const struct fcookie *cookie)
     return FALSE;
 }
 
+__attribute__((weak)) BOOL xfs_bio_media_invalidated(WORD drive)
+{
+    (void)drive;
+    return FALSE;
+}
+
 __attribute__((weak)) LONG xfs_bio_check_media(WORD drive)
 {
     (void)drive;

@@ -465,11 +465,13 @@ config BUILD_LTO
 	bool "Link-time optimization (-flto)"
 	depends on (BUILD_TOOLCHAIN_PTOS || BUILD_TOOLCHAIN_MINTELF) && ARCH_M68K_CLASSIC
 	default y if TARGET_CART || TARGET_192 || TARGET_256 || TARGET_AMIGA_KICKDISK
+	default y if TARGET_512 && CONF_ATARI_HIGHER_HALF_68040
 	help
 	  Build the kernel with GCC's link-time optimization, which lets the
 	  compiler inline and discard code across source files.  This makes
 	  the image several KB smaller, so it is on by default for the ROM
-	  images of 256 KB and less, which need the space.
+	  images of 256 KB and less and for the 512 KB Atari ROM with the
+	  68040 MMU backend.
 
 	  The pTOS SDK and m68k-atari-mintelf toolchains are supported.
 	  Final code is generated at link time, so tools/lto-as/as puts the assembly

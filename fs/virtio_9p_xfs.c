@@ -301,6 +301,16 @@ static long _cdecl v9p_component_names(fcookie *parent, fcookie *child, const ch
     return rc < 0 ? rc : looked_up.path == held.qid.path ? E_OK : E_CHNG;
 }
 
+static long _cdecl v9p_directory_identity(const fcookie *cookie, UQUAD *identity)
+{
+    P9GETATTR attr;
+    LONG rc = v9p_getattr((ULONG)cookie->index, &attr);
+
+    if (rc < 0) return rc;
+    *identity = attr.qid.path;
+    return E_OK;
+}
+
 static long _cdecl v9p_xfs_readlink(fcookie *link, char *out, int size)
 {
     return v9p_readlink((ULONG)link->index, out, size);
@@ -873,6 +883,7 @@ void v9p_xfs_init(void)
         .version = PTOS_XFS_EXT_VERSION,
         .size = sizeof(extensions),
         .clone_dir = v9p_xfs_clone_dir,
+        .directory_identity = v9p_directory_identity,
         .component_names = v9p_component_names,
         .entry_stat = v9p_entry_stat,
         .backing_size = v9p_backing_size,

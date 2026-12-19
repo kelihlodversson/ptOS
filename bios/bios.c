@@ -1219,6 +1219,14 @@ void biosmain(void)
 #endif
 
 
+#if CONF_WITH_BINFMT
+    root_status = binfmt_mount_system_directories();
+    if (root_status < 0) {
+        kcprintf("System root: cannot configure mounts on U: (%ld)\n", (long)root_status);
+        goto halt_system;
+    }
+#endif
+
 #if CONF_WITH_CDIS_SURFACES
     cdis_console_start();
 #endif

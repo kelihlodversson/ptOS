@@ -42,6 +42,13 @@ static const VOLUMEFS_REGISTRATION *registered_name(const char *name)
     return NULL;
 }
 
+const struct ptos_xfs_mount *volumefs_named_mount(const char *name)
+{
+    const VOLUMEFS_REGISTRATION *entry = registered_name(name);
+
+    return entry ? entry->mount : NULL;
+}
+
 static const VOLUMEFS_REGISTRATION *registered_volume(UWORD volume)
 {
     const VOLUMEFS_REGISTRATION *entry;

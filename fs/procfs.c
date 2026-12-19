@@ -402,9 +402,31 @@ static long _cdecl proc_label(fcookie *cookie, char *name, int size)
     return strlcpy(name,"proc",size) < (size_t)size ? E_OK : ERANGE;
 }
 
+static long _cdecl proc_directory_identity(const fcookie *cookie, UQUAD *identity)
+{
+    const PROC_NODE *node = proc_node(cookie);
+    UQUAD number;
+    UWORD kind;
+
+    if (!node) {
+        *identity = 0;
+        return E_OK;
+    }
+    switch (cookie->aux) {
+    case PROC_PROCESS: number = node->id.process; kind = 1; break;
+    case PROC_THREADS: number = node->id.process; kind = 2; break;
+    case PROC_THREAD: number = node->id.thread; kind = 3; break;
+    default: return EPTHNF;
+    }
+    if (number > (UINT64_MAX >> 2)) return ERANGE;
+    *identity = (number << 2) | kind;
+    return E_OK;
+}
+
 static const struct ptos_xfs_extensions proc_extensions = {
     .version = PTOS_XFS_EXT_VERSION, .size = sizeof(proc_extensions),
-    .flags = PTOS_XFS_NATIVE_OPEN, .clone_dir = proc_clone, .component_names = proc_names
+    .flags = PTOS_XFS_NATIVE_OPEN, .clone_dir = proc_clone, .component_names = proc_names,
+    .directory_identity = proc_directory_identity
 };
 
 void procfs_init(void)

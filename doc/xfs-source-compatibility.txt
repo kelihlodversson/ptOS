@@ -351,3 +351,21 @@ early BIOS reads use their normal paths before a partition is claimed.
 Drivers can obtain a synchronous error from write or l_write, or install
 DI.uniterror for the void sync callback. A failed free_di leaves dirty
 data on the old device until the next successful retry or media change.
+
+Directory attachments
+---------------------
+The namespace holds a provider directory cookie for each endpoint of an
+attachment. The source and target can have different providers. The namespace
+compares the target parent within its drive and attachment context. For
+resident cookies whose index identifies a held node, fs/dev/index is enough.
+A provider with per-open indices can supply directory_identity to return the
+stable identity in that filesystem and device, such as a 9p QID path.
+
+The optional attachment_options callback validates provider-specific mount
+options against the already acquired instance. The input is a comma-separated
+list with generic ro/rw removed. An unsupported option must return an error.
+This callback does not change shared driver or instance state, consume the
+cookie or grant write access to another alias. The namespace enforces ro for
+paths and open file descriptions independently of provider policy. Providers
+that maintain local access times honor the kernel-only FILEPTR flag XFS_NOATIME
+on reads through a read-only attachment.

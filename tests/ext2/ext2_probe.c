@@ -1,6 +1,8 @@
 /* Native GEMDOS interoperability test for the disposable ext2 test volume. */
 #include <mint/osbind.h>
 #include <mint/mintbind.h>
+#include <mint/fopen.h>
+#include <mint/dreadents.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -46,6 +48,140 @@ static int root_probe(int marker)
     CHECK(Dgetpath(cwd,0) == 0 && !strcmp(cwd,"\\SUB"));
     CHECK(Dgetpath(cwd,marker - 'A' + 1) == 0 && !cwd[0]);
     CHECK(read_byte("/ROOTBOOT.DAT") == marker);
+    return 0;
+}
+
+static int listed(const char *pattern, const char *name)
+{
+    long rc;
+    _DTA dta, *saved = Fgetdta();
+    int count = 0;
+
+    Fsetdta(&dta);
+    for (rc = Fsfirst(pattern, 0x10); !rc; rc = Fsnext())
+        if (!strcasecmp(dta.dta_name, name)) count++;
+    Fsetdta(saved);
+    return count;
+}
+
+static int native_listed(const char *path, const char *name)
+{
+    static unsigned char records[PTOS_DENT_MAX];
+    struct ptos_dirent entry;
+    int count = 0;
+    long fd = Fopen(path, FO_DIRECTORY), bytes;
+
+    if (fd < 0) return -1;
+    while ((bytes = Dreadents(fd, records, sizeof(records), DENT_SINGLE)) > 0) {
+        memcpy(&entry, records, sizeof(entry));
+        if (entry.reclen != bytes || sizeof(entry) + entry.namelen >= entry.reclen) {
+            bytes = -1;
+            break;
+        }
+        if (!strcmp((const char *)records + sizeof(entry), name)) count++;
+    }
+    return Fclose(fd) || bytes < 0 ? -1 : count;
+}
+
+static int move_mount_parent(int marker)
+{
+    char path[64], physical[] = "A:/Other/Parent";
+
+    physical[0] = marker;
+    CHECK(Ddelete("U:/Parent") == -83);
+    CHECK(Dcreate("U:/Replace") == 0);
+    CHECK(Frename(0,"U:/Replace","U:/Parent") == -83);
+    CHECK(Dcreate("U:/Other") == 0);
+    CHECK(Dsetpath("U:/Parent/Attach") == 0);
+    CHECK(Frename(0,"U:/Parent","U:/Other/Parent") == 0);
+    CHECK(Dgetcwd(path,0,sizeof(path)) == 0 && !path[0]);
+    CHECK(read_byte("../../../ROOTBOOT.DAT") == marker);
+    CHECK(Dsetpath("U:/Other/Parent/Attach/..") == 0);
+    CHECK(Dgetcwd(path,0,sizeof(path)) == 0 && !strcmp(path,"\\Other\\Parent"));
+    CHECK(Dsetpath("Attach/ABS_DIR") == 0);
+    CHECK(read_byte("ITEM.DAT") == 's');
+    CHECK(Dsetpath("..") == 0);
+    CHECK(Dgetcwd(path,0,sizeof(path)) == 0 && !strcmp(path,"\\Other\\Parent"));
+    CHECK(Dsetpath("U:/") == 0);
+    CHECK(Ddelete(physical) == 0);
+    CHECK(Dcreate("U:/Other/Parent") == 0);
+    CHECK(Dsetpath("U:/Other/Parent/Attach") < 0);
+    return 0;
+}
+
+static int mount_metadata_probe(void)
+{
+    const char *path = "U:/SUB/ATIME.DAT";
+    struct stat64 initial, after;
+    long fd = Fcreate("U:/ATIMETMP", 0);
+
+    /* Enable ext2 metadata writes before reading through the ro alias. */
+    CHECK(fd >= 0 && Fclose(fd) == 0 && Fdelete("U:/ATIMETMP") == 0);
+    CHECK(stat64(path,&initial) == 0);
+    CHECK(read_byte("U:/Sealed/ATIME.DAT") == 'a');
+    CHECK(stat64(path,&after) == 0 && after.st_atime == initial.st_atime);
+    CHECK(read_byte(path) == 'a');
+    CHECK(stat64(path,&after) == 0 && after.st_atime != initial.st_atime);
+    CHECK(read_byte("U:/FatView/casegate/ITEM.DAT") == 's');
+    CHECK(read_byte("U:/FatView/CASEGATE/ITEM.DAT") == 's');
+    CHECK(Fopen("U:/FatView/casegate/ITEM.DAT", 2) == -13);
+    CHECK(native_listed("U:/FatView", "CaseGate") == 1);
+    return 0;
+}
+
+static int mounts_probe(int marker)
+{
+    char backing[] = "A:/Dev/KEEP.DAT", catalog[] = "V:/A/Dev/KEEP.DAT";
+    char direct[] = "A:/", volume[] = "V:/A/", catalogue[] = "U:/View/A/ROOTBOOT.DAT", cwd[64];
+    long fd;
+    short timestamp[2];
+
+    backing[0] = catalog[3] = direct[0] = volume[3] = catalogue[8] = marker;
+    CHECK(read_byte("U:/Boot/BOOTONLY.DAT") == 'b');
+    CHECK(read_byte("U:/Data/ROOTBOOT.DAT") == marker);
+    CHECK(read_byte("U:/Bound/ITEM.DAT") == 's');
+    CHECK(read_byte("U:/View/dev/null") < 0);
+    CHECK(read_byte(catalogue) == marker);
+    CHECK(read_byte("U:/View/Data Disk/ROOTBOOT.DAT") == marker);
+    CHECK(Fopen(catalogue, 2) == -13 && Fopen("U:/View/Data Disk/ROOTBOOT.DAT", 2) == -13);
+    CHECK(native_listed("U:/View", "Data Disk") == 1);
+    CHECK(read_byte("U:/View/SystemExtra/ITEM.DAT") == 's');
+    fd = Fopen("V:/Data Disk/ROOTBOOT.DAT", 2);
+    CHECK(fd >= 0 && Fclose(fd) == 0);
+    fd = Fopen("U:/DEV/null", 0);
+    CHECK(fd >= 0 && Fclose(fd) == 0);
+    CHECK(read_byte("U:/Dev/KEEP.DAT") < 0);
+    CHECK(read_byte("U:/Dev/pts/slot/ITEM.DAT") == 's');
+    CHECK(read_byte("U:/Dev/slot/ITEM.DAT") < 0 && read_byte("V:/dev/pts/slot/ITEM.DAT") < 0);
+    CHECK(read_byte(backing) == 'd');
+    CHECK(read_byte(catalog) == 'd');
+    CHECK(listed("U:/*.*", "DEV") == 1 && listed("U:/*.*", "TMP") == 1);
+    CHECK(native_listed("U:/", "Dev") == 1 && native_listed("U:/", "Tmp") == 1);
+    CHECK(native_listed(direct, "Dev") == 1 && native_listed(direct, "Tmp") == 0);
+    CHECK(native_listed(volume, "Dev") == 1 && native_listed(volume, "Tmp") == 0);
+    CHECK(listed("U:/Tmp/*.*", "Nested") == 1 && !listed("V:/ram/*.*", "Nested"));
+    CHECK(Dsetpath("U:\\Tmp/Nested/..") == 0);
+    CHECK(Dgetpath(cwd, 0) == 0 && !strcmp(cwd, "\\TMP"));
+    CHECK(Dgetcwd(cwd, 0, sizeof(cwd)) == 0 && !strcmp(cwd, "\\Tmp"));
+    CHECK(Dgetpath(cwd, marker - 'A' + 1) == 0 && !cwd[0]);
+    CHECK(Dsetpath("U:/View/ram/../..") == 0);
+    CHECK(Dgetpath(cwd, 0) == 0 && !cwd[0]);
+    CHECK(read_byte("U:/Tmp/Nested/ITEM.DAT") == 's');
+    fd = Fcreate("U:/Tmp/SHARED.DAT", 0);
+    CHECK(fd >= 0 && Fwrite(fd, 1, "r") == 1 && Fclose(fd) == 0);
+    CHECK(read_byte("V:/ram/SHARED.DAT") == 'r');
+    CHECK(read_byte("U:/View/ram/SHARED.DAT") == 'r');
+    CHECK(Fopen("U:/Boot/BOOTONLY.DAT", 2) == -13);
+    CHECK(Fcreate("U:/Boot/CANNOT", 0) == -13 && Dcreate("U:/Boot/CANNOT") == -13);
+    CHECK(Fdelete("U:/Boot/BOOTONLY.DAT") == -13);
+    CHECK(Frename(0,"U:/Boot/BOOTONLY.DAT","U:/Boot/CANNOT") == -13);
+    fd = Fopen("U:/Boot/BOOTONLY.DAT", 0);
+    CHECK(fd >= 0 && Fdatime(timestamp, fd, 0) == 0 && Fdatime(timestamp, fd, 1) == -13);
+    CHECK(Fclose(fd) == 0);
+    CHECK(Ddelete("U:/Dev") < 0 && Dsetpath("U:/Missing") < 0);
+    CHECK(Fdelete("V:/ram/SHARED.DAT") == 0);
+    CHECK(move_mount_parent(marker) == 0);
+    CHECK(mount_metadata_probe() == 0);
     return 0;
 }
 
@@ -298,6 +434,10 @@ int main(int argc, char **argv)
     marker = read_byte("U:/ROOTBOOT.DAT");
     if (marker >= 0) {
         failed = root_probe(marker);
+        if (!failed && read_byte("U:/MOUNTS.DAT") == 'm') {
+            failed = mounts_probe(marker);
+            if (!failed) puts("Native system mounts: PASS");
+        }
         if (failed)
             puts("Native system root: FAIL");
         else if (marker == 'b')

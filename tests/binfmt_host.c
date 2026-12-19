@@ -281,10 +281,36 @@ static void system_root_settings(void)
     assert(reports == 1 && registry.root.invalid);
 }
 
+static void mounts(void)
+{
+    const PTOS_MOUNT_CONFIG *mount = &registry.mounts[0];
+
+    parse("[mount:ram-disk]\r\nsource=V:\\ram\ntype=ramfs\n"
+          "target=u:/TMP\\./Data/\noptions=ro, cache=fixed\nrequired=no\n"
+          "[mount:dev]\ntype=devfs\ntarget=U:/dev\n");
+    assert(!reports && registry.mount_count == 2 && !mount->invalid);
+    assert(!strcmp(mount->target, "U:/TMP/Data") && !strcmp(mount->source, "V:/ram"));
+    assert(mount->type == XFS_JUNCTION_RAMFS && mount->readonly && !mount->required);
+    assert(!strcmp(mount->options, "cache=fixed") && registry.mounts[1].required);
+    parse("[mount:data]\nsource=uuid:550e8400-e29b-41d4-a716-446655440000\ntarget=U:/Data\n");
+    assert(!reports && mount->by_uuid && mount->uuid[0] == 0x55);
+    parse("[mount:x]\nsource=ROOT\ntarget=U:/x\noptions=ro,rw\nrequired=no\n");
+    assert(reports && mount->invalid && !mount->required);
+    parse("[mount:x]\nsource=BOOT\ntarget=U:/x\noptions=noexec\n");
+    assert(reports && mount->invalid);
+    parse("[mount:x]\nsource=V:/ram\ntarget=C:/tmp\n");
+    assert(reports && mount->invalid);
+    parse("[mount:x]\nsource=U:/../bad\ntarget=U:/tmp\n");
+    assert(reports && mount->invalid);
+    parse("[mount:x]\nsource=ROOT\ntarget=U:/x\n[mount:X]\nsource=ROOT\ntarget=U:/y\n");
+    assert(reports && registry.mounts_invalid && registry.mount_count == 1);
+}
+
 int main(void)
 {
     rules(); shebangs(); arguments(); chained_arguments(); filesystem_defaults();
     system_root_settings();
-    puts("PTOS.INI parser, system root, filesystem defaults and interpreter arguments: PASS");
+    mounts();
+    puts("PTOS.INI parser, system root, mounts, filesystem defaults and interpreter arguments: PASS");
     return 0;
 }

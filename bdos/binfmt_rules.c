@@ -56,6 +56,7 @@ static void diagnostic(BINFMT_PARSER *p, ULONG line, const char *message)
 static void invalid(BINFMT_PARSER *p, ULONG line, const char *message)
 {
     if (p->current) p->current->valid = FALSE;
+    if (p->mount) p->mount->invalid = TRUE;
     diagnostic(p, line, message);
 }
 
@@ -92,6 +93,14 @@ enum { KEY_ENABLED = 1, KEY_OFFSET = 2, KEY_MAGIC = 4, KEY_MASK = 8, KEY_INTERPR
 void binfmt_config_end(BINFMT_PARSER *p)
 {
     BINFMT_RULE *r = p->current;
+    PTOS_MOUNT_CONFIG *mount = p->mount;
+
+    if (mount) {
+        if (!mount->target[0] || (!mount->source[0] && mount->type != XFS_JUNCTION_DEVFS &&
+                                   mount->type != XFS_JUNCTION_RAMFS))
+            invalid(p, p->section_line, "mount requires target and source");
+        p->mount = NULL;
+    }
     if (!r) return;
     if ((r->seen & (KEY_MAGIC | KEY_INTERPRETER)) != (KEY_MAGIC | KEY_INTERPRETER))
         invalid(p, p->section_line, "handler requires magic and interpreter");
@@ -142,7 +151,7 @@ static BOOL number(const char *s, ULONG *out)
     return number_base(s, 10, out);
 }
 
-enum { INI_OTHER = 1, INI_BINFMT, INI_FAT, INI_RAMFS, INI_FILESYSTEM };
+enum { INI_OTHER = 1, INI_BINFMT, INI_FAT, INI_RAMFS, INI_FILESYSTEM, INI_MOUNT };
 
 static BOOL root_uuid(const char *s, UBYTE uuid[16])
 {
@@ -166,6 +175,157 @@ static BOOL root_uuid(const char *s, UBYTE uuid[16])
         bits |= uuid[i];
     }
     return bits != 0;
+}
+
+/* Mount dependency paths have a canonical drive, separator and component
+ * spelling. Reject parent components instead of rewriting across a symlink. */
+static BOOL mount_path(const char *path, char *out, BOOL target)
+{
+    char *start = out;
+    int drive = lower((UBYTE)path[0]);
+
+    if (drive < 'a' || drive > 'z' || path[1] != ':' ||
+        (path[2] != '/' && path[2] != '\\') || (target && drive != 'u'))
+        return FALSE;
+    *out++ = drive - 'a' + 'A';
+    *out++ = ':';
+    path += 2;
+    while (*path) {
+        const char *component;
+        size_t length;
+
+        while (*path == '/' || *path == '\\') path++;
+        if (!*path) break;
+        component = path;
+        while (*path && *path != '/' && *path != '\\') {
+            if ((UBYTE)*path < ' ' || strchr(":*?", *path)) return FALSE;
+            path++;
+        }
+        length = path - component;
+        if (length == 1 && component[0] == '.') continue;
+        if (length == 2 && component[0] == '.' && component[1] == '.') return FALSE;
+        if (out - start + length + 1 >= BINFMT_INTERPRETER) return FALSE;
+        *out++ = '/';
+        memcpy(out, component, length);
+        out += length;
+    }
+    if (out == start + 2) {
+        if (target) return FALSE;
+        *out++ = '/';
+    }
+    *out = 0;
+    return TRUE;
+}
+
+static BOOL mount_options(PTOS_MOUNT_CONFIG *mount, char *value)
+{
+    BOOL access_seen = FALSE;
+    size_t used = 0;
+
+    for (;;) {
+        char *next = strchr(value, ',');
+        size_t length;
+
+        if (next) *next++ = 0;
+        value = trim(value);
+        if (!*value) return FALSE;
+        if (equal(value, "ro") || equal(value, "rw")) {
+            if (access_seen) return FALSE;
+            access_seen = TRUE;
+            mount->readonly = equal(value, "ro");
+        } else {
+            /* These policies require VFS enforcement across all providers. */
+            if (equal(value, "noexec") || equal(value, "noatime")) return FALSE;
+            length = strlen(value);
+            if (used + (used != 0) + length >= sizeof(mount->options)) return FALSE;
+            if (used) mount->options[used++] = ',';
+            memcpy(mount->options + used, value, length + 1);
+            used += length;
+        }
+        if (!next) return TRUE;
+        value = next;
+    }
+}
+
+static void mount_setting(BINFMT_PARSER *p, char *line, ULONG number)
+{
+    static const char *const keys[] = { "source", "target", "type", "options", "required" };
+    static const char *const types[] = { "auto", "devfs", "ramfs", "volumefs", "ext2", "fat" };
+    PTOS_MOUNT_CONFIG *mount = p->mount;
+    char *value = strchr(line, '='), *key;
+    unsigned i, type;
+
+    if (!value) { invalid(p, number, "expected mount key = value"); return; }
+    *value++ = 0;
+    key = trim(line);
+    value = trim(value);
+    for (i = 0; i < sizeof(keys) / sizeof(keys[0]); i++)
+        if (equal(key, keys[i])) break;
+    if (i == sizeof(keys) / sizeof(keys[0])) { invalid(p, number, "unknown mount key"); return; }
+    if (mount->seen & (1U << i)) { invalid(p, number, "duplicate mount key"); return; }
+    mount->seen |= 1U << i;
+    switch (i) {
+    case 0:
+        if (equal(value, "BOOT") || equal(value, "ROOT") || root_uuid(value, mount->uuid)) {
+            mount->by_uuid = !equal(value, "BOOT") && !equal(value, "ROOT");
+            strcpy(mount->source, value);
+        } else if (!mount_path(value, mount->source, FALSE))
+            invalid(p, number, "invalid mount source");
+        break;
+    case 1:
+        if (!mount_path(value, mount->target, TRUE)) {
+            mount->target[0] = 0;
+            invalid(p, number, "mount target must name a directory under U:");
+        }
+        break;
+    case 2:
+        for (type = 0; type < sizeof(types) / sizeof(types[0]); type++)
+            if (equal(value, types[type])) break;
+        if (type == sizeof(types) / sizeof(types[0])) invalid(p, number, "unsupported filesystem type");
+        else mount->type = type;
+        break;
+    case 3:
+        if (!mount_options(mount, value)) invalid(p, number, "invalid or unsupported mount options");
+        break;
+    case 4:
+        if (!equal(value, "yes") && !equal(value, "no")) invalid(p, number, "required must be yes or no");
+        else mount->required = equal(value, "yes");
+        break;
+    }
+}
+
+static BOOL section_name(const char *name)
+{
+    if (!*name || strlen(name) >= BINFMT_NAME) return FALSE;
+    for (; *name; name++) {
+        int c = lower((UBYTE)*name);
+
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-'))
+            return FALSE;
+    }
+    return TRUE;
+}
+
+static void mount_section(BINFMT_PARSER *p, const char *name, ULONG line)
+{
+    BINFMT_REGISTRY *registry = p->registry;
+    unsigned i;
+    const char *error = NULL;
+
+    if (!section_name(name)) error = "invalid mount name";
+    else if (registry->mount_count == XFS_JUNCTION_LIMIT) error = "too many mount sections";
+    else for (i = 0; i < registry->mount_count; i++)
+        if (equal(name, registry->mounts[i].name)) { error = "duplicate mount section"; break; }
+    if (error) {
+        registry->mounts_invalid = TRUE;
+        diagnostic(p, line, error);
+        return;
+    }
+    p->mount = &registry->mounts[registry->mount_count++];
+    strcpy(p->mount->name, name);
+    p->mount->line = p->section_line = line;
+    p->mount->required = TRUE;
+    p->section = INI_MOUNT;
 }
 
 static void root_setting(BINFMT_PARSER *p, char *line, ULONG lineno)
@@ -266,20 +426,18 @@ static void section(BINFMT_PARSER *p, char *s, ULONG line)
         p->section = equal(name, "fat") ? INI_FAT : INI_RAMFS;
         return;
     }
+    if (n >= 6 && lower(name[0]) == 'm' && lower(name[1]) == 'o' && lower(name[2]) == 'u' &&
+        lower(name[3]) == 'n' && lower(name[4]) == 't' && name[5] == ':') {
+        mount_section(p, name + 6, line);
+        return;
+    }
     if (n < 7 || lower(name[0]) != 'b' || lower(name[1]) != 'i' || lower(name[2]) != 'n' ||
         lower(name[3]) != 'f' || lower(name[4]) != 'm' || lower(name[5]) != 't' || name[6] != '.') {
         p->section = INI_OTHER;
         return;
     }
     name += 7;
-    n -= 7;
-    if (!n || n >= BINFMT_NAME) { diagnostic(p, line, "invalid handler name"); return; }
-    for (i = 0; i < n; i++) {
-        int c = lower((UBYTE)name[i]);
-        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-')) {
-            diagnostic(p, line, "invalid handler name"); return;
-        }
-    }
+    if (!section_name(name)) { diagnostic(p, line, "invalid handler name"); return; }
     for (i = 0; i < p->registry->count; i++)
         if (equal(name, p->registry->rules[i].name)) {
             diagnostic(p, line, "duplicate handler name"); return;
@@ -305,6 +463,7 @@ void binfmt_config_line(BINFMT_PARSER *p, char *line, ULONG length, BOOL overlon
     if (overlong || has_nul((const UBYTE *)line, length)) {
         if (p->section == INI_FILESYSTEM || *s == '[') p->registry->root.invalid = TRUE;
         if (*s == '[') { binfmt_config_end(p); p->section = -1; }
+        else if (p->mount) p->mount->invalid = TRUE;
         invalid(p, lineno, overlong ? "line too long" : "NUL byte in configuration");
         return;
     }
@@ -312,6 +471,10 @@ void binfmt_config_line(BINFMT_PARSER *p, char *line, ULONG length, BOOL overlon
     if (!*s || *s == ';' || *s == '#') return;
     if (*s == '[') { section(p, s, lineno); return; }
     if (p->section == INI_OTHER) return;
+    if (p->section == INI_MOUNT) {
+        mount_setting(p, s, lineno);
+        return;
+    }
     if (p->section == INI_FILESYSTEM) {
         root_setting(p,s,lineno);
         return;
