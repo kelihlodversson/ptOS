@@ -10,7 +10,7 @@ typedef struct {
     void *screen_buffer;
     LONG screen_bytes;
     struct vdi_surface *surface;
-    struct vdi_surface *paint_source, *paint_surface;
+    struct vdi_surface *paint_source, *paint_surface, *paint_retired;
     ULONG paint_owner, paint_revision, started_revision;
     int paint_fd;
     BOOL paint_ready;

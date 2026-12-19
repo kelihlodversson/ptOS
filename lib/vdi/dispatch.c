@@ -295,8 +295,7 @@ int32_t vdi_draw_context(VDIPB *pb, VDI_RENDER_CONTEXT *context, const int16_t b
     int16_t clip[4];
     int32_t result;
     if (!context) return EINVAL;
-    surface = vdi_context_snapshot(context,&view,clip);
-    if (!surface) return EACCDN;
+    if (!vdi_context_snapshot(context,&view,clip,&surface)) return EACCDN;
     if (bounds) {
         if (clip[0] < bounds[0]) clip[0] = bounds[0];
         if (clip[1] < bounds[1]) clip[1] = bounds[1];

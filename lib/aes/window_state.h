@@ -17,6 +17,7 @@ struct window_paint {
     struct gem_window *window;
     VDI_SURFACE *source;
     struct window_backing target;
+    struct window_backing retired;
     WORD display_width, display_height;
 #if CONF_WITH_AES_OPAQUE_MOVES
     BOOL full_redraw_requested;

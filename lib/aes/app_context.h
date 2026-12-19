@@ -13,6 +13,8 @@
 #include "shell_state.h"
 #include "threadcalls.h"
 #include "transport.h"
+#include "gemerror.h"
+#include "mintsignal.h"
 #include "classic_painter.h"
 #include "../kbd_input.h"
 #define CLASSIC_CONTEXT_TAG 0x41455343L
@@ -73,6 +75,20 @@ static __inline__ ULONG aes_redraw_tid(void)
 static __inline__ BOOL aes_redraw_thread_alive(ULONG tid)
 {
     return tid && aes_gemdos_call(GEMDOS_PINFO,PINFO_THREAD_ALIVE,tid,0) != 0;
+}
+
+/* A signal handler can exit the current thread at a syscall return. Defer
+ * handlers while acquiring or releasing references. Group exit still tears
+ * down the entire process. Never run a painter under this mask. */
+static __inline__ ULONG aes_redraw_block_signals(void)
+{
+    return (ULONG)aes_gemdos_call(GEMDOS_PSIGBLOCK,UINT32_MAX,0,0);
+}
+
+static __inline__ void aes_redraw_restore_signals(ULONG mask)
+{
+    if (mask != (ULONG)EINVFN)
+        (void)aes_gemdos_call(GEMDOS_PSIGSETMASK,mask,0,0);
 }
 
 static __inline__ void aes_discard_redraws(AES_APP_CONTEXT *app)

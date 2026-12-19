@@ -795,7 +795,8 @@ static int exchange_pointer(VDIPB *pb)
 int vdi_screen_call(void *state, VDIPB *pb)
 {
     struct screen *w = state;
-    VDI_SURFACE view, *surface = 0;
+    VDI_SURFACE view, *reference = 0;
+    bool scoped;
     int16_t clip[4];
     int result;
     if (pb->control[0] == 5) return vdi_console_escape(pb);
@@ -819,12 +820,12 @@ int vdi_screen_call(void *state, VDIPB *pb)
         pb->control[4] = 1;
         return E_OK;
     }
-    if (w->context) surface = vdi_context_snapshot(w->context, &view, clip);
+    scoped = w->context && vdi_context_snapshot(w->context,&view,clip,&reference);
     while (__atomic_test_and_set(&w->locked, __ATOMIC_ACQUIRE)) { }
-    result = surface ? draw_target(w, pb, &view, clip) : draw(w, pb);
+    result = scoped ? draw_target(w, pb, &view, clip) : draw(w, pb);
     if (result == VDI_STATE_OPERATION) result = attributes(w, pb);
     __atomic_clear(&w->locked, __ATOMIC_RELEASE);
-    vdi_surface_unmap(surface);
+    vdi_surface_unmap(reference);
     return result;
 }
 

@@ -47,21 +47,14 @@ static void discard_backing(struct window_backing *backing)
 
 static void discard_window_paint(struct window_paint *paint)
 {
-    VDI_SURFACE *surface;
-    int fd;
+    ULONG mask = aes_redraw_block_signals();
+    VDI_SURFACE *source = __atomic_exchange_n(&paint->source,NULL,__ATOMIC_ACQ_REL);
 
-    /* A stopped painter can be reaped by the next holder of the display
-     * grant. Withdraw each reference before entering its release path and
-     * keep the slot owned until cleanup is complete. */
-    surface = __atomic_exchange_n(&paint->source,NULL,__ATOMIC_ACQ_REL);
-    aes_vdi_surface_unmap(surface);
-    surface = paint->target.surface;
-    paint->target.surface = NULL;
-    aes_vdi_surface_unmap(surface);
-    fd = paint->target.fd;
-    paint->target.fd = -1;
-    if (fd >= 0) aes_vdi_surface_close(fd);
+    aes_vdi_surface_unmap(source);
+    discard_backing(&paint->target);
+    discard_backing(&paint->retired);
     __atomic_store_n(&paint->tid,0,__ATOMIC_RELEASE);
+    aes_redraw_restore_signals(mask);
 }
 
 static void discard_retired_window_paint(struct window_paint *paint)
@@ -71,6 +64,8 @@ static void discard_retired_window_paint(struct window_paint *paint)
         paint->target.fd = -1;
         paint->target.surface = NULL;
     }
+    if (paint->retired.surface == paint->window->backing.surface)
+        paint->retired.surface = NULL;
     discard_window_paint(paint);
 }
 
@@ -83,8 +78,10 @@ static void reap_window_paints(AES_APP_CONTEXT *app, ULONG tid)
         struct window_paint *paint = &app->windows.paints[i];
         ULONG owner = __atomic_load_n(&paint->tid,__ATOMIC_ACQUIRE);
         if (owner && owner != tid && !aes_redraw_thread_alive(owner)) {
+            ULONG mask = aes_redraw_block_signals();
             vdi_context_discard_thread(app->graphics.render_context,owner,false);
             discard_retired_window_paint(paint);
+            aes_redraw_restore_signals(mask);
         }
     }
 }
@@ -1622,7 +1619,7 @@ short mt_wind_draw_begin(short id, AES_WINDOW_SCOPE *scope, AESGLOBAL *global)
     struct gem_window *window;
     struct window_paint *paint = NULL;
     LONG session = aes_application_session(global), token = 0;
-    ULONG tid;
+    ULONG tid, mask;
     GRECT work, display;
     WORD x, y, clip[4];
     unsigned int i;
@@ -1660,6 +1657,7 @@ short mt_wind_draw_begin(short id, AES_WINDOW_SCOPE *scope, AESGLOBAL *global)
     }
     if (!paint) goto unlock;
     if (!nested) {
+        mask = aes_redraw_block_signals();
         *paint = (struct window_paint){
             .revision = window->paint_revision, .window = window, .source = window->backing.surface,
             .target = window->backing, .display_width = display.g_w, .display_height = display.g_h
@@ -1671,6 +1669,7 @@ short mt_wind_draw_begin(short id, AES_WINDOW_SCOPE *scope, AESGLOBAL *global)
         paint->target.fd = -1;
         vdi_surface_retain(paint->source);
         __atomic_store_n(&paint->tid,tid,__ATOMIC_RELEASE);
+        aes_redraw_restore_signals(mask);
     }
     x = window->current.g_x+paint->target.x;
     y = window->current.g_y+paint->target.y;
@@ -1678,16 +1677,21 @@ unlock:
     (void)cuis_call6(CUIS_DISPLAY_LOCK,session,0,0,0,0,0);
     if (!paint) return 0;
     if (!nested) {
-        if (aes_vdi_surface_stage(paint->target.width,paint->target.height,
-                                  &paint->target.fd,&paint->target.surface) != E_OK)
-            goto failed;
+        LONG result;
+        mask = aes_redraw_block_signals();
+        result = aes_vdi_surface_stage(paint->target.width,paint->target.height,
+                                       &paint->target.fd,&paint->target.surface);
+        aes_redraw_restore_signals(mask);
+        if (result != E_OK) goto failed;
         vdi_surface_copy_overlap(paint->target.surface,paint->source,0,0);
     }
     clip[0] = work.g_x;
     clip[1] = work.g_y;
     clip[2] = min((LONG)work.g_x+work.g_w-1,32767L);
     clip[3] = min((LONG)work.g_y+work.g_h-1,32767L);
+    mask = aes_redraw_block_signals();
     token = vdi_context_begin_paint(app->graphics.render_context,paint->target.surface,x,y,clip);
+    aes_redraw_restore_signals(mask);
     if (token <= 0) goto failed;
     if (!nested) paint->token = token;
     *scope = (AES_WINDOW_SCOPE){token,nested ? NESTED_PAINT_SCOPE :
@@ -1703,22 +1707,25 @@ static short end_window_paint(AES_WINDOW_SCOPE *scope, AESGLOBAL *global, LONG s
     AES_APP_CONTEXT *app = aes_app_context(global);
     struct window_paint *paint;
     struct gem_window *window;
-    struct window_backing old = {0};
     GRECT display;
     LONG result = EACCDN;
-    ULONG options = CUIS_SURFACE_REPLACE;
+    ULONG mask, options = CUIS_SURFACE_REPLACE;
 
     if (scope->depth > NESTED_PAINT_SCOPE ||
         vdi_context_current_paint(app->graphics.render_context) != scope->token) return 0;
-    if (scope->depth == NESTED_PAINT_SCOPE) {
-        if (vdi_context_end(app->graphics.render_context,scope->token) != E_OK) return 0;
-        scope->token = 0;
-        return 1;
+    if (scope->depth != NESTED_PAINT_SCOPE) {
+        paint = &app->windows.paints[scope->depth-FIRST_PAINT_SCOPE];
+        if (paint->tid != aes_redraw_tid() || paint->token != scope->token) return 0;
+    } else {
+        paint = NULL;
     }
-    paint = &app->windows.paints[scope->depth-FIRST_PAINT_SCOPE];
-    if (paint->tid != aes_redraw_tid() || paint->token != scope->token ||
-        vdi_context_end(app->graphics.render_context,scope->token) != E_OK) return 0;
+    mask = aes_redraw_block_signals();
+    result = vdi_context_end(app->graphics.render_context,scope->token);
+    aes_redraw_restore_signals(mask);
+    if (result != E_OK) return 0;
     scope->token = 0;
+    if (!paint) return 1;
+    result = EACCDN;
     if (cuis_call6(CUIS_DISPLAY_LOCK,session,1,1,0,0,0) == E_OK) {
         window = paint->window;
         if (window->id && window->open && window->backing.surface == paint->source &&
@@ -1728,10 +1735,13 @@ static short end_window_paint(AES_WINDOW_SCOPE *scope, AESGLOBAL *global, LONG s
             if (paint->full_redraw_requested && window->full_redraw_requested && frame_fits_screen(window,app))
                 options = CUIS_SURFACE_DRAWN;
 #endif
+            mask = aes_redraw_block_signals();
             result = cuis_call6(CUIS_WINDOW_SURFACE,window->native,paint->target.fd,
                                 paint->target.x,paint->target.y,options,0);
             if (result == E_OK) {
-                old = window->backing;
+                /* The paint slot owns the displaced reference until it is
+                 * released, even if the publisher exits after this swap. */
+                paint->retired = window->backing;
                 window->backing = paint->target;
                 paint->target.fd = -1;
                 paint->target.surface = NULL;
@@ -1739,10 +1749,10 @@ static short end_window_paint(AES_WINDOW_SCOPE *scope, AESGLOBAL *global, LONG s
                 if (options == CUIS_SURFACE_DRAWN) window->full_redraw_requested = FALSE;
 #endif
             }
+            aes_redraw_restore_signals(mask);
         }
         (void)cuis_call6(CUIS_DISPLAY_LOCK,session,0,0,0,0,0);
     }
-    discard_backing(&old);
     discard_window_paint(paint);
     return result == E_OK;
 }

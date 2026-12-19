@@ -183,7 +183,7 @@ void vdi_context_revoke_surface(VDI_RENDER_CONTEXT *context, VDI_SURFACE *surfac
     if (!context || !surface) return;
     context_lock(context);
     for (i = 0; i < context->depth; i++) {
-        if (context->scopes[i].surface == surface) {
+        if (!context->scopes[i].paint && context->scopes[i].surface == surface) {
             context->scopes[i].surface = 0;
             references++;
         }
@@ -192,22 +192,30 @@ void vdi_context_revoke_surface(VDI_RENDER_CONTEXT *context, VDI_SURFACE *surfac
     while (references) { vdi_surface_unmap(surface); references--; }
 }
 
-VDI_SURFACE *vdi_context_snapshot(VDI_RENDER_CONTEXT *context, VDI_SURFACE *view, int16_t clip[4])
+bool vdi_context_snapshot(VDI_RENDER_CONTEXT *context, VDI_SURFACE *view,
+                          int16_t clip[4], VDI_SURFACE **reference)
 {
     VDI_SURFACE *surface = 0;
     const struct render_scope *scope;
     int32_t owner = context_owner();
-    if (owner < 0) return 0;
+    *reference = 0;
+    if (owner < 0) return false;
     context_lock(context);
     scope = current_scope(context,owner);
     if (scope && scope->surface) {
         surface = scope->surface;
-        vdi_surface_retain(surface);
+        /* A staged target stays private to this THREAD until it pops the
+         * scope. Its registered paint owns the mapping even if it faults
+         * during a VDI call. Classic bindings can be revoked by a peer. */
+        if (!scope->paint) {
+            vdi_surface_retain(surface);
+            *reference = surface;
+        }
         *view = *surface;
         view->x = scope->x;
         view->y = scope->y;
         __builtin_memcpy(clip, scope->clip, sizeof(scope->clip));
     }
     context_unlock(context);
-    return surface;
+    return surface != 0;
 }

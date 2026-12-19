@@ -43,13 +43,14 @@ void vdi_open_context(VDIPB *pb, VDI_RENDER_CONTEXT *context);
 int32_t vdi_context_begin(VDI_RENDER_CONTEXT *context, VDI_SURFACE *surface,
                           int16_t x, int16_t y, const int16_t clip[4]);
 int32_t vdi_context_end(VDI_RENDER_CONTEXT *context, int32_t token);
-/* An unpublished paint can run without the display grant. Its binding
- * survives resets of a previous display owner's legacy selections. */
+/* An unpublished paint is private to the calling thread until its scope
+ * ends. It can run without the display grant and survives revocation of
+ * committed backings and resets of a previous owner's legacy selections. */
 int32_t vdi_context_begin_paint(VDI_RENDER_CONTEXT *context, VDI_SURFACE *surface,
                                 int16_t x, int16_t y, const int16_t clip[4]);
 int32_t vdi_context_current_paint(VDI_RENDER_CONTEXT *context);
 void vdi_context_discard_thread(VDI_RENDER_CONTEXT *context, uint32_t tid, bool legacy_only);
-/* Invalidate redraws that refer to detached or repositioned backing.
+/* Invalidate classic redraws that refer to detached or repositioned backing.
  * Their tokens still end in stack order. */
 void vdi_context_revoke_surface(VDI_RENDER_CONTEXT *context, VDI_SURFACE *surface);
 void vdi_context_reset(VDI_RENDER_CONTEXT *context);

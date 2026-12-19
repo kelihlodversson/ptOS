@@ -30,6 +30,7 @@
 #include "gemslidegeom.h"
 #include "../../lib/aes/layout.h"
 #include "../../lib/entry_role.h"
+#include <setjmp.h>
 #undef CHECK
 #define CHECK(c) do { if (!(c)) { __builtin_printf("GEM API failure: %d\n", __LINE__); return __LINE__; } } while (0)
 extern void *malloc(__SIZE_TYPE__ bytes);
@@ -206,6 +207,10 @@ static ULONG window_error_fn;
 static LONG window_error;
 static ULONG window_calls, display_nesting;
 static ULONG current_tid = 1;
+static ULONG dead_tid;
+static jmp_buf paint_exit;
+static BOOL exit_on_publish, exit_on_unlock;
+static int live_backings, live_backing_fds, last_backing_close;
 static ULONG model_reader_tid;
 static BOOL model_reader_admission;
 static LONG display_error, region_error, mouse_error;
@@ -369,6 +374,7 @@ static LONG complete_poll(CUIS_POLL_RESULT *record)
 UQUAD aes_gemdos_call(ULONG fn, UQUAD a, UQUAD b, UQUAD c)
 {
     if (fn == GEMDOS_PINFO && a == PINFO_CURRENT_TID) return current_tid;
+    if (fn == GEMDOS_PINFO && a == PINFO_THREAD_ALIVE) return b != dead_tid;
     if (fn == 0x17d) return a ? E_OK : (QUAD)EIMBA;
     if (a == MODEL_WAIT_FD && fn == GEMDOS_FCNTL32) {
         if (c == CUIS_FD_COMMIT) {
@@ -728,7 +734,11 @@ LONG cuis_call6(ULONG fn, UQUAD a, UQUAD b, UQUAD c, UQUAD d, UQUAD e, UQUAD f)
         if (c) click_interval = (ULONG)b;
         return (LONG)click_interval;
     }
-    if (fn == CUIS_WINDOW_SURFACE) return E_OK;
+    if (fn == CUIS_WINDOW_SURFACE) {
+        if (exit_on_publish && (e == CUIS_SURFACE_REPLACE || e == CUIS_SURFACE_BACKGROUND_PAINT))
+            exit_on_unlock = TRUE;
+        return E_OK;
+    }
     if (fn == CUIS_WINDOW_INFO) {
         CUIS_WINDOW_STATE *state = (CUIS_WINDOW_STATE *)(uintptr_t)b;
         *state = (CUIS_WINDOW_STATE){ stack_values[0],stack_values[1],stack_values[2],stack_values[3] };
@@ -788,6 +798,11 @@ LONG cuis_call6(ULONG fn, UQUAD a, UQUAD b, UQUAD c, UQUAD d, UQUAD e, UQUAD f)
         if (b) display_nesting++;
         else if (!display_nesting) return EACCDN;
         else display_nesting--;
+        if (!display_nesting && exit_on_unlock) {
+            exit_on_publish = exit_on_unlock = FALSE;
+            dead_tid = current_tid;
+            longjmp(paint_exit,1);
+        }
         if (!display_nesting && colour_peer_pending) publish_peer_colours();
         return E_OK;
     }
@@ -1258,10 +1273,23 @@ int32_t aes_vdi_surface_create(int16_t width, int16_t height, uint32_t format,
     if (!*surface) return ENSMEM;
     (*surface)->refs = 1;
     *fd = sequence++;
+    live_backings++;
+    live_backing_fds++;
     return E_OK;
 }
-void aes_vdi_surface_close(int fd) { if (fd < 6) __builtin_trap(); }
-void aes_vdi_surface_unmap(VDI_SURFACE *surface) { if (surface && !--surface->refs) free(surface); }
+void aes_vdi_surface_close(int fd)
+{
+    if (fd < 6) __builtin_trap();
+    live_backing_fds--;
+    last_backing_close = fd;
+}
+void aes_vdi_surface_unmap(VDI_SURFACE *surface)
+{
+    if (surface && !--surface->refs) {
+        live_backings--;
+        free(surface);
+    }
+}
 void vdi_surface_retain(VDI_SURFACE *surface) { surface->refs++; }
 static short prefill_pen;
 static BOOL prefill_failure;
@@ -1530,6 +1558,54 @@ static int window_failures(void)
     CHECK(wind_close(id) == 1 && wind_delete(id) == 1);
     return 0;
 }
+
+static int interrupted_backing_replacements(void)
+{
+    AES_APP_CONTEXT app = {.session = handle, .wait_fd = -1, .message_fd = -1, .keyboard.fd = -1};
+    AESGLOBAL global = {.ap_id = 7, .ap_3resv = &app};
+    OBJECT tree = {NIL,NIL,NIL,G_IBOX,LASTOB,NORMAL,{0},0,0,640,400};
+    int mappings = live_backings, descriptors = live_backing_fds;
+    short id = mt_wind_create(0,10,30,100,80,&global);
+    int old_fd, new_fd;
+
+    CHECK(id > 0 && mt_wind_open(id,10,30,100,80,&global));
+    old_fd = mt_appl_private_fd_68k(&global,-1);
+    CHECK(old_fd >= 6 && live_backings == mappings+1 && live_backing_fds == descriptors+1);
+    if (!setjmp(paint_exit)) {
+        AES_WINDOW_SCOPE scope = {0};
+        CHECK(mt_wind_draw_begin(id,&scope,&global));
+        exit_on_publish = TRUE;
+        (void)mt_wind_draw_end(&scope,&global);
+        CHECK(FALSE);
+    }
+    new_fd = mt_appl_private_fd_68k(&global,old_fd);
+    CHECK(new_fd > old_fd && live_backings == mappings+2 && live_backing_fds == descriptors+2);
+    current_tid = 2;
+    CHECK(mt_wind_update(BEG_UPDATE,&global) && mt_wind_update(END_UPDATE,&global));
+    CHECK(live_backings == mappings+1 && live_backing_fds == descriptors+1 && last_backing_close == old_fd);
+    CHECK(mt_appl_private_fd_68k(&global,-1) == new_fd && mt_wind_delete(id,&global));
+    CHECK(live_backings == mappings && live_backing_fds == descriptors);
+
+    CHECK(aes_desktop_set(&tree,0,&global) && aes_desktop_dispatch(&global,FALSE) == E_OK);
+    CHECK(background_state == 1 && live_backings == mappings+1 && live_backing_fds == descriptors);
+    background_state |= 2;
+    if (!setjmp(paint_exit)) {
+        exit_on_publish = TRUE;
+        (void)aes_desktop_dispatch(&global,FALSE);
+        CHECK(FALSE);
+    }
+    new_fd = mt_appl_private_fd_68k(&global,-1);
+    CHECK(new_fd >= 6 && background_state == 1);
+    CHECK(live_backings == mappings+2 && live_backing_fds == descriptors+1);
+    current_tid = 1;
+    CHECK(aes_desktop_dispatch(&global,FALSE) == E_OK && background_state == 1);
+    CHECK(live_backings == mappings+1 && live_backing_fds == descriptors && last_backing_close == new_fd);
+    aes_desktop_reset(&global);
+    background_state = dead_tid = 0;
+    CHECK(live_backings == mappings && live_backing_fds == descriptors);
+    return 0;
+}
+
 static int frame_failures(void)
 {
     short id, x, y, w, h;
@@ -2730,6 +2806,7 @@ int main(void)
           classic_keyboard_checks() == 0 && keyboard_layout_checks() == 0);
     CHECK(gem_window_checks(&other) == 0 && window_failures() == 0 && frame_failures() == 0 && frame_event_checks() == 0 && control_api_checks() == 0 && control_timer_checks() == 0 && move_api_checks() == 0 && arrow_api_checks() == 0 && slider_api_checks() == 0 && size_api_checks() == 0 && display_api_checks() == 0 && window_message_checks() == 0 && metadata_checks() == 0);
     CHECK(classic_message_redraw_checks() == 0);
+    CHECK(interrupted_backing_replacements() == 0);
     CHECK(window_desktop_api_checks(&other) == 0);
     CHECK(mt_appl_getinfo(-1, NULL, NULL, NULL, NULL, &other) == 0);
     held = wind_create(0, 0, 0, 10, 10); CHECK(held > 0);

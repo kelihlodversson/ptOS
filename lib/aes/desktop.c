@@ -77,20 +77,21 @@ BOOL aes_desktop_registered(AESGLOBAL *global)
 
 static void discard_desktop_paint(AES_DESKTOP_STATE *retained)
 {
-    VDI_SURFACE *surface = retained->paint_source;
-    int fd;
+    ULONG mask = aes_redraw_block_signals();
 
-    /* A later dispatcher may finish cleanup if this thread exits. */
     __atomic_store_n(&retained->paint_ready,FALSE,__ATOMIC_RELEASE);
+    aes_vdi_surface_unmap(retained->paint_source);
     retained->paint_source = NULL;
-    aes_vdi_surface_unmap(surface);
-    surface = retained->paint_surface;
+    if (retained->paint_surface != retained->surface)
+        aes_vdi_surface_unmap(retained->paint_surface);
     retained->paint_surface = NULL;
-    if (surface != retained->surface) aes_vdi_surface_unmap(surface);
-    fd = retained->paint_fd;
+    if (retained->paint_retired != retained->surface)
+        aes_vdi_surface_unmap(retained->paint_retired);
+    retained->paint_retired = NULL;
+    if (retained->paint_fd >= 0) aes_vdi_surface_close(retained->paint_fd);
     retained->paint_fd = -1;
-    if (fd >= 0) aes_vdi_surface_close(fd);
     __atomic_store_n(&retained->paint_owner,0,__ATOMIC_RELEASE);
+    aes_redraw_restore_signals(mask);
 }
 
 static void own_desktop_paint(AES_DESKTOP_STATE *retained)
@@ -102,9 +103,12 @@ static void own_desktop_paint(AES_DESKTOP_STATE *retained)
 static BOOL desktop_painting(AES_APP_CONTEXT *app)
 {
     ULONG owner = __atomic_load_n(&app->desktop.paint_owner,__ATOMIC_ACQUIRE);
+    ULONG mask;
     if (!owner || owner == UINT32_MAX || aes_redraw_thread_alive(owner)) return owner != 0;
+    mask = aes_redraw_block_signals();
     vdi_context_discard_thread(app->graphics.render_context,owner,false);
     discard_desktop_paint(&app->desktop);
+    aes_redraw_restore_signals(mask);
     return FALSE;
 }
 
@@ -191,8 +195,8 @@ WORD aes_desktop_region(BOOL first, GRECT *rect, AESGLOBAL *global)
 static LONG publish_desktop(AES_APP_CONTEXT *app, AESGLOBAL *global, LONG session)
 {
     AES_DESKTOP_STATE *retained = &app->desktop;
-    VDI_SURFACE *old = NULL;
     GRECT current;
+    ULONG mask;
     LONG result = cuis_call6(CUIS_DISPLAY_LOCK,session,1,0,0,0,0);
 
     /* A busy display keeps the finished image for the next dispatch. */
@@ -202,6 +206,7 @@ static LONG publish_desktop(AES_APP_CONTEXT *app, AESGLOBAL *global, LONG sessio
         (void)cuis_call6(CUIS_DISPLAY_LOCK,session,0,0,0,0,0);
         return E_OK;
     }
+    mask = aes_redraw_block_signals();
     if (aes_frames_suspended(global)) result = EAGAIN;
     else if (retained->started_revision != retained->paint_revision ||
         !aes_desktop_geometry(&current,FALSE,global) ||
@@ -209,23 +214,26 @@ static LONG publish_desktop(AES_APP_CONTEXT *app, AESGLOBAL *global, LONG sessio
     else result = cuis_call6(CUIS_WINDOW_SURFACE,CUIS_REGION_BACKGROUND,retained->paint_fd,0,0,
                              CUIS_SURFACE_BACKGROUND_PAINT,0);
     if (result == EAGAIN) {
+        aes_redraw_restore_signals(mask);
         (void)cuis_call6(CUIS_DISPLAY_LOCK,session,0,0,0,0,0);
         return result;
     }
     if (result == E_OK) {
-        old = retained->surface;
-        if (old == retained->paint_surface) old = NULL;
+        /* Keep the previous mapping in the paint record until retirement. */
+        if (retained->surface != retained->paint_surface)
+            retained->paint_retired = retained->surface;
         retained->surface = retained->paint_surface;
         retained->surface_width = retained->paint_width;
         retained->surface_height = retained->paint_height;
-        vdi_context_revoke_surface(app->graphics.render_context,old);
+        vdi_context_revoke_surface(app->graphics.render_context,retained->paint_retired);
     } else (void)cuis_call6(CUIS_BACKGROUND,session,CUIS_BACKGROUND_PAINT_ABORT,0,0,0,0);
     /* Once the ready record is withdrawn there is no publication retry.
      * Settle the kernel claim first, including on a failed publication. */
     own_desktop_paint(retained);
     __atomic_store_n(&retained->paint_ready,FALSE,__ATOMIC_RELEASE);
+    if (result == E_OK) retained->paint_surface = NULL;
+    aes_redraw_restore_signals(mask);
     (void)cuis_call6(CUIS_DISPLAY_LOCK,session,0,0,0,0,0);
-    aes_vdi_surface_unmap(old);
     discard_desktop_paint(retained);
 #if CONF_WITH_X32_DESKTOP_TEST
     if (result == E_OK) aes_gemdos_call(9,(uintptr_t)"x32 desktop CDIS background mapped\r\n",0,0);
@@ -240,6 +248,7 @@ LONG aes_desktop_dispatch(AESGLOBAL *global, BOOL polling)
     AES_APP_CONTEXT *app;
     AES_DESKTOP_STATE *retained;
     LONG session = aes_application_session(global), status, result, token;
+    ULONG mask, owner;
     OBJECT fallback = { NIL,NIL,NIL,G_BOX,LASTOB,NORMAL,{ 0x00001143L },0,0,0,0 };
     OBJECT *tree;
     GRECT full;
@@ -255,11 +264,18 @@ LONG aes_desktop_dispatch(AESGLOBAL *global, BOOL polling)
     if (__atomic_load_n(&retained->paint_ready,__ATOMIC_ACQUIRE)) return publish_desktop(app,global,session);
     status = cuis_call6(CUIS_BACKGROUND,session,2,0,0,0,0);
     if (status < 0) return status;
-    if ((status & 3) != 3) return E_OK;
+    if ((status & 3) != 3) {
+        /* Successful publication clears dirty status even if its owner
+         * exits before retiring the displaced mapping and staged fd. */
+        owner = __atomic_load_n(&retained->paint_owner,__ATOMIC_ACQUIRE);
+        if (!owner || owner == UINT32_MAX || aes_redraw_thread_alive(owner)) return E_OK;
+    }
     result = cuis_call6(CUIS_DISPLAY_LOCK,session,1,0,0,0,0);
     if (result != E_OK) return result;
     aes_claim_redraws(app);
-    if (!retained->installed || aes_frames_suspended(global) || desktop_painting(app)) {
+    if (!retained->installed || aes_frames_suspended(global) ||
+        __atomic_load_n(&retained->paint_ready,__ATOMIC_ACQUIRE) || desktop_painting(app) ||
+        (status & 3) != 3) {
         (void)cuis_call6(CUIS_DISPLAY_LOCK,session,0,0,0,0,0);
         return E_OK;
     }
@@ -269,6 +285,7 @@ LONG aes_desktop_dispatch(AESGLOBAL *global, BOOL polling)
         (void)cuis_call6(CUIS_DISPLAY_LOCK,session,0,0,0,0,0);
         return result == EAGAIN ? E_OK : result;
     }
+    mask = aes_redraw_block_signals();
     tree = retained->tree;
     root = retained->root;
     retained->started_revision = retained->paint_revision;
@@ -279,20 +296,28 @@ LONG aes_desktop_dispatch(AESGLOBAL *global, BOOL polling)
     if (retained->paint_source) vdi_surface_retain(retained->paint_source);
     retained->paint_fd = -1;
     own_desktop_paint(retained);
+    aes_redraw_restore_signals(mask);
     (void)cuis_call6(CUIS_DISPLAY_LOCK,session,0,0,0,0,0);
 
     if (!tree && !aes_classic_desktop_address(global)) {
         fallback.ob_width = full.g_w; fallback.ob_height = full.g_h; tree = &fallback;
     }
+    mask = aes_redraw_block_signals();
     result = aes_vdi_surface_stage(full.g_w,full.g_h,&retained->paint_fd,&retained->paint_surface);
+    aes_redraw_restore_signals(mask);
     if (result == E_OK) {
         const WORD clip[4] = {0,0,full.g_w-1,full.g_h-1};
         vdi_surface_copy_overlap(retained->paint_surface,retained->paint_source,0,0);
+        mask = aes_redraw_block_signals();
         token = vdi_context_begin_paint(app->graphics.render_context,retained->paint_surface,0,0,clip);
+        aes_redraw_restore_signals(mask);
         if (token <= 0) result = token;
         else {
             BOOL drawn = paint_desktop_tree(tree,root,&full,global,retained->paint_surface);
-            if (vdi_context_end(app->graphics.render_context,token) != E_OK || !drawn) result = EACCDN;
+            mask = aes_redraw_block_signals();
+            result = vdi_context_end(app->graphics.render_context,token);
+            aes_redraw_restore_signals(mask);
+            if (!drawn || result != E_OK) result = EACCDN;
         }
     }
     if (result != E_OK) {

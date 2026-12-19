@@ -49,7 +49,8 @@ int vdi_target_map(VDI_SURFACE *target, int fd, int16_t x, int16_t y,
 void vdi_target_unmap(const VDI_SURFACE *target);
 void vdi_surface_retain(VDI_SURFACE *surface);
 void vdi_context_retain(VDI_RENDER_CONTEXT *context);
-VDI_SURFACE *vdi_context_snapshot(VDI_RENDER_CONTEXT *context, VDI_SURFACE *view, int16_t clip[4]);
+bool vdi_context_snapshot(VDI_RENDER_CONTEXT *context, VDI_SURFACE *view,
+                          int16_t clip[4], VDI_SURFACE **reference);
 void *vdi_screen_open(void *parent, VDIPB *pb, VDI_SURFACE *surface,
                       const int16_t clip[4], VDI_RENDER_CONTEXT *context);
 int vdi_screen_draw(void *state, VDIPB *pb, const VDI_SURFACE *target,
