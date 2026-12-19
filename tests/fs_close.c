@@ -87,7 +87,7 @@ void flush(BCB *b)
     b->b_dirty=FALSE;
 }
 long ixlseek(OFD *fd,long n) { (void)fd;(void)n; abort(); }
-long ixread(OFD *fd,long n,void *p) { (void)fd;(void)n;(void)p; abort(); }
+FCB *ixgetfcb(OFD *fd) { (void)fd; abort(); }
 long ixwrite(OFD *fd,long n,void *p) { (void)fd;(void)n;(void)p; abort(); }
 CLNO getrealcl(CLNO n,DMD *d)
 { CHECK(chain_fixture && d==&media && (n==2 || n==3)); return cluster_chain[n]; }
