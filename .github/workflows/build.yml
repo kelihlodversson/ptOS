@@ -294,6 +294,7 @@ jobs:
           HOSTCC='gcc-13 -D_FORTIFY_SOURCE=3 -fstack-protector-strong' /tmp/elf-shared-venv/bin/python tools/test-process-search.py
           ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 /tmp/elf-shared-venv/bin/python tools/test-process-search.py --sanitize
           /tmp/elf-shared-venv/bin/python tools/test-process-directory-xfs.py
+          /tmp/elf-shared-venv/bin/python tools/test-process-directory-xfs.py --no-volume
           HOSTCC="gcc-13 -D_FORTIFY_SOURCE=3 -fstack-protector-strong" /tmp/elf-shared-venv/bin/python tools/test-process-directory-xfs.py
           ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 /tmp/elf-shared-venv/bin/python tools/test-process-directory-xfs.py --sanitize
       - name: Test regression worker log preservation

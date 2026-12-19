@@ -1032,6 +1032,9 @@ static LONG xfs_display_component(XFS_RESOLVED *result, BOOL parent, const char 
     size_t len, short_len;
     LONG rc;
 
+#if !CONF_WITH_VOLUMEFS
+    (void)volume_name;
+#endif
     if (parent) {
         if (!old)
             return E_OK;
@@ -1045,17 +1048,13 @@ static LONG xfs_display_component(XFS_RESOLVED *result, BOOL parent, const char 
     if (junction) {
         canonical = junction->name;
         strcpy(alias, junction->short_name);
-    } else
 #if CONF_WITH_VOLUMEFS
-    if (volume_name) {
+    } else if (volume_name) {
         canonical = volume_name;
         volumefs_short_name(result->volume.id,volume_name,alias);
-    } else
-#else
-    (void)volume_name;
 #endif
-    if (ext && ext->size >= offsetof(struct ptos_xfs_extensions, component_names) +
-                            sizeof(ext->component_names) && ext->component_names) {
+    } else if (ext && ext->size >= offsetof(struct ptos_xfs_extensions, component_names) +
+                                   sizeof(ext->component_names) && ext->component_names) {
         if (!result->canonical)
             result->canonical = xfs_buffer_alloc(VFS_NAME_MAX);
         if (!result->canonical)

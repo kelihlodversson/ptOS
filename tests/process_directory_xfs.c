@@ -352,10 +352,20 @@ static long _cdecl model_directory_identity(const fcookie *cookie, UQUAD *identi
     return E_OK;
 }
 
+static long _cdecl model_component_names(fcookie *parent, fcookie *child, const char *input,
+                                         char *canonical, char *alias)
+{
+    if (!strcmp(input, "Attached")) CHECK(parent->fs == child->fs);
+    strcpy(canonical, input);
+    if (xfs_short_component(input)) strcpy(alias, input);
+    return E_OK;
+}
+
 static const struct ptos_xfs_extensions model_extensions = {
     .version = PTOS_XFS_EXT_VERSION,
     .size = sizeof(model_extensions),
     .directory_identity = model_directory_identity,
+    .component_names = model_component_names,
     .attrib_by_name = fault_chattr
 };
 
