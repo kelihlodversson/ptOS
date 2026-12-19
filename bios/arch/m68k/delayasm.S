@@ -15,7 +15,7 @@
 
         .globl  C_SYM(run_calibration)
 
-#define TIMERD_VEC  0x110
+#define TIMERD_VEC  KERNEL_VECTOR(0x110)
 #define MFP_REGS    0xfffffa01
 #define MFP_IERB    MFP_REGS+8
 #define MFP_ISRB    MFP_REGS+16
