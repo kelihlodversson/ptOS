@@ -409,6 +409,19 @@ static void check_low_pipe_io(void)
 #endif
 #endif
 
+#ifdef __m68k__
+static void check_low_bios_read(long flags)
+{
+    long addr = sys6(GEMDOS_MMAP, 0, 0x10000L, PROT_READ | PROT_WRITE, flags, -1, 0);
+
+    ptest_assert_msg(addr == 0, "could not map the oversized BIOS read buffer");
+    if (addr != 0) return;
+    /* The physical console's count limit applies even to a valid mapping. */
+    ptest_assert_msg(Fread(-1, 0x10000L, NULL) == 0, "oversized BIOS read at zero consumed input");
+    ptest_assert_msg(munmap(0, 0x10000L) == 0, "could not release the oversized BIOS read buffer");
+}
+#endif
+
 static void test_page_zero(void)
 {
     const long flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE | MAP_LOW;
@@ -448,6 +461,7 @@ static void test_page_zero(void)
         ptest_assert_msg(low_read_word() == 0, "remapped page zero retained stale data");
         ptest_assert_msg(munmap(0, PAGE) == 0, "could not release remapped page zero");
     }
+    check_low_bios_read(flags);
 #else
     ptest_assert_msg(result == EOPNOTSUPP, "MAP_LOW was admitted on another architecture");
 #endif

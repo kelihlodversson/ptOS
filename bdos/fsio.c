@@ -26,6 +26,7 @@
 #include "scancode.h"
 #if CONF_WITH_MMAP
 #include "fileback.h"
+#include "kheap.h"
 #include "kproc.h"
 #include "xfs.h"
 #endif
@@ -473,7 +474,7 @@ long fs_read_physical_bios(WORD bios, long len, void *buffer)
     int dev = HXFORM(bios);
 
     /* GEMDOS console input takes a positive 15-bit count. */
-    if (len <= 0 || len > 0x7fffL)
+    if (len <= 0 || len > (long)CNTMAX)
         return 0;
     if (len == 1) {
         long ch = conin(dev);
@@ -733,6 +734,27 @@ long xwrite_fd(PROCESS_FD h, long len, void *ubufr)
 }
 
 #if ARCH_M68K && CONF_WITH_MMAP
+static long bios_read_at_zero(WORD bios, long len, KPROC_USER_COPY *copy)
+{
+    DISK_ERROR disk = {0};
+    UBYTE *buffer;
+    long result;
+
+    if (len > (long)CNTMAX)
+        return 0;
+    buffer = kalloc((ULONG)len);
+    if (!buffer)
+        return ENSMEM;
+    /* A console read must keep one line-editing session for the entire
+     * request. Backspace can reach any character already read. */
+    result = DISK_CALL_ERROR(fs_read_physical_bios(bios, len, buffer), &disk);
+    if (result > 0 && !kproc_user_copy_range(copy, 0, buffer, result))
+        result = EIMBA;
+    kfree(buffer);
+    DISK_RETHROW(disk);
+    return result;
+}
+
 static long file_io_at_zero(const FS_HANDLE *handle, long len, BOOL write,
                             KPROC_USER_COPY *copy)
 {
@@ -740,6 +762,9 @@ static long file_io_at_zero(const FS_HANDLE *handle, long len, BOOL write,
     long first = min(len, (long)sizeof(buffer));
     long done, rest;
     void *next = (void *)(uintptr_t)first;
+
+    if (handle->bios && !write)
+        return bios_read_at_zero(handle->bios, len, copy);
 
     /* Kernel-buffer drivers expect a C pointer and may use NULL as a
      * sentinel. Copy the leading bytes through the validated user lease. */
