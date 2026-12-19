@@ -94,6 +94,7 @@ typedef char CUIS_WINDOW_STATE_LAYOUT[sizeof(CUIS_WINDOW_STATE) == 16 ? 1 : -1];
 #define CUIS_SURFACE_PARTIAL 2UL
 /* Replace a backing of the same drawable area, retaining its coverage state. */
 #define CUIS_SURFACE_REPLACE 3UL
+/* Finish a background paint claim. E_CHNG means it is no longer current. */
 #define CUIS_SURFACE_BACKGROUND_PAINT 4UL
 #define CUIS_SURFACE_DETACH 0xffffffffUL
 #define CUIS_ENDPOINT_FD 97UL /* Query or acquire the GEMDOS wait descriptor. */

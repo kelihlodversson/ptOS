@@ -243,6 +243,7 @@ LONG aes_desktop_dispatch(AESGLOBAL *global, BOOL polling)
     }
     if (result == E_OK) {
         result = cuis_call6(CUIS_DISPLAY_LOCK,session,1,!polling,0,0,0);
+        if (result == EACCDN && aes_application_session(global) == session) result = EAGAIN;
         if (result == E_OK) {
             if (revision != retained->paint_revision || !aes_desktop_geometry(&current,FALSE,global) ||
                 current.g_w != full.g_w || current.g_h != full.g_h || aes_frames_suspended(global)) result = EAGAIN;
@@ -266,7 +267,9 @@ LONG aes_desktop_dispatch(AESGLOBAL *global, BOOL polling)
 #if CONF_WITH_X32_DESKTOP_TEST
     if (result == E_OK) aes_gemdos_call(9,(uintptr_t)"x32 desktop CDIS background mapped\r\n",0,0);
 #endif
-    return result;
+    /* A different background may have become visible during the paint.
+     * Leave the damage pending without interrupting the application's wait. */
+    return result == E_CHNG ? E_OK : result;
 }
 /* Consume the prepared classic descriptor even when installation fails. */
 static WORD set_desktop(OBJECT *tree, void *classic, WORD root, AESGLOBAL *global)

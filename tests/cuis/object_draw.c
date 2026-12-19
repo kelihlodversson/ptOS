@@ -60,6 +60,7 @@ struct vdi_render_context {
 static struct vdi_render_context display_context;
 static int surface_fd, surface_window;
 static unsigned surface_count;
+static BOOL background_replaced;
 static WORD (*render_pixels(void))[160]
 {
     if (!display_context.depth) return image;
@@ -228,6 +229,8 @@ LONG cuis_call6(ULONG fn, UQUAD a, UQUAD b, UQUAD c, UQUAD d, UQUAD e, UQUAD f)
 {
     (void)c; (void)d; (void)e; (void)f;
     if (fn == CUIS_WINDOW_CREATE) return ++surface_window;
+    if (fn == CUIS_WINDOW_SURFACE && e == CUIS_SURFACE_BACKGROUND_PAINT && background_replaced)
+        return E_CHNG;
     if (fn == CUIS_WINDOW_SURFACE || fn == CUIS_WINDOW_DESTROY || fn == CUIS_WINDOW_SHOW)
         return nesting ? E_OK : EACCDN;
     if (fn == CUIS_ENTRY_INFO) {
@@ -1420,7 +1423,11 @@ static int desktop_drawing_checks(void)
     VERIFY(retained && surface_count == 1);
     for (y = 0; y < 120; y++) for (x = 0; x < 160; x++)
         VERIFY(retained->pixels[y][x] == 3 && image[y][x] == saved[y][x]);
-    background_state |= 2; draw_error = TRUE;
+    background_state |= 2; background_replaced = TRUE;
+    VERIFY(aes_desktop_dispatch(&aes_global,FALSE) == E_OK && background_state == 3 && !nesting);
+    VERIFY(aes_app_context(&aes_global)->desktop.surface == retained && surface_count == 1);
+    background_replaced = FALSE;
+    draw_error = TRUE;
     VERIFY(aes_desktop_dispatch(&aes_global,FALSE) == EACCDN && background_state == 3 && !nesting);
     draw_error = FALSE;
     VERIFY(aes_desktop_dispatch(&aes_global,FALSE) == E_OK && background_state == 1 && !nesting);

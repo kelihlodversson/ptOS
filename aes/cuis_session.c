@@ -1011,7 +1011,7 @@ static LONG bind_surface(CUIS_CLIENT *client, UQUAD handle, UQUAD fd,
     CDIS_IMAGE *image = NULL, *old;
     CUIS_WINDOW *window;
     UQUAD flags;
-    LONG result;
+    LONG result = E_OK;
 
     if (fd > UINT32_MAX || options > CUIS_SURFACE_BACKGROUND_PAINT ||
         (options == CUIS_SURFACE_BACKGROUND_PAINT &&
@@ -1037,7 +1037,8 @@ static LONG bind_surface(CUIS_CLIENT *client, UQUAD handle, UQUAD fd,
         return result;
     }
     if (handle == CUIS_REGION_BACKGROUND) {
-        if (!client->background_registered) return EACCDN;
+        if (!client->background_registered)
+            return options == CUIS_SURFACE_BACKGROUND_PAINT ? E_CHNG : EACCDN;
         if (fd != CUIS_SURFACE_DETACH && !cdis_console_ready()) return ENSMEM;
         if (!client->background) {
             client->background = kalloc(sizeof(*window));
@@ -1063,12 +1064,15 @@ static LONG bind_surface(CUIS_CLIENT *client, UQUAD handle, UQUAD fd,
         }
     }
     flags = cuis_input_lock();
-    if (options == CUIS_SURFACE_BACKGROUND_PAINT &&
-        (background_front != client || !owns_display(client) || !client->background_paint ||
-         client->background_paint_tid != kthread_tid(ksched_exit_thread(run)))) {
-        cuis_input_unlock(flags);
-        cdis_image_release(image);
-        return EACCDN;
+    if (options == CUIS_SURFACE_BACKGROUND_PAINT) {
+        if (!owns_display(client)) result = EACCDN;
+        else if (background_front != client || !client->background_paint) result = E_CHNG;
+        else if (client->background_paint_tid != kthread_tid(ksched_exit_thread(run))) result = EACCDN;
+        if (result != E_OK) {
+            cuis_input_unlock(flags);
+            cdis_image_release(image);
+            return result;
+        }
     }
     old = window->image;
     if (options == CUIS_SURFACE_REPLACE) {
