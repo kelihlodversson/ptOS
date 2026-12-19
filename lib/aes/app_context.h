@@ -70,10 +70,15 @@ static __inline__ ULONG aes_redraw_tid(void)
     return tid > 0 ? (ULONG)tid : 0;
 }
 
+static __inline__ BOOL aes_redraw_thread_alive(ULONG tid)
+{
+    return tid && aes_gemdos_call(GEMDOS_PINFO,PINFO_THREAD_ALIVE,tid,0) != 0;
+}
+
 static __inline__ void aes_discard_redraws(AES_APP_CONTEXT *app)
 {
     AES_WINDOW_STATE *windows = &app->windows;
-    vdi_context_reset(app->graphics.render_context);
+    vdi_context_discard_thread(app->graphics.render_context,windows->redraw_owner_tid,true);
     windows->redraw_owner_tid = windows->update_depth = windows->redraw_scopes = windows->native_overlays = 0;
     __atomic_store_n(&windows->classic_target,0,__ATOMIC_RELEASE);
     windows->legacy_redraw = FALSE;

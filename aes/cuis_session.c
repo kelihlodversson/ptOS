@@ -129,6 +129,8 @@ typedef struct cuis_client {
     struct cuis_client *background_next;
     BOOL background_dirty;
     BOOL background_registered;
+    BOOL background_paint;
+    ULONG background_paint_tid;
     ULONG window_count;
     UBYTE label[CUIS_LABEL_MAX];
     ULONG label_length;
@@ -1009,9 +1011,11 @@ static LONG bind_surface(CUIS_CLIENT *client, UQUAD handle, UQUAD fd,
     CDIS_IMAGE *image = NULL, *old;
     CUIS_WINDOW *window;
     UQUAD flags;
-    LONG result;
+    LONG result = E_OK;
 
-    if (fd > UINT32_MAX || options > CUIS_SURFACE_PARTIAL) return EINVAL;
+    if (fd > UINT32_MAX || options > CUIS_SURFACE_BACKGROUND_PAINT ||
+        (options == CUIS_SURFACE_BACKGROUND_PAINT &&
+         (handle != CUIS_REGION_BACKGROUND || fd == CUIS_SURFACE_DETACH))) return EINVAL;
     if ((handle == CUIS_REGION_MENU_BAR || handle == CUIS_REGION_BACKGROUND ||
          fd == CUIS_SURFACE_DETACH) && (x || y)) return EINVAL;
     if (handle == CUIS_REGION_MENU_BAR) {
@@ -1033,7 +1037,8 @@ static LONG bind_surface(CUIS_CLIENT *client, UQUAD handle, UQUAD fd,
         return result;
     }
     if (handle == CUIS_REGION_BACKGROUND) {
-        if (!client->background_registered) return EACCDN;
+        if (!client->background_registered)
+            return options == CUIS_SURFACE_BACKGROUND_PAINT ? E_CHNG : EACCDN;
         if (fd != CUIS_SURFACE_DETACH && !cdis_console_ready()) return ENSMEM;
         if (!client->background) {
             client->background = kalloc(sizeof(*window));
@@ -1059,17 +1064,53 @@ static LONG bind_surface(CUIS_CLIENT *client, UQUAD handle, UQUAD fd,
         }
     }
     flags = cuis_input_lock();
+    if (options == CUIS_SURFACE_BACKGROUND_PAINT) {
+        if (!owns_display(client)) result = EACCDN;
+        else if (background_front != client) result = E_CHNG;
+        else if (!client->background_paint) {
+            /* A peer can retry after the kernel published the image but
+             * before its process recorded completion. */
+            result = window->image == image ? E_OK : E_CHNG;
+            cuis_input_unlock(flags);
+            cdis_image_release(image);
+            return result;
+        }
+        if (result != E_OK) {
+            cuis_input_unlock(flags);
+            cdis_image_release(image);
+            return result;
+        }
+    }
     old = window->image;
+    if (options == CUIS_SURFACE_REPLACE) {
+        ULONG old_width = 0, old_height = 0, width = 0, height = 0;
+        if (old) cdis_image_size(old,&old_width,&old_height);
+        if (image) cdis_image_size(image,&width,&height);
+        if (!owns_display(client) || !old || !image ||
+            !cdis_image_is_opaque(old) || !cdis_image_is_opaque(image) ||
+            x != (UQUAD)window->image_x || y != (UQUAD)window->image_y ||
+            width != old_width || height != old_height) {
+            cuis_input_unlock(flags);
+            cdis_image_release(image);
+            return EINVAL;
+        }
+    }
 #if CONF_WITH_AES_OPAQUE_MOVES
-    if (options && old == image && image &&
+    if (options != CUIS_SURFACE_REPLACE && options != CUIS_SURFACE_BACKGROUND_PAINT &&
+        options && old == image && image &&
         window->image_x == (LONG)x && window->image_y == (LONG)y) {
         window->image_drawn = options == CUIS_SURFACE_DRAWN;
         cuis_input_unlock(flags);
         cdis_image_release(image);
         return E_OK;
     }
-    window->image_drawn = image && options == CUIS_SURFACE_DRAWN;
+    if (options != CUIS_SURFACE_REPLACE)
+        window->image_drawn = image && (options == CUIS_SURFACE_DRAWN || options == CUIS_SURFACE_BACKGROUND_PAINT);
 #endif
+    if (options == CUIS_SURFACE_BACKGROUND_PAINT) {
+        client->background_paint = FALSE;
+        if (client->background_dirty) fpoll_notify();
+    }
     window->image = image;
     window->image_x = x;
     window->image_y = y;
@@ -1805,6 +1846,7 @@ static void background_remove(CUIS_CLIENT *client)
     for (link = &background_front; *link && *link != client; link = &(*link)->background_next) ;
     if (*link) *link = client->background_next;
     client->background_next = NULL; client->background_dirty = FALSE;
+    client->background_paint = FALSE;
 #if CONF_WITH_CDIS_SURFACES
     scene_changed = TRUE;
 #endif
@@ -1946,13 +1988,31 @@ LONG cuis_background(UQUAD handle, UQUAD action)
     CUIS_CLIENT *client;
     LONG result = E_OK;
     UQUAD flags;
-    if (handle > 0x7fffffffULL || action > 4) return EINVAL;
+    if (handle > 0x7fffffffULL || action > CUIS_BACKGROUND_PAINT_ABORT) return EINVAL;
     flags = cuis_input_lock();
     client = *find_owner(run);
     if (!client || client->handle != handle) result = EACCDN;
     else if (action == 2) result = background_front == client ?
-        1 | (client->background_dirty ? 2 : 0) : 0;
+        1 | (client->background_dirty && !client->background_paint ? 2 : 0) : 0;
+    else if (action == CUIS_BACKGROUND_PAINT_ABORT) {
+        if (!client->background_paint ||
+            (!owns_display(client) && client->background_paint_tid != kthread_tid(ksched_exit_thread(run))))
+            result = EACCDN;
+        else {
+            client->background_paint = FALSE;
+            client->background_dirty = TRUE;
+            fpoll_notify();
+        }
+    }
     else if (!owns_display(client)) result = EACCDN;
+    else if (action == CUIS_BACKGROUND_PAINT_BEGIN) {
+        if (background_front != client || !client->background_dirty || client->background_paint) result = EAGAIN;
+        else {
+            client->background_paint = TRUE;
+            client->background_paint_tid = kthread_tid(ksched_exit_thread(run));
+            client->background_dirty = FALSE;
+        }
+    }
     else if (action == 3 || action == 4) {
         if (background_front != client) result = EACCDN;
         else client->background_dirty = action == 4;
@@ -3720,12 +3780,12 @@ create_done:
 }
 
 /* Multitasking GEM resets only the caller, retaining its live session. */
-LONG cuis_windows_reset(UQUAD handle, UQUAD head)
+LONG cuis_windows_reset(UQUAD handle, UQUAD head, UQUAD options)
 {
     CUIS_CLIENT *client;
     LONG result;
     UQUAD flags;
-    if (handle > 0x7fffffffULL) return EINVAL;
+    if (handle > 0x7fffffffULL || options > CUIS_WINDOWS_RESET_KEEP_DISPLAY) return EINVAL;
     flags = cuis_input_lock();
     client = owned_client(handle);
     if (!client) { cuis_input_unlock(flags); return EACCDN; }
@@ -3747,7 +3807,8 @@ LONG cuis_windows_reset(UQUAD handle, UQUAD head)
     client->pointer_hidden = client->pointer_hide_depth = 0;
     discard_surface_activity(client);
     clear_display_regions(client);
-    display_tid = display_depth = 0; display_owner = NULL;
+    if (options == CUIS_WINDOWS_RESET_KEEP_DISPLAY) display_depth = 1;
+    else { display_tid = display_depth = 0; display_owner = NULL; }
     surface_focus(); cuis_pointer_sync();
     cuis_input_unlock(flags); return E_OK;
 }
@@ -3984,7 +4045,7 @@ static void sample_input_waits(void)
 static BOOL notices_ready(CUIS_CLIENT *client)
 {
     CUIS_WINDOW *window;
-    if (background_front == client && client->background_dirty) return TRUE;
+    if (background_front == client && client->background_dirty && !client->background_paint) return TRUE;
     for (window = client->windows; window; window = window->next)
         if (window->notices) return TRUE;
     return FALSE;
@@ -4295,6 +4356,13 @@ void cuis_thread_exit(ULONG tid)
 #if CONF_WITH_CDIS_SURFACES
     for (client = clients; client; client = client->next) discard_overlays(client,tid);
 #endif
+    for (client = clients; client; client = client->next) {
+        if (client->background_paint && client->background_paint_tid == tid) {
+            client->background_paint = FALSE;
+            client->background_dirty = TRUE;
+            fpoll_notify();
+        }
+    }
     if (surface_paint_tid == tid) discard_surface_paint();
     if (surface_work.tid == tid) {
         settle_surface_work(FALSE);

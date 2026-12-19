@@ -481,16 +481,24 @@ short mt_graf_xor_end(AES_XOR_SCOPE *scope, AESGLOBAL *global)
     return cuis_call6(CUIS_DISPLAY_LOCK,session,0,0,0,0,0) == E_OK && ok;
 }
 
+static void lock_style(AES_GRAPHICS_STATE *graphics)
+{
+    /* A 68030 cannot restart TAS on a lazy page. */
+    __atomic_store_n(&graphics->style_lock.writable,0,__ATOMIC_RELAXED);
+    while (__atomic_test_and_set(&graphics->style_lock.held,__ATOMIC_ACQUIRE)) { }
+}
+
 static WORD render(OBJECT *tree, WORD start, WORD depth, WORD cx, WORD cy, WORD cw, WORD ch,
                    AESGLOBAL *global, BOOL change, UWORD state, WORD key, WORD *index, WORD kind, void (*operation)(PAINTER *, void *), void *argument, VDI_SURFACE *target)
 {
     PAINTER p = { 0 }, *aes_painter = &p;
+    AES_3D_STYLE style;
     LONG session = aes_application_session(global), right, bottom, lock, x, y;
     AES_OVERLAY tracking = {0};
     AES_APP_CONTEXT *app;
     LONG target_token = 0;
     WORD device[45], sizes[12], parent, dummy;
-    BOOL success = FALSE;
+    BOOL staged, success = FALSE;
     if (session < 0) return 0;
     app = aes_app_context(global);
     /* Resolve ancestors once; each descendant inherits its parent's absolute
@@ -504,10 +512,8 @@ static WORD render(OBJECT *tree, WORD start, WORD depth, WORD cx, WORD cy, WORD 
         if (change) tree[start].ob_state = state;
         return 1;
     }
-    lock = cuis_call6(CUIS_DISPLAY_LOCK,session,1,1,0,0,0);
-    /* A blocking acquisition returns EAGAIN only when this caller already
-     * owns a per-window section. Borrow its immutable clip without upgrading
-     * to whole-screen ownership or changing its lifetime. */
+    staged = !(operation && tree) && vdi_context_current_paint(app->graphics.render_context) > 0;
+    lock = staged ? EAGAIN : cuis_call6(CUIS_DISPLAY_LOCK,session,1,1,0,0,0);
     if (lock != E_OK && lock != EAGAIN) return 0;
     if (lock == E_OK) aes_claim_redraws(app);
     if (!mt_graf_surface_handle(global)) goto done;
@@ -515,13 +521,16 @@ static WORD render(OBJECT *tree, WORD start, WORD depth, WORD cx, WORD cy, WORD 
         GRECT area = {cx,cy,cw,ch};
         if (!open_tracking_overlay(global,&area,&tracking) && !app->windows.redraw_scopes) goto done;
     }
-    if (!target && !operation && !app->windows.redraw_scopes)
+    if (!staged && !target && !operation && !app->windows.redraw_scopes)
         target = aes_desktop_target(global,tree,start);
-    if (target) {
+    if (target && !staged) {
+        target = app->desktop.surface;
+        if (!target) goto done;
+        app->desktop.paint_revision++;
         target_token = aes_paint_begin(global,target,0,0);
         if (target_token <= 0) goto done;
     }
-    if (!app->windows.redraw_scopes) goto done;
+    if (!staged && !app->windows.redraw_scopes) goto done;
     p.handle = aes_vdi_open_child(app->graphics.surface_handle,device,sizes);
     if (!p.handle) goto done;
     p.global = global;
@@ -529,7 +538,11 @@ static WORD render(OBJECT *tree, WORD start, WORD depth, WORD cx, WORD cy, WORD 
     p.ok = TRUE;
     memcpy(&p.workstation,device,sizeof(device));
     memcpy((WORD *)&p.workstation+45,sizes,sizeof(sizes));
+    lock_style(&app->graphics);
     if (!p.style->ready) { aes_init_3d(aes_painter); p.style->ready = TRUE; }
+    style = *p.style;
+    __atomic_clear(&app->graphics.style_lock.held,__ATOMIC_RELEASE);
+    p.style = &style;
     p.mode = p.text_color = p.line_color = p.interior = p.pattern = p.font = -1;
     p.clip.g_x = cx < 0 ? 0 : cx; p.clip.g_y = cy < 0 ? 0 : cy;
     right = (LONG)cx+cw; bottom = (LONG)cy+ch;
@@ -570,7 +583,8 @@ static VDI_SURFACE *classic_draw_target(AESGLOBAL *global, const GRECT *clip,
 {
     VDI_SURFACE *desktop = NULL;
     if (tree && aes_application_session(global) >= 0 &&
-        !aes_app_context(global)->windows.redraw_scopes && clip->g_w > 0 && clip->g_h > 0) {
+        !aes_app_context(global)->windows.redraw_scopes && clip->g_w > 0 && clip->g_h > 0 &&
+        !vdi_context_current_paint(aes_app_context(global)->graphics.render_context)) {
         desktop = aes_desktop_classic_target(global,tree,start);
         if (!desktop) (void)aes_classic_draw_begin(global,clip,origin->g_x,origin->g_y,scope);
     }
@@ -585,6 +599,7 @@ WORD aes_render_classic(AESGLOBAL *global, const GRECT *clip, uint32_t tree, WOR
     WORD result;
     result = render(NULL,0,0,clip->g_x,clip->g_y,clip->g_w,clip->g_h,global,
                     FALSE,0,0,NULL,0,paint,argument,desktop);
+    aes_vdi_surface_unmap(desktop);
     if (scope.token && !mt_wind_draw_end(&scope,global)) return 0;
     return result;
 }
@@ -702,6 +717,7 @@ static WORD change_object(OBJECT *tree, WORD object, const GRECT *clip, const GR
     target = classic_draw_target(global,clip,origin,classic_tree,classic_object,&scope);
     result = render(tree,object,0,clip->g_x,clip->g_y,clip->g_w,clip->g_h,
                     global,TRUE,(UWORD)state,0,NULL,0,NULL,NULL,target);
+    aes_vdi_surface_unmap(target);
     if (scope.token && !mt_wind_draw_end(&scope,global)) result = 0;
     if (!result) tree[object].ob_state = old;
     return result;
@@ -767,6 +783,7 @@ static WORD edit_object(OBJECT *tree, WORD object, WORD key, WORD *index, WORD k
         target = classic_draw_target(global,&bounds,&bounds,classic_tree,classic_object,&scope);
     }
     result = render(tree,object,0,0,0,32767,32767,global,FALSE,0,key,&staged,kind,NULL,NULL,target);
+    aes_vdi_surface_unmap(target);
     if (scope.token && !mt_wind_draw_end(&scope,global)) result = 0;
     if (result) *index = staged;
     return result;
@@ -1026,6 +1043,7 @@ BOOL aes_frame_slide(LONG native, const WM_FRAME_STATE *state, WORD object, LONG
 WORD mt_objc_sysvar(WORD mode, WORD which, WORD in1, WORD in2, WORD *out1, WORD *out2, AESGLOBAL *global)
 {
     PAINTER p = { 0 }, *aes_painter = &p;
+    AES_GRAPHICS_STATE *graphics;
     VDI_DISPLAY_METRICS display;
     WORD first = 0, second = 0, result;
     if ((mode != SV_INQUIRE && mode != SV_SET) || aes_application_session(global) < 0) return 0;
@@ -1033,10 +1051,13 @@ WORD mt_objc_sysvar(WORD mode, WORD which, WORD in1, WORD in2, WORD *out1, WORD 
     if (mode == SV_SET && (which == INDBUTCOL || which == ACTBUTCOL || which == BACKGRCOL) && in1 < 0) return 0;
     if (vdi_display_metrics(&display) != E_OK || display.pens <= 0 || display.pens > 256) return 0;
     p.global = global;
-    p.style = &aes_app_context(global)->graphics.style;
+    graphics = &aes_app_context(global)->graphics;
+    p.style = &graphics->style;
     p.workstation.ws_ncolors = display.pens;
+    lock_style(graphics);
     if (!p.style->ready) { aes_init_3d(aes_painter); p.style->ready = TRUE; }
     result = aes_sysvar_core(aes_painter, mode,which,in1,in2,&first,&second);
+    __atomic_clear(&graphics->style_lock.held,__ATOMIC_RELEASE);
     if (result && !mode) {
         if (out1) *out1 = first;
         if (out2 && (which == LK3DIND || which == LK3DACT || which == AD3DVALUE)) *out2 = second;

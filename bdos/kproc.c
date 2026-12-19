@@ -1466,6 +1466,10 @@ LONG kproc_pinfo(long op, VADDR address, unsigned long size)
         if (address || size) return EINVAL;
         return kthread_tid(ksched_exit_thread(run));
     }
+    if (op == PINFO_THREAD_ALIVE) {
+        if (size || address != (ULONG)address) return EINVAL;
+        return kthread_peer_alive(ksched_exit_thread(run),(ULONG)address);
+    }
 #if ARCH_M68K
     if (op == PINFO_AES_CONTEXT_GET || op == PINFO_AES_CONTEXT_SET) {
         if (size || address >= USER_VA_LIMIT || (op == PINFO_AES_CONTEXT_GET && address))

@@ -20,7 +20,24 @@ int32_t aes_vdi_surface_create(int16_t width, int16_t height, uint32_t format, i
     return EINVFN;
 }
 void aes_vdi_surface_close(int fd) { (void)fd; __builtin_trap(); }
-void aes_vdi_surface_unmap(VDI_SURFACE *surface) { (void)surface; __builtin_trap(); }
+void aes_vdi_surface_unmap(VDI_SURFACE *surface) { if (surface) __builtin_trap(); }
+void vdi_surface_retain(VDI_SURFACE *surface) { if (surface) __builtin_trap(); }
+void vdi_surface_copy_overlap(VDI_SURFACE *dst,const VDI_SURFACE *src,int16_t x,int16_t y)
+{
+    (void)dst; (void)x; (void)y;
+    if (src) __builtin_trap();
+}
+void vdi_context_discard_thread(VDI_RENDER_CONTEXT *context,uint32_t tid,bool legacy_only)
+{
+    (void)tid; (void)legacy_only;
+    vdi_context_reset(context);
+}
+int32_t vdi_context_begin_paint(VDI_RENDER_CONTEXT *context,VDI_SURFACE *surface,
+                                int16_t x,int16_t y,const int16_t clip[4])
+{
+    return vdi_context_begin(context,surface,x,y,clip);
+}
+int32_t vdi_context_current_paint(VDI_RENDER_CONTEXT *context) { (void)context; return 0; }
 #endif
 short aes_vdi_open_child(short handle, short device[45], short sizes[12])
 {
@@ -58,6 +75,11 @@ int32_t vdi_context_end(VDI_RENDER_CONTEXT *context, int32_t token)
     __builtin_trap();
 }
 #endif
+
+int32_t aes_vdi_surface_stage(int16_t width,int16_t height,int *fd,VDI_SURFACE **surface)
+{
+    return aes_vdi_surface_create(width,height,CDIS_XRGB8888_LE,fd,surface);
+}
 
 BOOL aes_overlay_open(AESGLOBAL *global, const GRECT *rect, AES_OVERLAY *overlay)
 {

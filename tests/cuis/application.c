@@ -336,7 +336,7 @@ WORD aes_objc_draw_surface(OBJECT *tree, WORD object, const GRECT *clip, AESGLOB
                            VDI_SURFACE *target)
 {
     (void)global;
-    if (!tree || object < 0 || !target || !clip || clip->g_w <= 0 || clip->g_h <= 0) return 0;
+    if (display_nesting || !tree || object < 0 || !target || !clip || clip->g_w <= 0 || clip->g_h <= 0) return 0;
     desktop_paints++;
     return 1;
 }
@@ -683,7 +683,8 @@ LONG cuis_call6(ULONG fn, UQUAD a, UQUAD b, UQUAD c, UQUAD d, UQUAD e, UQUAD f)
         if (background_error) return background_error;
         if (b == 2) return background_state;
         if (b == 1) background_state = 3;
-        if (b == 3) background_state &= ~2;
+        if (b == 3 || b == CUIS_BACKGROUND_PAINT_BEGIN) background_state &= ~2;
+        if (b == CUIS_BACKGROUND_PAINT_ABORT) background_state |= 2;
         return E_OK;
     }
     if (fn == CUIS_REGION_INFO && a == CUIS_REGION_BACKGROUND) {
@@ -705,7 +706,9 @@ LONG cuis_call6(ULONG fn, UQUAD a, UQUAD b, UQUAD c, UQUAD d, UQUAD e, UQUAD f)
         if (reset_error) return reset_error;
         if (b && b != pipe_head) return EAGAIN;
         __builtin_memset(native_windows,0,sizeof(native_windows));
-        display_nesting = mouse_nesting = 0; return E_OK;
+        display_nesting = c == CUIS_WINDOWS_RESET_KEEP_DISPLAY;
+        mouse_nesting = 0;
+        return E_OK;
     }
     if (fn == CUIS_WINDOW_AT) {
         window_at_calls++; window_at_x = a; window_at_y = b;
@@ -1245,18 +1248,21 @@ short mt_graf_surface_handle(AESGLOBAL *global)
     graphics->surface_handle = 1;
     return 1;
 }
+struct vdi_surface { int refs; };
 int32_t aes_vdi_surface_create(int16_t width, int16_t height, uint32_t format,
                               int *fd, VDI_SURFACE **surface)
 {
     static int sequence = 6;
     if (width <= 0 || height <= 0 || format != CDIS_XRGB8888_LE) return EINVAL;
-    *surface = (VDI_SURFACE *)malloc(1);
+    *surface = malloc(sizeof(**surface));
     if (!*surface) return ENSMEM;
+    (*surface)->refs = 1;
     *fd = sequence++;
     return E_OK;
 }
 void aes_vdi_surface_close(int fd) { if (fd < 6) __builtin_trap(); }
-void aes_vdi_surface_unmap(VDI_SURFACE *surface) { free(surface); }
+void aes_vdi_surface_unmap(VDI_SURFACE *surface) { if (surface && !--surface->refs) free(surface); }
+void vdi_surface_retain(VDI_SURFACE *surface) { surface->refs++; }
 static short prefill_pen;
 static BOOL prefill_failure;
 static short retained_area[4];
@@ -1280,6 +1286,7 @@ static struct {
     WORD clip[4];
     int32_t token;
     ULONG owner;
+    bool paint;
 } redraw_stack[17];
 static unsigned int redraw_depth;
 static int32_t next_token;
@@ -1291,6 +1298,15 @@ void vdi_context_reset(VDI_RENDER_CONTEXT *context)
 {
     (void)context;
     redraw_depth = 0;
+}
+void vdi_context_discard_thread(VDI_RENDER_CONTEXT *context,uint32_t tid,bool legacy_only)
+{
+    unsigned int read, keep = 0;
+    (void)context;
+    for (read = 1; read <= redraw_depth; read++)
+        if (redraw_stack[read].owner != tid || (legacy_only && redraw_stack[read].paint))
+            redraw_stack[++keep] = redraw_stack[read];
+    redraw_depth = keep;
 }
 void vdi_context_revoke_surface(VDI_RENDER_CONTEXT *context, VDI_SURFACE *surface)
 {
@@ -1311,7 +1327,24 @@ int32_t vdi_context_begin(VDI_RENDER_CONTEXT *context, VDI_SURFACE *surface,
     redraw_surface = surface;
     __builtin_memcpy(redraw_clip,clip,sizeof(redraw_clip));
     redraw_stack[redraw_depth].owner = current_tid;
+    redraw_stack[redraw_depth].paint = false;
     return redraw_stack[redraw_depth].token = ++next_token;
+}
+int32_t vdi_context_begin_paint(VDI_RENDER_CONTEXT *context,VDI_SURFACE *surface,
+                                int16_t x,int16_t y,const int16_t clip[4])
+{
+    (void)context; (void)x; (void)y; (void)clip;
+    if (display_nesting || redraw_depth == 16) return EINVAL;
+    redraw_stack[++redraw_depth].paint = true;
+    redraw_surface = surface;
+    redraw_stack[redraw_depth].owner = current_tid;
+    return redraw_stack[redraw_depth].token = ++next_token;
+}
+int32_t vdi_context_current_paint(VDI_RENDER_CONTEXT *context)
+{
+    (void)context;
+    return redraw_stack[redraw_depth].paint && redraw_stack[redraw_depth].owner == current_tid ?
+           redraw_stack[redraw_depth].token : 0;
 }
 int32_t vdi_context_end(VDI_RENDER_CONTEXT *context, int32_t token)
 {

@@ -28,6 +28,9 @@ void fileback_reap(void);
 #if CONF_WITH_MMAP
 LONG fileback_get_shared(LONG handle, BOOL write, FILE_BACKING **out);
 BOOL fileback_is_shared(const FILE_BACKING *backing);
+#if CONF_WITH_CUIS && CONF_WITH_CDIS_SURFACES
+BOOL fileback_sample_shared(const FILE_BACKING *);
+#endif
 BOOL fileback_shared_writable(const FILE_BACKING *backing);
 LONG fileback_shared_page(FILE_BACKING *, ULONG offset, BOOL write, PADDR *);
 BOOL fileback_hole(FILE_BACKING *, ULONG offset, ULONG length);

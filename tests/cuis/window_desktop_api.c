@@ -185,6 +185,13 @@ static int window_desktop_api_checks(AESGLOBAL *global)
     CHECK(wind_calc_grect(WC_WORK,0,&rect,&result) == 1 && result.g_x == 11 && result.g_y == 21);
     CHECK(mt_wind_calc_grect(WC_BORDER,0,&result,&result,global) == 1 && result.g_w == rect.g_w);
     CHECK(mt_wind_set_grect(fresh,WF_CURRXYWH,&rect,global) == 1);
+    {
+        AES_WINDOW_SCOPE paint = {0};
+        WORD redraw[] = {WM_REDRAW,global->ap_id,0,fresh,11,45,20,20};
+        CHECK(mt_wind_draw_begin(fresh,&paint,global) && !display_nesting);
+        CHECK(aes_begin_message_redraw(redraw,global) && !display_nesting);
+        CHECK(mt_wind_draw_end(&paint,global));
+    }
     CHECK(wind_get_ptr(0,WF_SCREEN,&pointer) == 1 && pointer);
     CHECK(mt_wind_get_ptr(0,WF_SCREEN,&again,global) == 1 && pointer == again);
     region_alloc_failure = TRUE;

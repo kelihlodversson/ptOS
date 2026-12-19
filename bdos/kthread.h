@@ -82,6 +82,7 @@ void arch_set_user_thread_pointer(ULONG);
 #endif
 
 ULONG kthread_tid(const KTHREAD *thread);
+BOOL kthread_peer_alive(const KTHREAD *caller, ULONG tid);
 #if CONF_WITH_VOLUMEFS
 UQUAD kthread_procfs_identity(const KTHREAD *thread);
 #endif

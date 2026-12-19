@@ -11,6 +11,9 @@ typedef struct {
     LAYOUT_METRICS metrics;
     MFORM current, previous, saved;
     BOOL cursor_initialized;
+    struct {
+        unsigned char held, writable;
+    } style_lock __attribute__((aligned(2)));
     AES_3D_STYLE style;
 } AES_GRAPHICS_STATE;
 #endif

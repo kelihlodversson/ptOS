@@ -10,6 +10,9 @@
 #include "kheap.h"
 #include "fileback.h"
 #include "xfs.h"
+#if CONF_WITH_CUIS && CONF_WITH_CDIS_SURFACES
+#include "cdis_service.h"
+#endif
 
 struct file_backing {
     struct file_backing *next;
@@ -213,6 +216,13 @@ LONG fileback_get_shared(LONG handle, BOOL write, FILE_BACKING **out)
 }
 
 BOOL fileback_is_shared(const FILE_BACKING *b) { return b && b->shared; }
+
+#if CONF_WITH_CUIS && CONF_WITH_CDIS_SURFACES
+BOOL fileback_sample_shared(const FILE_BACKING *b)
+{
+    return fileback_is_shared(b) && cdis_image_sample_mapping(b->description);
+}
+#endif
 
 BOOL fileback_shared_writable(const FILE_BACKING *b)
 {
