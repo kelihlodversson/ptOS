@@ -506,14 +506,14 @@ the 68040, with the shape of the plan above.  What is particular to it:
   - The ROM has no initialised data: .data would be in the ROM image, and a
     static with an initialiser written at run time is a bus error in the first
     process that is created (bios/procmem.c had one).
-  - tools/run-hatari-tests.py --mode f030a runs the suite under Hatari's 68030
+  - tools/ci-hatari.sh runs the suite under Hatari's Falcon 68030 (f030a)
     (--mmu on) with the harness as the shell (make test-hd-shell): the
     isolation suite, mmap, process_calls and the loaders pass; the hatari-tests
     job is falcon-aspace.  The 68030 itself is checked on Hatari's WinUAE
     core only (#737 covers the correctness fixes of newer ones).
   - The TT (#728): the same image runs on Hatari's TT (--machine tt --cpulevel 3
     --mmu on, 32-bit addressing, 10 MB of ST-RAM and 32 MB of TT-RAM;
-    run-hatari-tests.py --mode tta).  TT-RAM is not BDOS alternative RAM there
+    tools/ci-hatari.sh mode tta).  TT-RAM is not BDOS alternative RAM there
     (altram_init() is not called: its addresses would be the physical ones, in
     the lower half, which belongs to the processes): pmem32_add() gives its
     pages to the page allocator, and they are reached through the window like
@@ -521,10 +521,9 @@ the 68040, with the shape of the plan above.  What is particular to it:
     first and the ST-RAM when that is full; pmem32_alloc_low() is for what a
     DMA device will touch and takes ST-RAM only.  The tree of atari_mmu.S maps the TT-RAM as it is; DMA does
     not use it (the drivers bounce what is outside the ST-RAM of the window).
-    Hatari's --conout reads the arguments of the BIOS call from the stack as a
-    physical address, which a kernel in the window is not on a TT, so
-    run-hatari-tests.py reads the result from the screen (the font of the ROM)
-    in that mode.
+    Hatari's --conout reads the BIOS stack as a physical address. On the
+    managed Falcon and TT, the runner collects RUNTESTS.LOG from the guest
+    disk after the ROM reaches its halt breakpoint.
   - The 68040 (#728): falcon-aspace040_defconfig (CONF_ATARI_HIGHER_HALF_68040)
     is the same ROM for the MMU of a 68040.  startup.S sets TC, ITT/DTT, URP
     and SRP with movec (the 68030 pmove is an F-line trap there), the static

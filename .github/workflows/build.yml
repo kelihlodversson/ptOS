@@ -876,8 +876,6 @@ jobs:
       - uses: ./.github/actions/apt-install
         with:
           packages: dosfstools mtools
-      - name: Install TT screen reader
-        run: python3 -m pip install pillow
       - name: Run production timer policy on Falcon and TT 040
         run: |
           git show -s --format='source %H%nparents %P' HEAD

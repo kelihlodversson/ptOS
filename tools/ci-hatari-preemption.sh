@@ -30,10 +30,9 @@ panic=$(awk '/^ +0x[0-9a-f]+ +dopanic$/ { print $1; exit }' emutos.map)
 test -n "$halt"
 test -n "$panic"
 for mode in f040a tt040a; do
-    halt_args=
-    [ "$mode" != tt040a ] || halt_args="--halt $halt --panic $panic"
     python3 tools/run-hatari-tests.py --tos ptos1024k.img --disk test-hd-shell.img \
-        --mode "$mode" --timeout 1200 --require-native-preemption $halt_args \
+        --mode "$mode" --timeout 1200 --require-native-preemption \
+        --halt "$halt" --panic "$panic" \
         >"logs/hatari-preemption-$mode.log" 2>&1 || {
         tail -45 "logs/hatari-preemption-$mode.log"
         exit 1
