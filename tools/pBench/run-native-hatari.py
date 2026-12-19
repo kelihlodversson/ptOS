@@ -22,12 +22,23 @@ WORKLOAD = {
 ROW = re.compile(r"(.+?)\s+(\d+\.\d{3}) s\s+(\d+) (\w+)\s*")
 TARGET = "CDIS surface 640x480, 32 planes"
 DONE = "pBench native VDI drawing: PASS"
+PARTITION_OFFSET = 2048 * 512
+HALT_EXIT = 77
+PANIC_EXIT = 78
+
+
+def rom_symbol(link_map, name):
+    match = re.search(rf"^\s+(0x[0-9a-f]+)\s+{name}$", link_map, re.MULTILINE)
+    if not match or int(match[1], 16) < 0x80000000:
+        raise SystemExit(f"Missing higher-half {name} address in the ROM link map")
+    return int(match[1], 16)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cpu", choices=("68030", "68040"), required=True)
     parser.add_argument("--rom", type=Path, default=Path("ptos512k.img"))
+    parser.add_argument("--map", type=Path, default=Path("emutos.map"))
     parser.add_argument("--program", type=Path, default=Path("obj/libvdi/PBENCH.TOS"))
     parser.add_argument("--runtime", type=Path, default=Path("obj/ldso/runtime/GEMSYS"))
     parser.add_argument("--timeout", type=int, default=1800)
@@ -35,6 +46,10 @@ def main():
     options = parser.parse_args()
     options.output.parent.mkdir(parents=True, exist_ok=True)
     log = options.output.with_suffix(".log")
+    guest_log = options.output.with_suffix(".guest.log")
+    link_map = options.map.read_text()
+    halt = rom_symbol(link_map, "halt")
+    panic = rom_symbol(link_map, "dopanic")
     level = "3" if options.cpu == "68030" else "4"
     fpu = "68882" if level == "3" else "internal"
     with tempfile.TemporaryDirectory(prefix="pbench-native-") as work:
@@ -45,21 +60,37 @@ def main():
         subprocess.run(["sh", "tools/mkhdisk.sh", disk, "33554432",
                         options.runtime, root / "EMUCON.TOS", root / "PBENCH.CFG"],
                        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        halt_script = root / "halt.ini"
+        halt_script.write_text(f"quit {HALT_EXIT}\n")
+        panic_script = root / "panic.ini"
+        panic_script.write_text(f"r\nquit {PANIC_EXIT}\n")
+        breakpoints = root / "breakpoints.ini"
+        breakpoints.write_text(f"b pc = ${halt:x} :once :quiet :file {halt_script}\n"
+                               f"b pc = ${panic:x} :once :quiet :file {panic_script}\n")
         command = ["hatari", "--tos", options.rom.resolve(), "--machine", "falcon",
                    "--cpulevel", level, "--memsize", "14", "--dsp", "none",
                    "--sound", "off", "--mmu", "on", "--monitor", "vga",
                    "--ide-master", disk, "--fpu", fpu, "--fpu-softfloat", "true",
-                   "--conout", "2", "--fast-forward", "on", "--natfeats", "on"]
+                   "--conout", "0", "--fast-forward", "on", "--natfeats", "off",
+                   "--parse", breakpoints]
         env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
         with log.open("w") as stream:
-            subprocess.run(command, env=env, stdout=stream, stderr=subprocess.STDOUT,
-                           check=True, timeout=options.timeout)
-    lines = log.read_text(errors="replace").splitlines()
+            result = subprocess.run(command, env=env, stdout=stream, stderr=subprocess.STDOUT,
+                                    timeout=options.timeout)
+        if result.returncode != HALT_EXIT:
+            raise SystemExit(f"pBench ROM halt was not acknowledged ({result.returncode}), see {log}")
+        report_file = subprocess.run(["mtype", "-i", f"{disk}@@{PARTITION_OFFSET}", "::PBENCH.TXT"],
+                                     capture_output=True, timeout=30)
+        if report_file.returncode:
+            raise SystemExit(f"Could not read the pBench report, see {log}: "
+                             f"{report_file.stderr.decode(errors='replace').strip()}")
+        guest_log.write_bytes(report_file.stdout)
+    lines = guest_log.read_text(errors="replace").splitlines()
     try:
         start = lines.index(TARGET)
         end = lines.index(DONE, start + 1)
     except ValueError:
-        raise SystemExit(f"pBench did not complete on the expected target, see {log}") from None
+        raise SystemExit(f"pBench did not complete on the expected target, see {guest_log}") from None
     report = "\n".join([f"Hatari Falcon {options.cpu}", *lines[start:end]]) + "\n"
     options.output.write_text(report)
     print(report, end="")
