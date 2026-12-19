@@ -129,15 +129,22 @@ static int mount_metadata_probe(void)
 static int mounts_probe(int marker)
 {
     char backing[] = "A:/Dev/KEEP.DAT", catalog[] = "V:/A/Dev/KEEP.DAT";
-    char direct[] = "A:/", volume[] = "V:/A/", cwd[64];
+    char direct[] = "A:/", volume[] = "V:/A/", catalogue[] = "U:/View/A/ROOTBOOT.DAT", cwd[64];
     long fd;
     short timestamp[2];
 
-    backing[0] = catalog[3] = direct[0] = volume[3] = marker;
+    backing[0] = catalog[3] = direct[0] = volume[3] = catalogue[8] = marker;
     CHECK(read_byte("U:/Boot/BOOTONLY.DAT") == 'b');
     CHECK(read_byte("U:/Data/ROOTBOOT.DAT") == marker);
     CHECK(read_byte("U:/Bound/ITEM.DAT") == 's');
     CHECK(read_byte("U:/View/dev/null") < 0);
+    CHECK(read_byte(catalogue) == marker);
+    CHECK(read_byte("U:/View/Data Disk/ROOTBOOT.DAT") == marker);
+    CHECK(Fopen(catalogue, 2) == -13 && Fopen("U:/View/Data Disk/ROOTBOOT.DAT", 2) == -13);
+    CHECK(native_listed("U:/View", "Data Disk") == 1);
+    CHECK(read_byte("U:/View/SystemExtra/ITEM.DAT") == 's');
+    fd = Fopen("V:/Data Disk/ROOTBOOT.DAT", 2);
+    CHECK(fd >= 0 && Fclose(fd) == 0);
     fd = Fopen("U:/DEV/null", 0);
     CHECK(fd >= 0 && Fclose(fd) == 0);
     CHECK(read_byte("U:/Dev/KEEP.DAT") < 0);

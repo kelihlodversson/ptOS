@@ -334,6 +334,7 @@ def probe_system_root(args, work, case):
     fallback = "boot" if case in ("fallback", "duplicate") else "none"
     settings = f"[filesystem]\nfsroot = uuid:{selected}\nroot_fallback = {fallback}\n[fat]\nuid = 42\n"
     if case in ("mounts", "private-mounts"):
+        catalogue_letter = "C" if case == "private-mounts" else "D"
         settings += f"""
 [mount:nested]
 source = U:/Bound
@@ -357,6 +358,13 @@ target = U://Tmp/.
 [mount:view]
 source = V:/
 target = U:/View
+[mount:catalogue-root]
+source = ROOT
+target = U:/View/{catalogue_letter}
+options = ro
+[mount:catalogue-virtual]
+source = U:/SUB
+target = U:/View/SystemExtra
 [mount:boot]
 source = BOOT
 target = U:/Boot
@@ -418,7 +426,8 @@ required = no
     with volume.open("wb") as image:
         image.truncate(size)
     filesystem_uuid = absent_uuid if case == "gpt" else root_uuid
-    checked("mke2fs", "-q", "-F", "-t", "ext2", "-b", "1024", "-U", filesystem_uuid, "-d", system, volume)
+    label = ["-L", "Data Disk"] if case in ("mounts", "private-mounts") else []
+    checked("mke2fs", "-q", "-F", "-t", "ext2", "-b", "1024", "-U", filesystem_uuid, *label, "-d", system, volume)
     root = volume.read_bytes()
     image_parts = [root]
     if case == "duplicate":
