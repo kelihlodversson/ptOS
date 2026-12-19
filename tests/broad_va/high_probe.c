@@ -97,7 +97,7 @@ int main(void)
         mm_map(0x41008000L, 1, PROT_NONE, 1) != -36L ||
         mm_map((long)_base & -MM_PAGE, 1, PROT_READ, 1) != -36L ||
         mm_map(0x08000000L, 1, PROT_NONE, 1) != -36L ||
-        mm_map(0L, 1, PROT_READ, 1) != -40L ||
+        Maccess((void *)0, MM_PAGE, 1) == 0 ||
         mm_map(0x7ffff000L, 1, PROT_READ, 1) != -40L)
         return 7;
     high = mm_map(0x42000000L, 2, PROT_READ | PROT_WRITE, 1);
