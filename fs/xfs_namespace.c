@@ -159,14 +159,19 @@ typedef struct {
 } XFS_VOLUME_ROUTE;
 
 #if CONF_WITH_VOLUMEFS
+/* Keep validation free of provider calls. Resolving a BIOS fallback via
+ * xfs_alias() can retire stale media and destroy the route's owning mount. */
 static BOOL xfs_volume_live(const XFS_VOLUME_ROUTE *route)
 {
-    XFS_ALIAS binding;
+    const XFS_ALIAS *binding;
+    WORD alias;
 
     if (!route->id) return TRUE;
     if (route->id > BLKDEVNUM) return volumefs_mount_live(route->id,route->generation);
-    binding = xfs_alias(route->id - 1);
-    return binding.mount && binding.generation == route->generation;
+    alias = route->id - 1;
+    binding = &xfs_aliases[alias];
+    return (alias != ROOTFS_DRIVE || !root_detached) && binding->generation == route->generation &&
+           (binding->mount || (drvbits & (1UL << alias)));
 }
 
 static LONG xfs_open_volume(const XFS_VOLUME_ROUTE *route, XFS_DIRREF *root)
