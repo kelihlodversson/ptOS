@@ -116,7 +116,10 @@ through .. to the mount's parent. Absolute links inside an attached subtree
 start at its attachment root, while explicit U: links start at the system
 root. Binding a subtree shares its filesystem contents. Child mounts belong
 to the view where they were installed. Moving an attachment's parent moves
-the attachment with it. A directory with attached children is nonempty in
+the attachment with it. A directory rename invalidates cached U: working
+directories reached through affected mounts. A subsequent relative lookup
+from an invalidated working directory starts at U:'s root. A directory
+with attached children is nonempty in
 that view. Removal through an ordinary alias follows the provider's rules
 for held directories. A successful removal retires attachments to that parent.
 

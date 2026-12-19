@@ -1916,7 +1916,7 @@ static BOOL junction_parent_device(const XFS_JUNCTION *mount, const fcookie *coo
 
 /* Sample the physical directory identity before mutation. Release the
  * transient lookup so it cannot make an otherwise unused FAT directory busy. */
-static LONG junction_directory_key(XFS_RESOLVED *path, XFS_NODE_KEY *key)
+static LONG junction_directory_key(XFS_RESOLVED *path, XFS_NODE_KEY *key, BOOL probe)
 {
     const fcookie *cookie;
     UWORD type;
@@ -1925,9 +1925,11 @@ static LONG junction_directory_key(XFS_RESOLVED *path, XFS_NODE_KEY *key)
 
     if (!*path->name || !strcmp(path->name, ".") || !strcmp(path->name, "..")) return E_OK;
     cookie = ptos_xfs_dir_cookie(&path->directory);
-    for (i = 0; i < XFS_JUNCTION_LIMIT; i++)
-        if (junctions[i] && junction_parent_device(junctions[i], cookie)) break;
-    if (i == XFS_JUNCTION_LIMIT) return E_OK;
+    if (!probe) {
+        for (i = 0; i < XFS_JUNCTION_LIMIT; i++)
+            if (junctions[i] && junction_parent_device(junctions[i], cookie)) break;
+        if (i == XFS_JUNCTION_LIMIT) return E_OK;
+    }
     rc = xfs_lookup_node(&path->directory, path->name, &path->next, &type);
     if (rc == EFILNF) return E_OK;
     if (rc < 0) return rc;
@@ -1980,7 +1982,7 @@ static void junction_retire_parent(const XFS_NODE_KEY *key)
 static LONG rmdir_with_junctions(XFS_RESOLVED *path)
 {
     XFS_NODE_KEY key = {0};
-    LONG rc = junction_directory_key(path, &key);
+    LONG rc = junction_directory_key(path, &key, FALSE);
 
     if (rc < 0) return rc;
     if (junction_visible_children(path, &key)) return ENOTEMPTY;
@@ -1994,21 +1996,58 @@ static LONG xfs_try_rmdir(XFS_RESOLVED *path, XFS_DISK_FAILURE *failure)
     return XFS_TRY(rmdir_with_junctions(path), failure);
 }
 
+static BOOL mounted_cwd_on_device(const XFS_DIRTBL_ENTRY *entry, const fcookie *directory)
+{
+    const fcookie *cwd;
+    const XFS_JUNCTION *mount;
+
+    if (!entry->cwd.mount || entry->drive != ROOTFS_DRIVE || !entry->view) return FALSE;
+    cwd = ptos_xfs_dir_cookie(&entry->cwd);
+    if (cwd->fs == directory->fs && cwd->dev == directory->dev) return TRUE;
+    for (mount = xfs_junction(entry->view); mount; mount = xfs_junction(mount->parent_view))
+        if (junction_parent_device(mount, directory)) return TRUE;
+    return FALSE;
+}
+
+static BOOL mounted_cwds_on_device(const fcookie *directory)
+{
+    unsigned i;
+
+    for (i = 1; i < XFS_MAX_CWD; i++)
+        if (mounted_cwd_on_device(&xfs_dirtbl[i], directory)) return TRUE;
+    return FALSE;
+}
+
+static void invalidate_moved_cwds(const fcookie *directory)
+{
+    unsigned i;
+
+    /* A directory move can invalidate both a saved pathname and the
+     * traversal depths of any attachments reached through that volume. */
+    for (i = 1; i < XFS_MAX_CWD; i++)
+        if (mounted_cwd_on_device(&xfs_dirtbl[i], directory)) xfs_invalidate_cwd(&xfs_dirtbl[i]);
+}
+
 static LONG rename_with_junctions(XFS_RESOLVED *from, char *name, XFS_RESOLVED *to)
 {
+    const fcookie *directory = ptos_xfs_dir_cookie(&from->directory);
     XFS_NODE_KEY old = {0}, new = {0};
-    BOOL same = FALSE;
-    LONG rc = junction_directory_key(to, &new);
+    BOOL same = FALSE, moved;
+    LONG rc = junction_directory_key(to, &new, FALSE);
 
     if (rc < 0) return rc;
-    if (new.driver) {
-        rc = junction_directory_key(from, &old);
+    if (new.driver || mounted_cwds_on_device(directory)) {
+        rc = junction_directory_key(from, &old, TRUE);
         if (rc < 0) return rc;
         same = old.driver == new.driver && old.device == new.device && old.id == new.id;
         if (!same && junction_visible_children(to, &new)) return ENOTEMPTY;
     }
+    moved = old.driver && (!same || strcmp(name, to->name));
     rc = xfs_rename(&from->directory, name, &to->directory, to->name);
-    if (!rc && !same) junction_retire_parent(&new);
+    if (!rc) {
+        if (moved) invalidate_moved_cwds(directory);
+        if (!same) junction_retire_parent(&new);
+    }
     return rc;
 }
 

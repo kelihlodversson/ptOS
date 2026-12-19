@@ -92,7 +92,10 @@ static int move_mount_parent(int marker)
     CHECK(Dcreate("U:/Replace") == 0);
     CHECK(Frename(0,"U:/Replace","U:/Parent") == -83);
     CHECK(Dcreate("U:/Other") == 0);
+    CHECK(Dsetpath("U:/Parent/Attach") == 0);
     CHECK(Frename(0,"U:/Parent","U:/Other/Parent") == 0);
+    CHECK(Dgetcwd(path,0,sizeof(path)) == 0 && !path[0]);
+    CHECK(read_byte("../../../ROOTBOOT.DAT") == marker);
     CHECK(Dsetpath("U:/Other/Parent/Attach/..") == 0);
     CHECK(Dgetcwd(path,0,sizeof(path)) == 0 && !strcmp(path,"\\Other\\Parent"));
     CHECK(Dsetpath("Attach/ABS_DIR") == 0);
