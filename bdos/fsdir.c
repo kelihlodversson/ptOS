@@ -703,7 +703,7 @@ void *scan(DND *dnd, const char *n, WORD att, LONG *posp)
     /*
      *  scan thru the directory file, looking for a match
      */
-    while ((fcb = (FCB *) ixread(fd,32L,NULL)) && (fcb->f_name[0]))
+    while ((fcb = ixgetfcb(fd)) && (fcb->f_name[0]))
     {
         /*
          *  Add New DND.

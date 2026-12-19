@@ -140,7 +140,7 @@ static long str_ok(long v, ULONG max)
     return ERANGE;
 }
 
-static long buf_address(long v, long len, ULONG *address)
+static long buf_address(long v, long len, ULONG *address, BOOL allow_zero)
 {
     /* the count is a LONG: one that is negative there arrives zero-extended
      * where a long is 64 bits (the x32 ABI), so 0x80000000 and up are too big */
@@ -148,7 +148,7 @@ static long buf_address(long v, long len, ULONG *address)
         return ERANGE;
     if (!len)
         return E_OK;
-    if (!uaddr(v,address) || !*address || (ULONG)len > UINT32_MAX - *address)
+    if (!uaddr(v,address) || (!*address && !allow_zero) || (ULONG)len > UINT32_MAX - *address)
         return EIMBA;
     return E_OK;
 }
@@ -156,7 +156,7 @@ static long buf_address(long v, long len, ULONG *address)
 static long buf_ok(long v, long len, BOOL write)
 {
     ULONG address;
-    long result = buf_address(v,len,&address);
+    long result = buf_address(v,len,&address,FALSE);
 
     if (!result && len && !range_ok(address,(ULONG)len,write))
         return EIMBA;
@@ -277,7 +277,9 @@ long bdos_check_user_args(const long *pw)
 #if CONF_WITH_MMAP
             ULONG address;
 
-            rc = buf_address(pw[u->arg],len,&address);
+            /* A file transfer has a required buffer. Only the mapping
+             * determines whether bytes at address zero are accessible. */
+            rc = buf_address(pw[u->arg],len,&address,ARCH_M68K && u->kind == UA_BUF);
             if (!rc && len && !kproc_user_buffer_allowed(address, len, u->dir & UD_W))
                 rc = EIMBA;
 #else

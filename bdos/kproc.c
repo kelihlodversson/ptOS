@@ -5682,6 +5682,7 @@ static LONG do_mmap(PD *pd, UQUAD address, UQUAD length, UQUAD protection,
     BOOL exact = (flags & MAP_FIXED_NOREPLACE) != 0;
     KASPACE_SCOPE *selected;
     BOOL shared = (flags & MAP_SHARED) != 0;
+    BOOL private = (flags & MAP_PRIVATE) != 0;
     BOOL scoped = (flags & MAP_SCOPED) != 0;
     BOOL low = FALSE;
     UQUAD allowed = MAP_SHARED | MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE | MAP_SCOPED;
@@ -5689,11 +5690,11 @@ static LONG do_mmap(PD *pd, UQUAD address, UQUAD length, UQUAD protection,
 #if ARCH_M68K
     low = (flags & MAP_LOW) != 0;
     allowed |= MAP_LOW;
-    if (low && (!exact || shared)) return EINVAL;
+    if (low && (!exact || !private || shared)) return EINVAL;
 #endif
     if (!kproc || !kproc->aspace || !kproc->allocation_scope || !mapping_owner_live(kproc))
         return EACCDN;
-    if ((flags & ~allowed) || shared == ((flags & MAP_PRIVATE) != 0) ||
+    if ((flags & ~allowed) || shared == private ||
         (shared && (flags & MAP_ANONYMOUS)))
         return EOPNOTSUPP;
     if (shared && (offset & (USER_PAGE_SIZE - 1))) return EINVAL;

@@ -96,8 +96,10 @@ range. A high-linked emulator can map private guest RAM at
 owns its reservations and private views. Clean file pages may share physical
 backing; private writes are never visible through a peer's mapping. A
 successful call returns a nonnegative GEMDOS long, including zero for an exact
-mapping at zero. Callers must check for a negative error. Out-of-bounds or
-oversized ranges return EIMBA, zero length
+mapping at zero. Callers must check for a negative error. A required Fread or
+Fwrite buffer may start at zero when all its bytes have the required access.
+Arguments that use NULL to request special behavior keep that meaning.
+Out-of-bounds or oversized ranges return EIMBA, zero length
 EINVAL; exhausted address space, reservation metadata or process limits
 return ENSMEM.
 

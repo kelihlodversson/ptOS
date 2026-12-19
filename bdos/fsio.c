@@ -560,17 +560,6 @@ long ixread(OFD *p, long len, void *ubufr)
     if (p->o_dfd->o_flag & O_CLOSING) return EACCDN;
 #endif
     /*
-     * a NULL ubufr means the caller (e.g. scan() in fsdir.c) wants a
-     * direct pointer into the directory buffer rather than a copy, to
-     * peek at the next 32-byte FCB without transferring any data.
-     * xrw() has no such special case, so route this through
-     * ixgetfcb(), which does exactly this and returns NULL at end of
-     * directory.
-     */
-    if (!ubufr)
-        return (long)ixgetfcb(p);
-
-    /*
      * we used to disallow reads from a file opened as write-only,
      * but this is not compatible with Atari TOS ...
      */
@@ -743,6 +732,32 @@ long xwrite_fd(PROCESS_FD h, long len, void *ubufr)
     return rc ? rc : write_handle(&handle, len, ubufr, FALSE);
 }
 
+#if ARCH_M68K && CONF_WITH_MMAP
+static long file_io_at_zero(const FS_HANDLE *handle, long len, BOOL write,
+                            KPROC_USER_COPY *copy)
+{
+    UBYTE buffer[512];
+    long first = min(len, (long)sizeof(buffer));
+    long done, rest;
+    void *next = (void *)(uintptr_t)first;
+
+    /* Kernel-buffer drivers expect a C pointer and may use NULL as a
+     * sentinel. Copy the leading bytes through the validated user lease. */
+    if (write && !kproc_user_copy_range(copy, 0, buffer, first))
+        return EIMBA;
+    done = write ? write_handle(handle, first, buffer, FALSE)
+                 : read_handle(handle, first, buffer, FALSE);
+    if (!write && done > 0 && !kproc_user_copy_range(copy, 0, buffer, done))
+        return EIMBA;
+    if (done != first || done == len)
+        return done;
+
+    rest = write ? write_handle(handle, len - first, next, TRUE)
+                 : read_handle(handle, len - first, next, TRUE);
+    return rest < 0 ? done : done + rest;
+}
+#endif
+
 static long user_file_io(PROCESS_FD h, long len, void *buf, BOOL write)
 {
     FS_HANDLE handle;
@@ -772,6 +787,11 @@ static long user_file_io(PROCESS_FD h, long len, void *buf, BOOL write)
             rc = DISK_CALL_ERROR((kproc_user_copy_end(&copy), E_OK), &disk);
             if (!rc) rc = fs_reference_lookup(&pin, &handle);
         }
+#if ARCH_M68K
+        if (!rc && !buf && copy.active)
+            rc = DISK_CALL_ERROR(file_io_at_zero(&handle, len, write, &copy), &disk);
+        else
+#endif
         if (!rc)
             rc = DISK_CALL_ERROR(write ? write_handle(&handle, len, buf, TRUE)
                                        : read_handle(&handle, len, buf, TRUE), &disk);
