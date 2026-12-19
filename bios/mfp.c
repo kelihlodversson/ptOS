@@ -89,7 +89,7 @@ void tt_mfpint(WORD num, LONG vector)
 {
     num &= 0x0F;
     disable_mfp_interrupt(TT_MFP_BASE, num);
-    *(LONG *)((0x50L + num)*4) = vector;
+    SET_VEC(VEC_AT((0x50L + num) * 4), (PFVOID)vector);
     enable_mfp_interrupt(TT_MFP_BASE, num);
 }
 
@@ -115,7 +115,7 @@ void mfpint(WORD num, LONG vector)
 {
     num &= 0x0F;
     jdisint(num);
-    *(LONG *)((0x40L + num)*4) = vector;
+    SET_VEC(VEC_AT((0x40L + num) * 4), (PFVOID)vector);
     jenabint(num);
 }
 
