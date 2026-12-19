@@ -388,19 +388,6 @@ static void test_page_zero(void)
                      !accessible(0, PAGE, 0) && low_read_word() == 0x1234,
                      "Mprot did not apply to page zero");
     ptest_assert_msg(mprot(0, PAGE, PROT_READ | PROT_WRITE) == 0, "could not restore write access");
-#ifdef TEST_WITH_FORK
-    result = Pfork();
-    if (!result) {
-        if (low_read_word() != 0x1234) Pterm(1);
-        low_write_word(0x5678);
-        Pterm(low_read_word() != 0x5678);
-    }
-    if (result != EINVFN) {
-        ptest_assert_msg(result > 0 && Pwaitpid((short)result, 0, 0) == (result << 16),
-                         "fork child could not access its private low page");
-        ptest_assert_msg(low_read_word() == 0x1234, "fork child changed the parent's low page");
-    }
-#endif
     check_low_copyout();
     ptest_assert_msg(munmap(0, 6 * PAGE) == 0 && !accessible(0, PAGE, 1),
                      "unmapping page zero did not restore the guard");

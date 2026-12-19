@@ -202,7 +202,30 @@ int main(int argc, char **argv)
             return BROKEN;
         __asm__ volatile ("move.w %1,0x174.w\n\tmove.w 0x174.w,%0"
                           : "=d" (word) : "d" ((unsigned short)v) : "cc", "memory");
-        return word == (unsigned short)v ? SURVIVED : BROKEN;
+        if (word != (unsigned short)v)
+            return BROKEN;
+#ifdef TEST_WITH_FORK
+        {
+            /* Keep this fork out of the long-lived test harness. Its
+             * remaining COW mappings are retired when this probe exits. */
+            long pid = Pfork();
+
+            if (pid == 0) {
+                __asm__ volatile ("move.w 0x174.w,%0" : "=d" (word) : : "cc", "memory");
+                if (word != (unsigned short)v)
+                    return BROKEN;
+                __asm__ volatile ("move.w #0x9abc,0x174.w\n\tmove.w 0x174.w,%0"
+                                  : "=d" (word) : : "cc", "memory");
+                return word == 0x9abc ? 0 : BROKEN;
+            }
+            if (pid <= 0 || Pwaitpid((short)pid, 0, 0) != (pid << 16))
+                return BROKEN;
+            __asm__ volatile ("move.w 0x174.w,%0" : "=d" (word) : : "cc", "memory");
+            if (word != (unsigned short)v)
+                return BROKEN;
+        }
+#endif
+        return SURVIVED;
     }
 #endif
     case 'T':                        /* unbound software-trap class */
