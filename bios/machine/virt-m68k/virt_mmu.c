@@ -39,5 +39,5 @@ void machine_reset_prepare(void)
 {
     __asm__ volatile ("move.l %0,%%d0\n\t.long 0x4e7b0806\n\t.long 0x4e7b0807\n\t.word 0xf518"
                       "\n\tmoveq #0,%%d0\n\t.long 0x4e7b0801"
-                      : : "g" (boot_root) : "d0", "memory");        /* movec d0,urp/srp, pflusha; vbr=0 */
+                      : : "g" (boot_root) : "d0", "cc", "memory");  /* movec d0,urp/srp, pflusha; vbr=0 */
 }

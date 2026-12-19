@@ -160,8 +160,9 @@ static void check_kernel_memory(void)
 }
 
 #if defined(__m68k__) && defined(TEST_WITH_MMAP)
-static void check_guest_exec_guard(void)
+static void check_guest_low_mapping(void)
 {
+    unsigned short value;
     long rc = sys6(GEMDOS_MMAP, 0, MM_PAGE, PROT_READ | PROT_WRITE,
                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE | MAP_LOW, -1, 0);
 
@@ -170,6 +171,10 @@ static void check_guest_exec_guard(void)
     __asm__ volatile ("move.w #0x1234,0x174.w" : : : "cc", "memory");
     rc = probe('r', 0x174, 0);
     expect(rc == FAULT, "a new image inherited the parent's low guest page", rc);
+    rc = probe('g', 0, 0x5678);
+    expect(rc == SURVIVED, "a new image could not map and write its own low guest page", rc);
+    __asm__ volatile ("move.w 0x174.w,%0" : "=d" (value) : : "cc", "memory");
+    expect(value == 0x1234, "a new image changed the parent's low guest page", value);
     rc = mm_unmap(0, 1);
     expect(rc == 0, "could not release parent's guest page zero", rc);
 }
@@ -421,7 +426,7 @@ void test_isolation(void)
     check_user_mode();
     check_kernel_memory();
 #if defined(__m68k__) && defined(TEST_WITH_MMAP)
-    check_guest_exec_guard();
+    check_guest_low_mapping();
 #endif
     check_private_pages();
     check_pointer_refusals();

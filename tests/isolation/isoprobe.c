@@ -189,6 +189,22 @@ int main(int argc, char **argv)
         *p = v;
         break;
 #if defined(__m68k__) && defined(TEST_WITH_USER_ASPACE)
+#ifdef TEST_WITH_MMAP
+    case 'g':                        /* private guest page zero in a new image */
+    {
+        unsigned short word;
+
+        if (sys6(GEMDOS_MMAP, 0, MM_PAGE, PROT_READ | PROT_WRITE,
+                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE | MAP_LOW, -1, 0) != 0)
+            return BROKEN;
+        __asm__ volatile ("move.w 0x174.w,%0" : "=d" (word) : : "cc", "memory");
+        if (word != 0)
+            return BROKEN;
+        __asm__ volatile ("move.w %1,0x174.w\n\tmove.w 0x174.w,%0"
+                          : "=d" (word) : "d" ((unsigned short)v) : "cc", "memory");
+        return word == (unsigned short)v ? SURVIVED : BROKEN;
+    }
+#endif
     case 'T':                        /* unbound software-trap class */
         if (v)
             __asm__ volatile ("trap #0");

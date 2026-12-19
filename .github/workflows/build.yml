@@ -1140,16 +1140,8 @@ jobs:
       - name: Report the Hatari version
         run: hatari --version || true     # (it exits with 1)
 
-      # The TT 68030 reads the screen. The TT 68040 reads the guest's FAT log.
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.x'
-      - name: Install the screen reader of the TT mode
-        if: matrix.group == '030'
-        run: python3 -m pip install --disable-pip-version-check pillow
-
+      # All managed Falcon and TT runs collect the guest's FAT log.
       - uses: ./.github/actions/apt-install
-        if: matrix.group == '040'
         with:
           packages: mtools
 

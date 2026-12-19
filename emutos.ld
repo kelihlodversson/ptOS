@@ -94,16 +94,12 @@ ENTRY(C_SYM(os_entry))
 MEMORY
 {
 #if CONF_M68K_ROM_WINDOW
-    /* the TOS low memory, at its fixed addresses (the ROM is in the window as
-     * well, and the rest of the RAM) */
+    /* The window contains RAM and the ROM image. */
     stram : ORIGIN = 0x00000000, LENGTH = 32K
     window : ORIGIN = 0x80000000, LENGTH = 14M
 #elif CONF_WITH_HIGHER_HALF && defined(MACHINE_VIRT_M68K)
-    /* the TOS low memory, at its fixed addresses: the vectors, the system
-     * variables, the BIOS stack and the low ST-RAM variables */
     stram : ORIGIN = 0x00000000, LENGTH = 32K
-    /* the rest of the kernel: the RAM, from its first byte, at the
-     * window (bios/machine/virt-m68k/virt_mmu.h) */
+    /* RAM from its first byte (bios/machine/virt-m68k/virt_mmu.h). */
     window : ORIGIN = 0x80000000, LENGTH = 1024M
 #elif CONF_WITH_HIGHER_HALF
     /* the physical-memory window: the RAM, from its first byte, at
@@ -209,10 +205,10 @@ REGION_ALIAS("REGION_READ_WRITE", REGION_RAM)
 
 SECTIONS
 {
-    /* First section in ST-RAM */
+    /* Early system and crash state in the first physical RAM page. */
     .first_stram : LMA_LOW(.first_stram)
     {
-        /* System variables are located at fixed addresses */
+        /* Reserve the firmware layout used during physical startup. */
 #include "tosvars.ld"
 #if NO_LOW_MEMORY
         /* ... except in a higher-half kernel, which has none: the region
