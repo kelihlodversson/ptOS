@@ -147,6 +147,7 @@ LONG xfs_user_transfer(XFS_FILE *description, BOOL write, const void *buf, LONG 
     uintptr_t address = (uintptr_t)buf;
     long result;
 
+    if (write && description->readonly) return EWRPRO;
     if (mode == (write ? RO_MODE : WO_MODE))
         return EACCDN;
     if (len < 0)
@@ -366,6 +367,17 @@ LONG xfs_chown(const XFS_DIRREF *node, UWORD uid, UWORD gid)
     return xfs_result(cookie->fs->chown(cookie,
                       wide && uid == KPROC_ID_UNCHANGED ? -1 : (int)requested_uid,
                       wide && gid == KPROC_ID_UNCHANGED ? -1 : (int)requested_gid));
+}
+
+LONG xfs_directory_identity(const XFS_DIRREF *node, UQUAD *identity)
+{
+    const struct ptos_xfs_extensions *ext = node->mount->extensions;
+    const fcookie *cookie = ptos_xfs_dir_cookie(node);
+
+    if (XFS_HAS(ext, directory_identity) && ext->directory_identity)
+        return xfs_result(ext->directory_identity(cookie, identity));
+    *identity = (ulong)cookie->index;
+    return E_OK;
 }
 
 LONG xfs_retain_directory(const XFS_DIRREF *source, XFS_DIRREF *out)
@@ -987,7 +999,7 @@ BOOL xfs_shared_supported(const XFS_FILE *description)
 
 BOOL xfs_shared_writable(const XFS_FILE *description)
 {
-    return (description->fp.flags & MODE_FAC) == RW_MODE;
+    return !description->readonly && (description->fp.flags & MODE_FAC) == RW_MODE;
 }
 
 void xfs_shared_hold(const XFS_FILE *description, BOOL hold)
@@ -997,6 +1009,7 @@ void xfs_shared_hold(const XFS_FILE *description, BOOL hold)
 
 LONG xfs_shared_page(const XFS_FILE *description, ULONG offset, BOOL write, PADDR *physical)
 {
+    if (write && description->readonly) return EWRPRO;
     return xfs_result(description->extensions->shared_page(&description->fp,offset,write,physical));
 }
 
@@ -1049,6 +1062,7 @@ LONG xfs_write(XFS_FILE *description, LONG len, const UBYTE *buf)
     LONG original = file->pos, pos = original, status;
     long result;
 
+    if (description->readonly) return EWRPRO;
     if ((file->flags & MODE_FAC) == RO_MODE || !file->dev->write)
         return EACCDN;
     if (len < 0 || pos < 0)
@@ -1100,6 +1114,7 @@ LONG xfs_file_datime(XFS_FILE *file, UWORD *time, UWORD *date, WORD wrt)
     XFS_DOS_ATTR attr;
     LONG rc;
 
+    if (wrt && file->readonly) return EWRPRO;
     if (file->fp.dev->datime) {
         UWORD stamp[2];
 
@@ -1152,6 +1167,7 @@ LONG xfs_ioctl(XFS_FILE *description, UWORD command, void *buffer, ULONG size)
 
     if (!ext || !ext->ioctl)
         return EINVFN;
+    if (description->readonly) return EWRPRO;
     rc = xfs_result(ext->ioctl(&description->fp, command, buffer, size));
     /* Public Fcntl extensions preserve the shared file offset. */
     description->fp.pos = pos;

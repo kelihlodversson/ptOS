@@ -110,6 +110,13 @@ struct ptos_xfs_extensions {
     UWORD device_mode;
     /* Initial permission bits before applying the PROCESS creation mask. */
     UWORD _cdecl (*creation_mode)(BOOL directory);
+    /* Stable directory identity for providers whose cookie index denotes
+     * an open reference. With no hook, (fs, dev, index) identifies a node
+     * as long as a cookie for it is held. */
+    long _cdecl (*directory_identity)(const fcookie *, UQUAD *);
+    /* Validate driver options against the acquired instance. This callback
+     * must not reconfigure a shared filesystem or consume its cookie. */
+    long _cdecl (*attachment_options)(const fcookie *, const char *);
 };
 
 /* Provider-owned metadata outlives every alias and open cookie. */
@@ -121,6 +128,7 @@ struct ptos_xfs_mount {
 struct xfs_file {
     FILEPTR fp;
     BOOL io_busy;
+    BOOL readonly;
     UWORD type;
     const struct ptos_xfs_extensions *extensions;
 };
@@ -135,6 +143,7 @@ void xfs_register_sync_driver(FILESYS *driver);
 LONG xfs_sync_driver(FILESYS *driver);
 UWORD xfs_flags(const struct ptos_xfs_mount *);
 LONG xfs_root(const struct ptos_xfs_mount *, WORD, XFS_DIRREF *);
+LONG xfs_directory_identity(const XFS_DIRREF *, UQUAD *);
 LONG xfs_retain_directory(const XFS_DIRREF *, XFS_DIRREF *);
 LONG xfs_duplicate_directory(const XFS_DIRREF *, XFS_DIRREF *);
 LONG xfs_lookup_node(const XFS_DIRREF *, const char *, XFS_DIRREF *, UWORD *);

@@ -13,6 +13,8 @@
 #include "portab.h"
 #include "xfs.h"
 #include "rootfs.h"
+#include "xfs_junction.h"
+#include "vfat_name.h"
 #include "volumefs.h"
 #include "fpipe.h"
 #include "fs.h"
@@ -181,6 +183,186 @@ static LONG xfs_open_volume(const XFS_VOLUME_ROUTE *route, XFS_DIRREF *root)
 }
 #endif
 
+/* An attachment owns its endpoints. IDs are never reused, so saved CWDs
+ * and open directory cursors cannot enter a replacement after detachment. */
+typedef struct {
+    XFS_DIRREF source, parent;
+    UQUAD parent_id;
+    XFS_VOLUME_ROUTE source_volume, parent_volume;
+    ULONG id, source_view, parent_view, source_generation, root_generation;
+    WORD source_alias;
+    UWORD parent_depth, parent_volume_depth;
+    BOOL readonly;
+    char short_name[13];
+    char name[];
+} XFS_JUNCTION;
+
+static XFS_JUNCTION *junctions[XFS_JUNCTION_LIMIT];
+static ULONG junction_serial;
+static void xfs_prune_junction_cwds(void);
+
+static XFS_JUNCTION *xfs_junction(ULONG id)
+{
+    unsigned i;
+
+    if (id)
+        for (i = 0; i < XFS_JUNCTION_LIMIT; i++)
+            if (junctions[i] && junctions[i]->id == id) return junctions[i];
+    return NULL;
+}
+
+static BOOL junction_name(const XFS_JUNCTION *mount, const char *name)
+{
+    const FILESYS *driver = mount->parent.mount->driver;
+
+    if (driver->fsflags & FS_CASESENSITIVE)
+        return !strcmp(mount->name, name) || (mount->short_name[0] && !strcmp(mount->short_name, name));
+    return vfat_equal(mount->name, name) ||
+           (mount->short_name[0] && vfat_equal(mount->short_name, name));
+}
+
+static BOOL junction_route(const XFS_JUNCTION *mount, const XFS_DIRREF *parent,
+                           ULONG view, const XFS_VOLUME_ROUTE *volume)
+{
+    const fcookie *a = ptos_xfs_dir_cookie(&mount->parent);
+    const fcookie *b = ptos_xfs_dir_cookie(parent);
+
+    return mount->parent_view == view && mount->parent_volume.id == volume->id &&
+           mount->parent_volume.generation == volume->generation && a->fs == b->fs && a->dev == b->dev;
+}
+
+static LONG junction_find(const XFS_DIRREF *parent, ULONG view, const XFS_VOLUME_ROUTE *volume,
+                          const char *name, XFS_JUNCTION **out)
+{
+    UQUAD identity = 0;
+    BOOL sampled = FALSE;
+    unsigned i;
+
+    *out = NULL;
+    for (i = 0; i < XFS_JUNCTION_LIMIT; i++) {
+        XFS_JUNCTION *mount = junctions[i];
+        LONG rc;
+
+        if (!mount || !junction_route(mount, parent, view, volume) || !junction_name(mount, name))
+            continue;
+        if (!sampled) {
+            rc = xfs_directory_identity(parent, &identity);
+            if (rc < 0) return rc;
+            sampled = TRUE;
+            mount = junctions[i];
+            if (!mount || !junction_route(mount, parent, view, volume) || !junction_name(mount, name))
+                continue;
+        }
+        if (mount->parent_id == identity) { *out = mount; break; }
+    }
+    return E_OK;
+}
+
+static BOOL junction_live(const XFS_JUNCTION *mount)
+{
+    return mount && !root_detached && mount->root_generation == xfs_aliases[ROOTFS_DRIVE].generation &&
+           (mount->source_alias < 0 || mount->source_generation == xfs_aliases[mount->source_alias].generation)
+#if CONF_WITH_VOLUMEFS
+           && xfs_volume_live(&mount->source_volume) && xfs_volume_live(&mount->parent_volume)
+#endif
+           ;
+}
+
+static BOOL junction_readonly(ULONG id)
+{
+    const XFS_JUNCTION *mount = xfs_junction(id);
+
+    return mount && mount->readonly;
+}
+
+static BOOL junction_depends(ULONG id, ULONG mask)
+{
+    unsigned i;
+
+    if (id)
+        for (i = 0; i < XFS_JUNCTION_LIMIT; i++)
+            if ((mask & (1UL << i)) && junctions[i]->id == id) return TRUE;
+    return FALSE;
+}
+
+static void junction_retire(ULONG mask)
+{
+    XFS_JUNCTION *retired[XFS_JUNCTION_LIMIT];
+    ULONG previous;
+    unsigned i, count = 0;
+
+    if (!mask) return;
+    do {
+        previous = mask;
+        for (i = 0; i < XFS_JUNCTION_LIMIT; i++) {
+            XFS_JUNCTION *mount = junctions[i];
+
+            if (mount && (junction_depends(mount->parent_view, mask) ||
+                          junction_depends(mount->source_view, mask))) mask |= 1UL << i;
+        }
+    } while (mask != previous);
+    for (i = 0; i < XFS_JUNCTION_LIMIT; i++)
+        if (mask & (1UL << i)) {
+            retired[count++] = junctions[i];
+            junctions[i] = NULL;
+        }
+    /* Remove published routes before provider destructors can reenter. */
+    xfs_prune_junction_cwds();
+    while (count) {
+        XFS_JUNCTION *mount = retired[--count];
+
+        xfs_release_directory(&mount->source);
+        xfs_release_directory(&mount->parent);
+        xfs_buffer_free(mount);
+    }
+}
+
+LONG xfs_detach_directory(ULONG id)
+{
+    unsigned i;
+
+    for (i = 0; i < XFS_JUNCTION_LIMIT; i++)
+        if (junctions[i] && junctions[i]->id == id) {
+            junction_retire(1UL << i);
+            return E_OK;
+        }
+    return EFILNF;
+}
+
+static void junction_retire_alias(WORD alias)
+{
+    ULONG mask = 0;
+    unsigned i;
+
+    for (i = 0; i < XFS_JUNCTION_LIMIT; i++) {
+        const XFS_JUNCTION *mount = junctions[i];
+
+        if (mount && (alias == ROOTFS_DRIVE || mount->source_alias == alias ||
+                      mount->source_volume.id == alias + 1 || mount->parent_volume.id == alias + 1))
+            mask |= 1UL << i;
+    }
+    junction_retire(mask);
+}
+
+static BOOL junction_on_device(const XFS_DIRREF *node, const struct ptos_xfs_mount *mount, WORD drive)
+{
+    return node->mount == mount && ptos_xfs_dir_cookie(node)->dev == drive;
+}
+
+static void junction_retire_device(const struct ptos_xfs_mount *provider, WORD drive, BOOL root)
+{
+    ULONG mask = 0;
+    unsigned i;
+
+    for (i = 0; i < XFS_JUNCTION_LIMIT; i++) {
+        const XFS_JUNCTION *mount = junctions[i];
+
+        if (mount && (root || junction_on_device(&mount->source, provider, drive) ||
+                      junction_on_device(&mount->parent, provider, drive))) mask |= 1UL << i;
+    }
+    junction_retire(mask);
+}
+
 /* Drivers are resident. FILESYS.next is the kernel-owned FreeMiNT driver
  * chain. Removing a drive letter only removes a namespace binding; open
  * descriptions may still write and leave metadata pending after close. */
@@ -293,6 +475,7 @@ static LONG xfs_bind_drive(WORD alias, const struct ptos_xfs_mount *mount, WORD 
         old.mount ? old.bios_visible : (drvbits & (1UL << alias)) != 0
     };
     drvbits |= 1UL << alias;
+    junction_retire_alias(alias);
     xfs_retire_alias_cwds(alias, old.generation);
     return E_OK;
 }
@@ -380,6 +563,7 @@ LONG xfs_unbind_drive(WORD alias)
     xfs_aliases[alias] = (XFS_ALIAS) { .generation = old.generation + 1 };
     if (!old.bios_visible)
         drvbits &= ~(1UL << alias);
+    junction_retire_alias(alias);
     xfs_retire_alias_cwds(alias, old.generation);
     return E_OK;
 }
@@ -453,9 +637,9 @@ typedef struct {
     ULONG generation;
     XFS_DIRREF cwd;
     CWD_COMPONENT *path;
-#if CONF_WITH_VOLUMEFS
     XFS_VOLUME_ROUTE volume;
-#endif
+    ULONG view;
+    UWORD volume_depth;
 } XFS_DIRTBL_ENTRY;
 
 static XFS_DIRTBL_ENTRY xfs_dirtbl[XFS_MAX_CWD];
@@ -489,7 +673,8 @@ LONG xfs_cwd_inherit(PD *child, PD *parent)
         if (n >= XFS_MAX_CWD || !xfs_dirtbl[n].use ||
             xfs_dirtbl[n].drive != drive) return EIMBA;
         slots[drive] = xfs_dirtbl[n].cwd.mount &&
-                       xfs_dirtbl[n].generation == xfs_aliases[drive].generation ? n : 0;
+                       xfs_dirtbl[n].generation == xfs_aliases[drive].generation &&
+                       (!xfs_dirtbl[n].view || junction_live(xfs_junction(xfs_dirtbl[n].view))) ? n : 0;
         if (slots[drive] && xfs_dirtbl[n].use == 0x7fff) return ENSMEM;
     }
     for (drive = 0; drive < NUMCURDIR; drive++)
@@ -532,6 +717,18 @@ static void xfs_invalidate_cwd(XFS_DIRTBL_ENTRY *entry)
     xfs_release_directory(&cookie);
 }
 
+static void xfs_prune_junction_cwds(void)
+{
+    WORD i;
+
+    for (i = 1; i < XFS_MAX_CWD; i++) {
+        XFS_DIRTBL_ENTRY *entry = &xfs_dirtbl[i];
+
+        if (entry->cwd.mount && entry->view && !junction_live(xfs_junction(entry->view)))
+            xfs_invalidate_cwd(entry);
+    }
+}
+
 #if CONF_WITH_VOLUMEFS
 static void xfs_retire_volume_cwds(void)
 {
@@ -565,7 +762,8 @@ static const XFS_DIRTBL_ENTRY *xfs_cwd_entry(PD *process, WORD drive)
 
     if (slot && slot < XFS_MAX_CWD && xfs_dirtbl[slot].drive == drive &&
         xfs_dirtbl[slot].generation == xfs_aliases[drive].generation &&
-        xfs_dirtbl[slot].cwd.mount)
+        xfs_dirtbl[slot].cwd.mount &&
+        (!xfs_dirtbl[slot].view || junction_live(xfs_junction(xfs_dirtbl[slot].view))))
         return &xfs_dirtbl[slot];
     return NULL;
 }
@@ -586,7 +784,7 @@ static LONG xfs_check_cwd(const XFS_DIRREF *directory)
  * leaves both the caller's cookie and the PROCESS's previous CWD untouched. */
 static LONG xfs_cwd_set(PD *process, WORD drive, ULONG generation,
                         XFS_DIRREF *cwd, CWD_COMPONENT **path, BOOL select_drive,
-                        const XFS_VOLUME_ROUTE *volume)
+                        const XFS_VOLUME_ROUTE *volume, ULONG view, UWORD volume_depth)
 {
     WORD old = PD_CURDIR(process)[drive];
     WORD i;
@@ -626,11 +824,9 @@ static LONG xfs_cwd_set(PD *process, WORD drive, ULONG generation,
     xfs_dirtbl[i].use = 1;
     xfs_dirtbl[i].generation = generation;
     xfs_dirtbl[i].cwd = *cwd;
-#if CONF_WITH_VOLUMEFS
     xfs_dirtbl[i].volume = *volume;
-#else
-    (void)volume;
-#endif
+    xfs_dirtbl[i].view = view;
+    xfs_dirtbl[i].volume_depth = volume_depth;
     *cwd = (XFS_DIRREF){0};
     xfs_dirtbl[i].path = *path;
     *path = NULL;
@@ -649,6 +845,9 @@ static LONG xfs_cwd_set(PD *process, WORD drive, ULONG generation,
 #define XFS_RECORD_MAX (sizeof(ULONG) + VFS_NAME_MAX)
 typedef struct {
     fcookie entry;
+    const struct ptos_xfs_mount *attachment;
+    ULONG junction_id;
+    char alias[13];
     WORD length;
     char name[XFS_RECORD_MAX];
     UBYTE wire[PTOS_DENT_MAX];
@@ -682,6 +881,9 @@ static LONG clone_pending(XFS_RECORD *source, XFS_RECORD **out, XFS_DISK_FAILURE
         return rc;
     }
     copy->length = source->length;
+    copy->attachment = source->attachment;
+    copy->junction_id = source->junction_id;
+    strcpy(copy->alias, source->alias);
     memcpy(copy->name, source->name, copy->length);
     *out = copy;
     return E_OK;
@@ -703,7 +905,10 @@ typedef struct {
     XFS_DIRREF next;
     XFS_ALIAS binding;
     XFS_VOLUME_ROUTE volume;
+    ULONG view;
+    UWORD depth, volume_depth, type;
     WORD drive;
+    BOOL junction_leaf;
     BOOL cached;
     BOOL device_alias;
     const char *name;
@@ -764,7 +969,8 @@ BOOL xfs_short_component(const char *name)
     return TRUE;
 }
 
-static LONG xfs_display_component(XFS_RESOLVED *result, BOOL parent, const char *volume_name)
+static LONG xfs_display_component(XFS_RESOLVED *result, BOOL parent, const char *volume_name,
+                                  const XFS_JUNCTION *junction)
 {
     CWD_COMPONENT *old = result->spelling, *entry;
     const struct ptos_xfs_extensions *ext = result->directory.mount->extensions;
@@ -783,6 +989,10 @@ static LONG xfs_display_component(XFS_RESOLVED *result, BOOL parent, const char 
         cwd_put(old);
         return E_OK;
     }
+    if (junction) {
+        canonical = junction->name;
+        strcpy(alias, junction->short_name);
+    } else
 #if CONF_WITH_VOLUMEFS
     if (volume_name) {
         canonical = volume_name;
@@ -863,6 +1073,8 @@ static LONG xfs_start_path(PD *process, BOOL absolute, XFS_RESOLVED *result,
         }
         return rc;
     }
+    result->view = entry->view;
+    result->volume_depth = entry->volume_depth;
 #if CONF_WITH_VOLUMEFS
     result->volume = entry->volume;
     if (!xfs_volume_live(&result->volume)) return E_CHNG;
@@ -910,32 +1122,38 @@ static LONG xfs_expand_link(XFS_RESOLVED *result, const char *suffix)
 
 static LONG xfs_restart_at_root(PD *process, XFS_RESOLVED *result, unsigned *depth, WORD link_drive)
 {
-    CWD_COMPONENT *mount = NULL;
+    CWD_COMPONENT *spelling = result->spelling;
+    XFS_JUNCTION *mount;
     LONG rc;
 
     xfs_release_directory(&result->directory);
     result->cached = FALSE;
-#if CONF_WITH_VOLUMEFS
-    if (result->volume.id && link_drive != result->drive) {
-        rc = xfs_open_volume(&result->volume,&result->directory);
-        if (rc < 0) return rc;
-        mount = result->spelling;
-        while (mount && mount->parent) mount = mount->parent;
-        rc = cwd_hold(mount);
-        if (rc < 0) return rc;
-        *depth = 1;
-    } else
-#else
-    (void)link_drive;
-#endif
-    {
+    if (link_drive == result->drive) {
+        result->view = 0;
         result->volume = (XFS_VOLUME_ROUTE){0};
+        result->volume_depth = 0;
+    }
+#if CONF_WITH_VOLUMEFS
+    if (result->volume.id) {
+        rc = xfs_open_volume(&result->volume, &result->directory);
+        *depth = result->volume_depth;
+    } else
+#endif
+    if (result->view) {
+        mount = xfs_junction(result->view);
+        if (!junction_live(mount)) return E_CHNG;
+        rc = xfs_retain_directory(&mount->source, &result->directory);
+        *depth = mount->parent_depth + 1;
+    } else {
         rc = xfs_start_path(process, TRUE, result, FALSE, depth);
-        if (rc < 0) return rc;
         *depth = 0;
     }
+    if (rc < 0) return rc;
+    while (spelling && spelling->depth > *depth) spelling = spelling->parent;
+    rc = cwd_hold(spelling);
+    if (rc < 0) return rc;
     cwd_put(result->spelling);
-    result->spelling = mount;
+    result->spelling = spelling;
     return E_OK;
 }
 
@@ -954,6 +1172,7 @@ static LONG xfs_walk_path(PD *process, const char *path, XFS_PATH_KIND kind,
         BOOL leaf = kind != XFS_DIRECTORY_PATH &&
                     (kind == XFS_RMDIR_PATH ? !*vfs_skip_separators(end) : !*end);
         BOOL parent, dot;
+        XFS_JUNCTION *junction = NULL, *current;
         UWORD type;
         const char *volume_name = NULL;
 #if CONF_WITH_VOLUMEFS
@@ -968,6 +1187,14 @@ static LONG xfs_walk_path(PD *process, const char *path, XFS_PATH_KIND kind,
         result->name = *end ? xfs_copy_component(result, path, length) : path;
         if (!result->name)
             return ENSMEM;
+        if (result->drive == ROOTFS_DRIVE && strcmp(result->name, "..") && strcmp(result->name, ".")) {
+            rc = junction_find(&result->directory, result->view, &result->volume, result->name, &junction);
+            if (rc < 0) return rc;
+        }
+        current = xfs_junction(result->view);
+        if (result->view && !junction_live(current)) return E_CHNG;
+        result->junction_leaf = leaf && junction;
+        result->depth = depth;
         if (leaf && (kind == XFS_PARENT_PATH || kind == XFS_RMDIR_PATH))
             return E_OK;
 
@@ -981,17 +1208,38 @@ static LONG xfs_walk_path(PD *process, const char *path, XFS_PATH_KIND kind,
         if (!leaf && (strchr(result->name, '*') || strchr(result->name, '?')))
             return EPTHNF;
 
+        if (junction) {
+            if (!junction_live(junction)) return E_CHNG;
+            rc = xfs_retain_directory(&junction->source, &result->next);
+            result->view = junction->id;
+            result->volume = (XFS_VOLUME_ROUTE){0};
+            result->volume_depth = 0;
+            type = XFS_IFDIR;
+            if (!rc) rc = xfs_check_cwd(&result->next);
+            junction = xfs_junction(result->view);
+            if (!rc && !junction_live(junction)) rc = E_CHNG;
+        } else if (parent && current && depth == current->parent_depth + 1U) {
+            if (!junction_live(current)) return E_CHNG;
+            rc = xfs_retain_directory(&current->parent, &result->next);
+            result->view = current->parent_view;
+            result->volume = current->parent_volume;
+            result->volume_depth = current->parent_volume_depth;
+            type = XFS_IFDIR;
+        } else
 #if CONF_WITH_VOLUMEFS
-        if (!depth && result->directory.mount == volumefs_mount()) {
+        if (!parent && result->directory.mount == volumefs_mount()) {
             rc = volumefs_find(result->name,display ? canonical : NULL,
                                &result->volume.id,&result->volume.generation);
-            if (!rc)
+            if (!rc) {
+                result->volume_depth = depth + 1;
                 rc = xfs_open_volume(&result->volume,&result->next);
+            }
             type = XFS_IFDIR;
             if (display) volume_name = canonical;
-        } else if (parent && depth == 1 && result->volume.id) {
-            rc = xfs_root(result->binding.mount,result->binding.device,&result->next);
+        } else if (parent && depth == result->volume_depth && result->volume.id) {
+            rc = xfs_root(volumefs_mount(), VOLUMEFS_DRIVE, &result->next);
             result->volume = (XFS_VOLUME_ROUTE){0};
+            result->volume_depth = 0;
             type = XFS_IFDIR;
         } else
 #endif
@@ -1032,13 +1280,15 @@ static LONG xfs_walk_path(PD *process, const char *path, XFS_PATH_KIND kind,
             continue;
         }
 
-        if (leaf)
+        if (leaf) {
+            result->type = type;
             return E_OK;
+        }
         if (type != XFS_IFDIR)
             return EPTHNF;
 
         if (display) {
-            rc = xfs_display_component(result,parent,volume_name);
+            rc = xfs_display_component(result,parent,volume_name,junction);
             if (rc < 0)
                 return rc;
         }
@@ -1052,6 +1302,8 @@ static LONG xfs_walk_path(PD *process, const char *path, XFS_PATH_KIND kind,
         result->cached = FALSE;
     }
     result->name = "";
+    result->depth = depth;
+    result->junction_leaf = FALSE;
     if (kind == XFS_DIRECTORY_PATH) {
         rc = xfs_access(&result->directory, XFS_ACCESS_EXEC);
         if (rc < 0)
@@ -1145,7 +1397,8 @@ static LONG xfs_resolve_path(PD *process, const char *path, XFS_PATH_KIND kind,
 
     rc = XFS_GUARD(xfs_try_walk_path(process, path, kind, display, result, &_xfs_failure),
                    xfs_release_path(result));
-    if (rc >= 0 && result->binding.generation != xfs_aliases[result->drive].generation)
+    if (rc >= 0 && (result->binding.generation != xfs_aliases[result->drive].generation ||
+                    (result->view && !junction_live(xfs_junction(result->view)))))
         rc = E_CHNG;
 #if CONF_WITH_VOLUMEFS
     if (rc >= 0 && !xfs_volume_live(&result->volume))
@@ -1153,6 +1406,164 @@ static LONG xfs_resolve_path(PD *process, const char *path, XFS_PATH_KIND kind,
 #endif
     if (rc < 0)
         xfs_release_path(result);
+    return rc;
+}
+
+static BOOL junction_type(const struct ptos_xfs_mount *mount, XFS_JUNCTION_TYPE type)
+{
+    switch (type) {
+    case XFS_JUNCTION_AUTO: return TRUE;
+    case XFS_JUNCTION_FAT: return mount == mint_fat_mount();
+#if CONF_WITH_EXT2
+    case XFS_JUNCTION_EXT2: return mount == ext2_mount();
+#endif
+#if CONF_WITH_VOLUMEFS
+    case XFS_JUNCTION_VOLUMEFS: return mount == volumefs_mount();
+    case XFS_JUNCTION_DEVFS: return mount == volumefs_named_mount("dev");
+    case XFS_JUNCTION_RAMFS: return mount == volumefs_named_mount("ram");
+#endif
+    default: return FALSE;
+    }
+}
+
+static LONG junction_open_source(const XFS_JUNCTION_SOURCE *source, XFS_RESOLVED *entry)
+{
+    LONG rc;
+
+    entry->drive = -1;
+    if (source->path) {
+        if (!vfs_has_drive(source->path) || !vfs_separator(source->path[2])) return EINVAL;
+        rc = xfs_resolve_path(run, source->path, XFS_DIRECTORY_PATH, FALSE, entry);
+    } else {
+        if (source->device < 0 || source->device >= XFS_BIO_DEVICE_COUNT) return EDRIVE;
+        rc = xfs_root(xfs_block_mount(source->device), source->device, &entry->directory);
+        if (!rc && source->uuid) rc = xfs_check_root_uuid(source->device, &entry->directory, source->uuid);
+    }
+    if (rc < 0) return rc;
+    if (!junction_type(entry->directory.mount, source->type)) return EMEDIA;
+    if (source->options && *source->options) {
+        const struct ptos_xfs_extensions *ext = entry->directory.mount->extensions;
+
+        if (!ext || ext->size < offsetof(struct ptos_xfs_extensions, attachment_options) +
+                               sizeof(ext->attachment_options) || !ext->attachment_options) return EOPNOTSUPP;
+        return ext->attachment_options(ptos_xfs_dir_cookie(&entry->directory), source->options);
+    }
+    return E_OK;
+}
+
+static LONG junction_component(XFS_RESOLVED *target, XFS_RESOLVED *shadow, char alias[13],
+                               const char **name)
+{
+    const struct ptos_xfs_extensions *ext = target->directory.mount->extensions;
+    BOOL case_sensitive = (target->directory.mount->driver->fsflags & FS_CASESENSITIVE) != 0;
+    LONG rc;
+
+    if (shadow->next.directory) {
+        if (shadow->type != XFS_IFDIR) return EACCDN;
+        if (ext && ext->size >= offsetof(struct ptos_xfs_extensions, component_names) +
+                                sizeof(ext->component_names) && ext->component_names &&
+            target->directory.mount == shadow->next.mount) {
+            target->canonical = xfs_buffer_alloc(VFS_NAME_MAX);
+            if (!target->canonical) return ENSMEM;
+            rc = ext->component_names(ptos_xfs_dir_cookie(&target->directory),
+                                      ptos_xfs_dir_cookie(&shadow->next), *name,
+                                      target->canonical, alias);
+            if (rc < 0) return rc;
+            if (!memchr(target->canonical, 0, VFS_NAME_MAX) || !memchr(alias, 0, 13)) return ERANGE;
+            *name = target->canonical;
+        }
+    }
+    if (!*alias && xfs_short_component(*name)) {
+        const char *in = *name;
+        char *out = alias;
+
+        for (; *in; in++) *out++ = *in >= 'a' && *in <= 'z' ? *in - 'a' + 'A' : *in;
+        *out = 0;
+        if (case_sensitive && strcmp(*name, alias)) {
+            XFS_DIRREF collision = {0};
+            UWORD type;
+
+            rc = xfs_lookup_node(&target->directory, alias, &collision, &type);
+            if (rc != EFILNF) {
+                if (rc < 0) return rc;
+                xfs_release_directory(&collision);
+                *alias = 0;
+            }
+        }
+    }
+    return E_OK;
+}
+
+static LONG junction_install(XFS_RESOLVED *target, XFS_RESOLVED *source, BOOL readonly,
+                             const char *name, const char *alias, ULONG *id)
+{
+    XFS_JUNCTION *mount;
+    UQUAD identity;
+    unsigned slot;
+    LONG rc = xfs_directory_identity(&target->directory, &identity);
+
+    if (rc < 0) return rc;
+    for (slot = 0; slot < XFS_JUNCTION_LIMIT; slot++) {
+        mount = junctions[slot];
+        if (mount && mount->parent_id == identity &&
+            junction_route(mount, &target->directory, target->view, &target->volume) &&
+            (junction_name(mount, name) || (*alias && junction_name(mount, alias)))) return EEXIST;
+    }
+    if (target->binding.generation != xfs_aliases[ROOTFS_DRIVE].generation ||
+        (target->view && !junction_live(xfs_junction(target->view))) ||
+        (source->view && !junction_live(xfs_junction(source->view))) ||
+        (source->drive >= 0 && source->binding.generation != xfs_aliases[source->drive].generation))
+        return E_CHNG;
+#if CONF_WITH_VOLUMEFS
+    if (!xfs_volume_live(&target->volume) || !xfs_volume_live(&source->volume)) return E_CHNG;
+#endif
+    for (slot = 0; slot < XFS_JUNCTION_LIMIT && junctions[slot]; slot++);
+    if (slot == XFS_JUNCTION_LIMIT || junction_serial == UINT32_MAX) return ENSMEM;
+    mount = xfs_buffer_alloc(sizeof(*mount) + strlen(name) + 1);
+    if (!mount) return ENSMEM;
+    *mount = (XFS_JUNCTION){
+        .source = source->directory, .parent = target->directory, .parent_id = identity,
+        .source_volume = source->volume, .parent_volume = target->volume,
+        .id = ++junction_serial, .source_view = source->view, .parent_view = target->view,
+        .source_generation = source->binding.generation, .root_generation = target->binding.generation,
+        .source_alias = source->drive, .parent_depth = target->depth,
+        .parent_volume_depth = target->volume_depth,
+        .readonly = readonly || junction_readonly(source->view)
+    };
+    strcpy(mount->short_name, alias);
+    strcpy(mount->name, name);
+    source->directory = target->directory = (XFS_DIRREF){0};
+    junctions[slot] = mount;
+    *id = mount->id;
+    return E_OK;
+}
+
+LONG xfs_attach_directory(const char *path, const XFS_JUNCTION_SOURCE *spec, ULONG *id)
+{
+    XFS_RESOLVED target = {0}, source = {0}, shadow = {0};
+    XFS_DISK_FAILURE failure;
+    char alias[13] = "";
+    const char *name;
+    LONG rc;
+
+    if ((path[0] != 'U' && path[0] != 'u') || path[1] != ':' || !vfs_separator(path[2]))
+        return EINVAL;
+    rc = xfs_resolve_path(run, path, XFS_PARENT_PATH, FALSE, &target);
+    if (rc < 0) return rc;
+    name = target.name;
+    if (target.junction_leaf) rc = EEXIST;
+    else if (!*name || !strcmp(name, ".") || !strcmp(name, "..") || strchr(name, '*') || strchr(name, '?'))
+        rc = EINVAL;
+    else {
+        rc = XFS_TRY(xfs_resolve_path(run, path, XFS_NOFOLLOW_PATH, FALSE, &shadow), &failure);
+        if (!rc) rc = XFS_TRY(junction_component(&target, &shadow, alias, &name), &failure);
+        if (!rc) rc = XFS_TRY(junction_open_source(spec, &source), &failure);
+        if (!rc) rc = XFS_TRY(junction_install(&target, &source, spec->readonly, name, alias, id), &failure);
+        if (rc == E_CHNG && failure.raised) fs_media_changed(failure.drive);
+    }
+    xfs_release_path(&shadow);
+    xfs_release_path(&source);
+    xfs_release_path(&target);
     return rc;
 }
 
@@ -1231,7 +1642,7 @@ static LONG xfs_volume_call(const char *path, WORD which, char *label, WORD capa
         if (!label)
             rc = XFS_GUARD(xfs_query_pathconf(node, which, &_xfs_failure), xfs_release_path(&target));
         else if (write)
-            rc = cookie->fs->writelabel ?
+            rc = junction_readonly(target.view) ? EWRPRO : cookie->fs->writelabel ?
                 XFS_GUARD(XFS_TRY(cookie->fs->writelabel(cookie,label), &_xfs_failure), xfs_release_path(&target)) : EACCDN;
         else
             rc = XFS_GUARD(xfs_read_volume_label(cookie,label,capacity,&_xfs_failure),
@@ -1261,7 +1672,7 @@ LONG xfs_do_fs_info(const char *path, GEMDOS_FS_INFORMATION *info)
     if (*target.name && !target.next.directory) rc = EFILNF;
     else {
         fcookie *cookie = ptos_xfs_dir_cookie(target.next.directory ? &target.next : &target.directory);
-        const char *name = target.next.directory ? target.name : "";
+        const char *name = target.next.directory && !target.junction_leaf ? target.name : "";
 
         rc = cookie->fs->fscntl ?
             XFS_GUARD(xfs_try_fs_info(cookie,name,info,&_xfs_failure),
@@ -1291,6 +1702,12 @@ LONG xfs_do_dfree(WORD drv, ULONG *buf)
     binding = xfs_alias(drive);
     if (!binding.mount)
         return EDRIVE;
+    if (drive == ROOTFS_DRIVE) {
+        const XFS_DIRTBL_ENTRY *cwd = xfs_cwd_entry(run,drive);
+
+        if (cwd && cwd->view)
+            return xfs_dfree(cwd->cwd.mount,ptos_xfs_dir_cookie(&cwd->cwd)->dev,buf);
+    }
 #if CONF_WITH_VOLUMEFS
     if (binding.mount == volumefs_mount()) {
         const XFS_DIRTBL_ENTRY *cwd = xfs_cwd_entry(run,drive);
@@ -1310,8 +1727,10 @@ static LONG xfs_do_directory(const char *path, XFS_PATH_KIND kind,
 
     if (rc < 0)
         return rc;
-    rc = XFS_GUARD(xfs_try_directory(operation, &target.directory, target.name, &_xfs_failure),
-                   xfs_release_path(&target));
+    if (target.junction_leaf) rc = EACCDN;
+    else if (junction_readonly(target.view)) rc = EWRPRO;
+    else rc = XFS_GUARD(xfs_try_directory(operation, &target.directory, target.name, &_xfs_failure),
+                        xfs_release_path(&target));
     xfs_release_path(&target);
     return rc;
 }
@@ -1341,7 +1760,8 @@ static LONG xfs_chdir_at(PD *process, const char *path, BOOL select_drive)
             PD_CURDRV(process) = target.drive;
     } else {
         rc = xfs_cwd_set(process, target.drive, target.binding.generation,
-                         &target.directory, &target.spelling, select_drive,&target.volume);
+                         &target.directory, &target.spelling, select_drive,&target.volume,
+                         target.view,target.volume_depth);
     }
     xfs_release_path(&target);
     return rc;
@@ -1531,6 +1951,7 @@ static LONG xfs_open_resolved(const char *path, UWORD mode, UWORD attr, BOOL cre
                               BOOL socket_name, BOOL executable, XFS_FILE **out)
 {
     XFS_RESOLVED target = {0};
+    BOOL readonly;
     LONG rc;
 
     *out = NULL;
@@ -1538,6 +1959,16 @@ static LONG xfs_open_resolved(const char *path, UWORD mode, UWORD attr, BOOL cre
     if (rc < 0)
         return rc;
 
+    if (target.junction_leaf) {
+        xfs_release_path(&target);
+        return EACCDN;
+    }
+    readonly = junction_readonly(target.view);
+    if (readonly &&
+        (create || (mode & MODE_FAC) != RO_MODE || (mode & (XFS_CREAT | XFS_TRUNC)))) {
+        xfs_release_path(&target);
+        return EWRPRO;
+    }
     if (!target.name[0]) {
         xfs_release_path(&target);
         return EFILNF;
@@ -1556,6 +1987,7 @@ static LONG xfs_open_resolved(const char *path, UWORD mode, UWORD attr, BOOL cre
     rc = XFS_GUARD(xfs_try_open(&target.directory, target.name, &target.next, mode, attr, create,
                                 executable, out, &_xfs_failure),
                    xfs_release_path(&target));
+    if (!rc) (*out)->readonly = readonly;
     xfs_release_path(&target);
     return rc;
 }
@@ -1636,6 +2068,7 @@ LONG xfs_do_chmod(const char *path, WORD wrt, WORD mod)
     XFS_RESOLVED target = {0};
     const XFS_DIRREF *leaf;
     UWORD attr = mod;
+    const char *name;
     LONG rc = xfs_resolve_path(run, path, XFS_ATTR_PATH, FALSE, &target);
 
     if (rc < 0)
@@ -1644,9 +2077,10 @@ LONG xfs_do_chmod(const char *path, WORD wrt, WORD mod)
     leaf = target.next.directory ? &target.next : NULL;
     if (!target.name[0])
         leaf = &target.directory;
-    rc = XFS_GUARD(xfs_try_chattr(&target.directory, target.name, leaf, wrt != 0, &attr,
-                                  &_xfs_failure),
-                   xfs_release_path(&target));
+    name = target.junction_leaf ? "" : target.name;
+    if (wrt && junction_readonly(target.view)) rc = EWRPRO;
+    else rc = XFS_GUARD(xfs_try_chattr(&target.directory, name, leaf, wrt != 0, &attr,
+                                      &_xfs_failure), xfs_release_path(&target));
     xfs_release_path(&target);
     return rc < 0 ? rc : attr;
 }
@@ -1689,7 +2123,8 @@ LONG xfs_do_permissions(const char *path, BOOL change_owner, UWORD mode_or_uid, 
     if (rc < 0)
         return rc;
     node = target.next.directory ? &target.next : &target.directory;
-    if (target.next.directory || !target.name[0])
+    if (junction_readonly(target.view)) rc = EWRPRO;
+    else if (target.next.directory || !target.name[0])
         rc = XFS_GUARD(XFS_TRY(change_owner ? xfs_chown(node, mode_or_uid, gid) :
                                              xfs_chmode(node, mode_or_uid), &_xfs_failure),
                        xfs_release_path(&target));
@@ -1720,8 +2155,10 @@ LONG xfs_do_symlink(const char *target, const char *path)
 
     if (rc < 0)
         return rc;
-    rc = XFS_GUARD(XFS_TRY(symlink_node(&link.directory, link.name, target), &_xfs_failure),
-                   xfs_release_path(&link));
+    if (link.junction_leaf) rc = EACCDN;
+    else if (junction_readonly(link.view)) rc = EWRPRO;
+    else rc = XFS_GUARD(XFS_TRY(symlink_node(&link.directory, link.name, target), &_xfs_failure),
+                        xfs_release_path(&link));
     xfs_release_path(&link);
     return rc;
 }
@@ -1756,7 +2193,9 @@ static LONG hardlink_node(XFS_RESOLVED *from, XFS_RESOLVED *to)
 
     if (!from->name[0] || !to->name[0])
         return EACCDN;
-    if (source->fs != dest->fs || source->dev != dest->dev)
+    if (from->junction_leaf || to->junction_leaf) return EACCDN;
+    if (junction_readonly(from->view) || junction_readonly(to->view)) return EWRPRO;
+    if (from->view != to->view || source->fs != dest->fs || source->dev != dest->dev)
         return ENSAME;
     if (!source->fs->hardlink)
         return EINVFN;
@@ -1800,8 +2239,11 @@ LONG xfs_do_rename(const char *p1, const char *p2)
     }
     rc = XFS_GUARD(xfs_try_rename_target(p2, &new, &_xfs_failure), xfs_release_path(&old));
     if (rc >= 0) {
-        if (old.binding.generation != xfs_aliases[old.drive].generation)
-            rc = E_CHNG;
+        if (old.junction_leaf || new.junction_leaf) rc = EACCDN;
+        else if (old.binding.generation != xfs_aliases[old.drive].generation ||
+                 (old.view && !junction_live(xfs_junction(old.view)))) rc = E_CHNG;
+        else if (junction_readonly(old.view) || junction_readonly(new.view)) rc = EWRPRO;
+        else if (old.view != new.view) rc = ENSAME;
 #if CONF_WITH_VOLUMEFS
         else if (!xfs_volume_live(&old.volume))
             rc = E_CHNG;
@@ -1827,7 +2269,22 @@ static LONG xfs_try_open_directory(XFS_DIRREF *directory, WORD flags, XFS_DISK_F
     return XFS_TRY(xfs_opendir(directory, flags), failure);
 }
 
-static LONG open_iterator(const char *path, WORD flags, XFS_DIRREF *out)
+typedef struct {
+    XFS_VOLUME_ROUTE volume;
+    ULONG generation, view, after;
+    BOOL system_root, provider_done;
+} XFS_DIR_VIEW;
+
+static BOOL xfs_directory_live(const XFS_DIR_VIEW *view)
+{
+#if CONF_WITH_VOLUMEFS
+    if (!xfs_volume_live(&view->volume)) return FALSE;
+#endif
+    return !view->system_root || (!root_detached && view->generation == xfs_aliases[ROOTFS_DRIVE].generation &&
+           (!view->view || junction_live(xfs_junction(view->view))));
+}
+
+static LONG open_iterator(const char *path, WORD flags, XFS_DIRREF *out, XFS_DIR_VIEW *view)
 {
     XFS_RESOLVED target = {0};
     XFS_DIRREF owned = {0};
@@ -1837,6 +2294,8 @@ static LONG open_iterator(const char *path, WORD flags, XFS_DIRREF *out)
     rc = xfs_resolve_path(run, path, XFS_DIRECTORY_PATH, FALSE, &target);
     if (rc < 0)
         return rc;
+    if (view) *view = (XFS_DIR_VIEW){ .volume = target.volume, .view = target.view,
+        .system_root = target.drive == ROOTFS_DRIVE, .generation = target.binding.generation };
     rc = XFS_GUARD(xfs_try_duplicate_directory(&target.directory, &owned, &_xfs_failure),
                    xfs_release_path(&target));
     xfs_release_path(&target);
@@ -1852,24 +2311,84 @@ static LONG open_iterator(const char *path, WORD flags, XFS_DIRREF *out)
     return E_OK;
 }
 
-static LONG peek_record(XFS_DIRREF *directory, XFS_RECORD **pending)
+static LONG junction_dirent(const XFS_DIRREF *dir, XFS_DIR_VIEW *view, XFS_RECORD *record)
+{
+    const XFS_JUNCTION *next = NULL;
+    XFS_DIRREF source = {0};
+    BOOL short_mode = xfs_dir_short(dir);
+    ULONG ino = 0, id;
+    UQUAD identity;
+    int prefix = short_mode ? 0 : sizeof(ino);
+    unsigned i;
+    LONG rc;
+
+    if (!view->system_root || !junction_serial) return ENMFIL;
+    rc = xfs_directory_identity(dir, &identity);
+    if (rc < 0) return rc;
+    for (i = 0; i < XFS_JUNCTION_LIMIT; i++) {
+        const XFS_JUNCTION *mount = junctions[i];
+
+        if (mount && mount->id > view->after && (!next || mount->id < next->id) &&
+            (!short_mode || mount->short_name[0]) && junction_live(mount) &&
+            mount->parent_id == identity && junction_route(mount, dir, view->view, &view->volume)) next = mount;
+    }
+    if (!next) return ENMFIL;
+    rc = xfs_retain_directory(&next->source, &source);
+    if (rc < 0) return rc;
+    id = next->id;
+    memcpy(record->name, &ino, prefix);
+    strcpy(record->name + prefix, short_mode ? next->short_name : next->name);
+    strcpy(record->alias, next->short_name);
+    rc = XFS_GUARD(XFS_TRY(xfs_dup_entry(ptos_xfs_dir_cookie(&source), &record->entry), &_xfs_failure),
+                   xfs_release_directory(&source));
+    if (!rc) record->attachment = source.mount;
+    xfs_release_directory(&source);
+    if (rc < 0) return rc;
+    record->junction_id = view->after = id;
+    return prefix + strlen(record->name + prefix) + 1;
+}
+
+static LONG try_junction_find(const XFS_DIRREF *parent, const XFS_DIR_VIEW *view,
+                              const char *name, XFS_JUNCTION **mount, XFS_DISK_FAILURE *failure)
+{
+    return XFS_TRY(junction_find(parent, view->view, &view->volume, name, mount), failure);
+}
+
+static LONG peek_record(XFS_DIRREF *directory, XFS_DIR_VIEW *view, XFS_RECORD **pending)
 {
     XFS_RECORD *record = *pending;
     LONG rc;
 
     if (!record) {
-        record=xfs_buffer_alloc(sizeof(*record));
-        if (!record)
-            return ENSMEM;
-        memset(record,0,sizeof(*record));
-        *pending=record;
+        record = xfs_buffer_alloc(sizeof(*record));
+        if (!record) return ENSMEM;
+        memset(record, 0, sizeof(*record));
+        *pending = record;
     }
-    if (!record->length) {
-        rc=xfs_next_entry(directory,record->name,sizeof(record->name),&record->entry);
-        if (rc < 0)
-            return rc;
-        record->length=rc;
+    if (record->length) return E_OK;
+    while (!view->provider_done) {
+        const char *name;
+        XFS_JUNCTION *mount = NULL;
+        LONG matched;
+
+        rc = xfs_next_entry(directory, record->name, sizeof(record->name), &record->entry);
+        if (rc == ENMFIL) { view->provider_done = TRUE; break; }
+        if (rc < 0) return rc;
+        name = record->name + (xfs_dir_short(directory) ? 0 : sizeof(ULONG));
+        if (view->system_root) {
+            matched = XFS_GUARD(try_junction_find(directory, view, name, &mount, &_xfs_failure),
+                                xfs_drop_entry(&record->entry));
+            if (matched < 0) { xfs_drop_entry(&record->entry); return matched; }
+        }
+        if (!mount) {
+            record->length = rc;
+            return E_OK;
+        }
+        xfs_drop_entry(&record->entry);
     }
+    rc = junction_dirent(directory, view, record);
+    if (rc < 0) return rc;
+    record->length = rc;
     return E_OK;
 }
 
@@ -1877,14 +2396,16 @@ static void consume_record(XFS_RECORD *record)
 {
     xfs_drop_entry(&record->entry);
     record->length = 0;
+    record->attachment = NULL;
+    record->junction_id = 0;
 }
 
 /* Both open-file descriptions and independent fork cursors read and encode
  * the held provider entry here. Only a successful delivery consumes it. */
-static LONG next_dent(XFS_DIRREF *dir, XFS_RECORD **pending, BOOL indexed,
+static LONG next_dent(XFS_DIRREF *dir, XFS_DIR_VIEW *view, XFS_RECORD **pending, BOOL indexed,
                       ULONG flags, WORD name_capacity)
 {
-    const struct ptos_xfs_extensions *ext = dir->mount->extensions;
+    const struct ptos_xfs_extensions *ext;
     char alias[13] = "", utf8[37] = "";
     XATTR attr = {0};
     XFS_RECORD *record;
@@ -1894,9 +2415,10 @@ static LONG next_dent(XFS_DIRREF *dir, XFS_RECORD **pending, BOOL indexed,
     const char *name;
     BOOL short_mode = xfs_dir_short(dir);
     LONG rc;
-    rc = peek_record(dir, pending);
+    rc = peek_record(dir, view, pending);
     if (rc < 0) return rc;
     record = *pending;
+    ext = (record->attachment ? record->attachment : dir->mount)->extensions;
     if (name_capacity && record->length > name_capacity) return ERANGE;
     name = record->name;
     if (!short_mode) {
@@ -1905,7 +2427,9 @@ static LONG next_dent(XFS_DIRREF *dir, XFS_RECORD **pending, BOOL indexed,
         if (!vfs_valid_utf8((const UBYTE *)name, strlen(name))) return EINVAL;
     }
     if (flags & DENT_SHORTNAME) {
-        if (!strcmp(name, ".") || !strcmp(name, ".."))
+        if (record->attachment)
+            strcpy(alias, record->alias);
+        else if (!strcmp(name, ".") || !strcmp(name, ".."))
             strcpy(alias, name);
         else if (ext && ext->size >= offsetof(struct ptos_xfs_extensions, component_names) +
                  sizeof(ext->component_names) && ext->component_names) {
@@ -1933,7 +2457,7 @@ static LONG next_dent(XFS_DIRREF *dir, XFS_RECORD **pending, BOOL indexed,
         if (converted < 0) return converted;
         name = record->canonical;
     }
-    return dent_record(record->wire, name, utf8, ino, indexed, short_mode, &attr,
+    return dent_record(record->wire, name, utf8, ino, indexed && !record->attachment, short_mode, &attr,
                        (flags & DENT_STAT) != 0, rc, full);
 }
 
@@ -1951,6 +2475,7 @@ void xfs_shutdown_cwds(void)
 {
     WORD i;
 
+    junction_retire_alias(ROOTFS_DRIVE);
     /* No process can install another current directory after shutdown admission. */
     for (i = 1; i < XFS_MAX_CWD; i++)
         if (xfs_dirtbl[i].cwd.mount)
@@ -1962,8 +2487,10 @@ void xfs_invalidate_block_drive(const struct ptos_xfs_mount *mount, WORD drive)
     const XFS_ALIAS *root = &xfs_aliases[ROOTFS_DRIVE];
     ULONG i;
 
-    if (root_requires_media && root->mount == mount && root->device == drive)
-        root_detached = TRUE;
+    BOOL root_media = root->mount == mount && root->device == drive;
+
+    if (root_requires_media && root_media) root_detached = TRUE;
+    junction_retire_device(mount, drive, root_media);
     for (i = 1; i < XFS_MAX_CWD; i++) {
         XFS_DIRTBL_ENTRY *entry = &xfs_dirtbl[i];
         XFS_ALIAS binding;
@@ -2073,6 +2600,7 @@ __extension__ ({ \
  * Its cookie, pending provider entry and cursor live until the last pin. */
 typedef struct {
     XFS_DIRREF dir;
+    XFS_DIR_VIEW view;
     XFS_RECORD *pending;
     BOOL indexed, eof;
     LONG deferred;
@@ -2100,12 +2628,15 @@ static long _cdecl dirfd_seek(FILEPTR *fp, long offset, int whence)
         return EINVAL;
     rc = process_files_change_admission(run);
     if (rc < 0) return rc;
+    if (!xfs_directory_live(&stream->view)) return E_CHNG;
     rc = xfs_check_cwd(&stream->dir);
     if (!rc) rc = xfs_rewinddir(&stream->dir);
     if (!rc) {
         if (stream->pending)
             consume_record(stream->pending);
         stream->eof = FALSE;
+        stream->view.after = 0;
+        stream->view.provider_done = FALSE;
         stream->deferred = 0;
     }
     return rc;
@@ -2150,6 +2681,7 @@ LONG xfs_fork_directory(const FS_HANDLE *handle, KPROC *target, FS_FILE_REFERENC
     original->io_busy = handle->slot->f_io_busy = TRUE;
     rc = XFS_TRY(xfs_clone_directory(&source->dir, &copy->dir), &failure);
     if (!rc) rc = clone_pending(source->pending, &copy->pending, &failure);
+    copy->view = source->view;
     copy->eof = source->eof;
     copy->indexed = source->indexed;
     copy->deferred = source->deferred;
@@ -2172,6 +2704,7 @@ LONG xfs_fork_directory(const FS_HANDLE *handle, KPROC *target, FS_FILE_REFERENC
 static LONG open_dir_fd(const char *path, UWORD mode, LONG max_fd)
 {
     XFS_DIRREF owned = {0};
+    XFS_DIR_VIEW view;
     DENT_STREAM *stream;
     XFS_FILE *file;
     PD *pd = run;
@@ -2186,7 +2719,7 @@ static LONG open_dir_fd(const char *path, UWORD mode, LONG max_fd)
         if (!process_files_managed(run))
             return EINVFN;
     }
-    rc = open_iterator(path, (mode & FO_SHORTNAME) ? TOS_SEARCH : 0, &owned);
+    rc = open_iterator(path, (mode & FO_SHORTNAME) ? TOS_SEARCH : 0, &owned, &view);
     if (rc < 0)
         return rc;
     file = dirfd_new();
@@ -2196,6 +2729,7 @@ static LONG open_dir_fd(const char *path, UWORD mode, LONG max_fd)
     }
     stream = (DENT_STREAM *)file->fp.devinfo;
     stream->dir = owned;
+    stream->view = view;
     rc = XFS_GUARD(xfs_query_pathconf(&owned, DP_XATTRFIELDS, &_xfs_failure),
                    xfs_close_file(file));
     if (rc < 0 && rc != EINVFN) {
@@ -2216,9 +2750,14 @@ static LONG open_dir_fd(const char *path, UWORD mode, LONG max_fd)
 
 static LONG dirfd_record(DENT_STREAM *stream, ULONG flags)
 {
-    LONG rc = xfs_check_cwd(&stream->dir);
+    LONG rc;
+
+    if (!xfs_directory_live(&stream->view)) return E_CHNG;
+    rc = xfs_check_cwd(&stream->dir);
     if (rc < 0 || stream->eof) return rc;
-    rc = next_dent(&stream->dir, &stream->pending, stream->indexed, flags, flags >> 16);
+    if (stream->pending && stream->pending->junction_id &&
+        !junction_live(xfs_junction(stream->pending->junction_id))) consume_record(stream->pending);
+    rc = next_dent(&stream->dir, &stream->view, &stream->pending, stream->indexed, flags, flags >> 16);
     if (rc == ENMFIL) {
         stream->eof = TRUE;
         return 0;
@@ -2384,6 +2923,7 @@ LONG xfs_handle_pty_bios_read(const FS_HANDLE *handle, UBYTE *byte)
 LONG xfs_handle_pty_bios_output(const FS_HANDLE *handle, UBYTE byte, BOOL status)
 {
 #if CONF_WITH_VOLUMEFS
+    if (handle->slot->f_xfs->readonly) return EWRPRO;
     return XFS_FILE_CALL(handle, pty_bios_output(&handle->slot->f_xfs->fp, byte, status));
 #else
     UNUSED(handle);

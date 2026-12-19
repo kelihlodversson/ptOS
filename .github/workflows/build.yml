@@ -201,7 +201,7 @@ jobs:
           conf = kconfiglib.Kconfig()
           conf.load_config()
           assert conf.syms["CONF_WITH_EXT2"].str_value == "y"
-          for option in ("CONF_WITH_SHUTDOWN", "CONF_WITH_REGRESSION_TESTS"):
+          for option in ("CONF_WITH_SHUTDOWN", "CONF_WITH_REGRESSION_TESTS", "CONF_WITH_RAMFS"):
               conf.syms[option].set_value("y")
               assert conf.syms[option].str_value == "y", option
           for option in ("CONF_WITH_XFS_BIO_TEST", "CONF_WITH_XFS_TEST", "CONF_WITH_X86_64_MEMTEST"):
@@ -212,6 +212,7 @@ jobs:
           make -j2 all obj/ext2-probe.prg
           python3 tools/test-ext2-boot.py "$TARGET" "$KERNEL" obj/ext2-probe.prg --rev0
           python3 tools/test-ext2-boot.py "$TARGET" "$KERNEL" obj/ext2-probe.prg --root-only
+          python3 tools/test-ext2-boot.py "$TARGET" "$KERNEL" obj/ext2-probe.prg --mounts-only
 
   # Temporary: pin the build matrix until Ubuntu 26.04 compatibility is validated.
   elf-shared-core:

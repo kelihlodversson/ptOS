@@ -344,15 +344,25 @@ static DEVDRV * _cdecl model_getdev(fcookie *fc, long *special)
     return &unpublished_device;
 }
 
+/* The fixture allocates a different cookie for every lookup, like 9p. */
+static long _cdecl model_directory_identity(const fcookie *cookie, UQUAD *identity)
+{
+    CHECK(live[cookie->index]);
+    *identity = cookie->aux;
+    return E_OK;
+}
+
 static const struct ptos_xfs_extensions model_extensions = {
     .version = PTOS_XFS_EXT_VERSION,
     .size = sizeof(model_extensions),
+    .directory_identity = model_directory_identity,
     .attrib_by_name = fault_chattr
 };
 
 static struct ptos_xfs_extensions second_extensions = {
     .version = PTOS_XFS_EXT_VERSION,
-    .size = sizeof(second_extensions)
+    .size = sizeof(second_extensions),
+    .directory_identity = model_directory_identity
 };
 
 static void check_mounted_open(const char *path, BOOL create, WORD device)
@@ -617,6 +627,43 @@ static void test_system_root_binding(void)
     CHECK(acquired == released && !heap_objects);
 }
 
+static void test_directory_attachments(void)
+{
+    const XFS_JUNCTION_SOURCE spec = { .path = "D:/", .readonly = TRUE };
+    const XFS_JUNCTION_SOURCE bind = { .path = "U:/Attached" };
+    XFS_RESOLVED target = {0};
+    XFS_FILE *file;
+    ULONG attachment, nested, copy;
+    char cwd[32];
+    UBYTE value;
+
+    CHECK(xfs_bind_system_root(2,FALSE,NULL) == E_OK);
+    CHECK(xfs_rebind_drive(3,&second_mount,3) == E_OK);
+    CHECK(xfs_attach_directory("U:/Attached",&spec,&attachment) == E_OK);
+    CHECK(xfs_attach_directory("U:/Attached",&spec,&copy) == EEXIST);
+    CHECK(xfs_attach_directory("U:/Attached/Nested",&bind,&nested) == E_OK);
+    CHECK(xfs_attach_directory("U:/Copy",&bind,&copy) == E_OK);
+    CHECK(xfs_open_description("C:/Attached/A",RW_MODE,0,FALSE,&file) == E_OK);
+    CHECK(xfs_read(file,1,&value) == 1 && value == 2 && xfs_close_file(file) == E_OK);
+    CHECK(xfs_resolve_path(run,"U:/Attached/A",XFS_STAT_PATH,FALSE,&target) == E_OK);
+    CHECK(ptos_xfs_dir_cookie(&target.next)->dev == 3);
+    xfs_release_path(&target);
+    CHECK(xfs_open_description("U:/Copy/A",RW_MODE,0,FALSE,&file) == EWRPRO);
+    CHECK(xfs_do_mkdir("U:/Attached/Nested/Child") == EWRPRO);
+    CHECK(xfs_do_rmdir("U:/Attached") == EACCDN);
+    CHECK(xfs_do_chdir("U:/Attached/Nested/..") == E_OK);
+    CHECK(xfs_getcwd(cwd,ROOTFS_DRIVE+1,sizeof(cwd),FALSE) == E_OK && !strcmp(cwd,"\\Attached"));
+    xfs_invalidate_block_drive(&second_mount,3);
+    CHECK(xfs_getcwd(cwd,ROOTFS_DRIVE+1,sizeof(cwd),FALSE) == E_OK && !cwd[0]);
+    CHECK(xfs_detach_directory(attachment) == EFILNF && xfs_detach_directory(nested) == EFILNF &&
+          xfs_detach_directory(copy) == EFILNF);
+    CHECK(xfs_open_description("U:/Attached/A",RW_MODE,0,FALSE,&file) == E_OK);
+    CHECK(xfs_read(file,1,&value) == 1 && value == 2 && xfs_close_file(file) == E_OK);
+    CHECK(xfs_do_chdir("U:/") == E_OK);
+    CHECK(xfs_unbind_drive(3) == E_OK && xfs_unbind_drive(ROOTFS_DRIVE) == E_OK);
+    CHECK(acquired == released && !heap_objects);
+}
+
 #if CONF_WITH_VOLUMEFS
 static long _cdecl volume_test_label(fcookie *cookie, char *out, int size)
 {
@@ -651,7 +698,7 @@ static void test_volume_paths(void)
     CHECK((drvbits & (1UL << VOLUMEFS_DRIVE)) &&
           xfs_rebind_drive(3,&second_mount,3) == E_OK);
     CHECK(xfs_alias_drive(VOLUMEFS_DRIVE,3) == EACCDN);
-    CHECK(open_iterator("V:/",0,&dir) == E_OK);
+    CHECK(open_iterator("V:/",0,&dir,NULL) == E_OK);
     CHECK(xfs_next_entry(&dir,name,sizeof(name),&entry) > 0 && !strcmp(name + 4,"Shared Disk~C"));
     CHECK(xfs_entry_attributes(&entry,&attr) == E_OK && (attr.mode & XFS_IFMT) == XFS_IFDIR);
     xfs_drop_entry(&entry);
@@ -669,7 +716,7 @@ static void test_volume_paths(void)
     CHECK(xfs_next_entry(&dir,name,sizeof(name),&entry) == ENMFIL);
     CHECK(xfs_close_directory(&clone) == E_OK && xfs_close_directory(&dir) == E_OK);
 
-    CHECK(open_iterator("V:/",TOS_SEARCH,&dir) == E_OK);
+    CHECK(open_iterator("V:/",TOS_SEARCH,&dir,NULL) == E_OK);
     CHECK(xfs_next_entry(&dir,name,sizeof(name),&entry) > 0 && !strcmp(name,"C"));
     xfs_drop_entry(&entry);
     CHECK(xfs_next_entry(&dir,name,sizeof(name),&entry) > 0 && !strcmp(name,"D"));
@@ -979,6 +1026,7 @@ int main(void)
     test_link_path_capacity();
     test_alias_paths();
     test_system_root_binding();
+    test_directory_attachments();
 #if CONF_WITH_VOLUMEFS
     test_volume_paths();
 #endif

@@ -58,6 +58,77 @@ loaded from U:. The BIOS boot drive number remains available to applications
 that use _bootdev. If the EFI System Partition has a private BIO device
 number, _bootdev retains the compatible BIOS drive number.
 
+System mounts (#1192)
+---------------------
+After selecting U:, boot applies [mount:NAME] sections before AUTO and
+pt/login. Up to 16 mounts can be configured. Mount section names are
+case-insensitive and accept the same characters as interpreter names.
+
+    [mount:volumes]
+    source = V:/
+    target = U:/Volumes
+
+    [mount:dev]
+    type = devfs
+    target = U:/dev
+
+    [mount:tmp]
+    source = V:/ram
+    target = U:/tmp
+
+    [mount:boot]
+    source = BOOT
+    target = U:/boot
+    options = ro
+
+    [mount:data]
+    source = uuid:6c1a8bea-7a41-47b6-a718-90d4d70e9873
+    target = U:/data
+    required = no
+
+A source can be an absolute drive-qualified directory, BOOT, ROOT, or
+an ext2 UUID or GPT partition GUID with the uuid: prefix. BOOT can be a
+private firmware partition. ROOT uses the selected U: root. The optional
+type checks the source provider and defaults to auto. Supported types are
+fat, ext2, volumefs, devfs and ramfs. With no source specified, devfs uses
+V:/dev and ramfs uses V:/ram. The provider must be present in the build.
+Bindings share an existing filesystem instance, so U:/tmp, V:/ram and
+U:/Volumes/ram refer to the same files in the example.
+
+The target must be an absolute directory pathname below U: with an existing
+parent. A mount covers an existing directory or supplies a virtual entry.
+The parent and underlying filesystem receive no new directory entry. The
+ordinary drive alias and V: continue to expose their original directories.
+The target name is available to legacy directory searches when a short name
+is available. A virtual uppercase alias is used for eligible names when it
+does not cover a different entry in a case-sensitive filesystem. A mount over a regular file, a symbolic link or an already
+mounted target fails. Separators may be mixed, repeated separators and dot
+components are normalized, and parent components are rejected in the boot
+configuration. Paths are limited to 259 normalized bytes. Use the same
+component spelling when naming a dependency in two mount sections.
+
+Mounts are applied in configuration order when their dependencies are ready.
+An ancestor target and any mount used by a U: source must succeed before its
+dependents. Source dependency cycles are rejected. Path traversal can return
+through .. to the mount's parent. Absolute links inside an attached subtree
+start at its attachment root, while explicit U: links start at the system
+root. Binding a subtree shares its filesystem contents. Child mounts belong
+to the view where they were installed.
+
+The default option is rw. The ro option blocks data and metadata changes
+through that mount, including provider ioctls and writable shared mappings.
+A bind of an existing read-only view keeps that restriction. Other aliases
+retain their own access policy. Additional comma-separated provider options
+are accepted only if the mounted provider validates them. The standard
+providers currently accept ro and rw. noexec and noatime are unsupported.
+
+required defaults to yes. On failure ptOS reports the PTOS.INI line and mount
+name, detaches mounts installed by the current boot configuration and halts
+before starting system programs. An optional failure is reported and skipped.
+A media change retires affected attachments and their dependents. Existing
+file and directory handles keep their original provider cookies, so an old
+handle cannot reach replacement media through a reused mount slot.
+
 The native m68k regression disks and MMU ROM archives include BIN/para.tos
 and a root PTOS.INI. Install BIN/para.tos on the system root and PTOS.INI
 on the boot volume. If PTOS.INI already exists, add the supplied

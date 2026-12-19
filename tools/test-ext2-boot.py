@@ -333,6 +333,44 @@ def probe_system_root(args, work, case):
     selected = absent_uuid if case in ("missing", "fallback") else root_uuid
     fallback = "boot" if case in ("fallback", "duplicate") else "none"
     settings = f"[filesystem]\nfsroot = uuid:{selected}\nroot_fallback = {fallback}\n[fat]\nuid = 42\n"
+    if case in ("mounts", "private-mounts"):
+        settings += f"""
+[mount:nested]
+source = U:/Bound
+ target = U:/Tmp/Nested
+[mount:bound]
+source = U:/SUB
+target = U:/Bound
+[mount:dev]
+type = devfs
+target = U:/Dev
+[mount:tmp]
+source = V:/ram
+type = ramfs
+target = U://Tmp/.
+[mount:view]
+source = V:/
+target = U:/View
+[mount:boot]
+source = BOOT
+target = U:/Boot
+options = ro
+[mount:data]
+source = uuid:{root_uuid}
+type = ext2
+target = U:/Data
+[mount:missing]
+source = Z:/absent
+target = U:/Missing
+required = no
+"""
+        (system / "MOUNTS.DAT").write_bytes(b"m")
+        (system / "Dev").mkdir()
+        (system / "Dev" / "KEEP.DAT").write_bytes(b"d")
+    elif case == "required-mount":
+        settings += "\n[mount:absent]\nsource=Z:/\ntarget=U:/Missing\n"
+    elif case == "cyclic-mount":
+        settings += "\n[mount:a]\nsource=U:/B\ntarget=U:/A\n[mount:b]\nsource=U:/A\ntarget=U:/B\n"
     if case == "oversized-config":
         settings = "; padding\n" * 6554 + settings
     if case == "unreadable-config":
@@ -340,9 +378,10 @@ def probe_system_root(args, work, case):
     else:
         (boot / "PTOS.INI").write_text(settings)
     (system / "PTOS.INI").write_text("[filesystem]\nfsroot = invalid\n")
-    marker = {"esp": b"C", "unsigned-esp": b"C", "gpt": b"C", "reordered": b"E", "ordinary": b"E"}.get(case, b"D")
+    marker = {"esp": b"C", "unsigned-esp": b"C", "private-mounts": b"C", "gpt": b"C", "reordered": b"E", "ordinary": b"E"}.get(case, b"D")
     (system / "ROOTBOOT.DAT").write_bytes(marker)
     (system / "SUB").mkdir()
+    (system / "SUB" / "ITEM.DAT").write_bytes(b"s")
     if args.target == "x32":
         efi = boot / "EFI" / "BOOT"
         efi.mkdir(parents=True)
@@ -391,8 +430,8 @@ def probe_system_root(args, work, case):
         image.seek(462)
         for index in range(len(image_parts)):
             image.write(struct.pack("<4xB3xII", 0x83, (start + index * size) // 512, size // 512))
-        if case in ("esp", "unsigned-esp"):
-            if case == "esp":
+        if case in ("esp", "unsigned-esp", "private-mounts"):
+            if case in ("esp", "private-mounts"):
                 image.seek(440)
                 image.write(struct.pack("<I", 0x50544f53))
             image.seek(450)
@@ -406,6 +445,10 @@ def probe_system_root(args, work, case):
     serial = work / "boot.log"
     expected = {
         "fallback": b"Native system root: fallback PASS",
+        "mounts": b"Native system mounts: PASS",
+        "private-mounts": b"Native system mounts: PASS",
+        "required-mount": b"System root: cannot configure mounts on U:",
+        "cyclic-mount": b"System root: cannot configure mounts on U:",
         "missing": b"System root: cannot mount U:",
         "oversized-config": b"System root: cannot mount U:",
         "unreadable-config": b"System root: cannot mount U:",
@@ -441,7 +484,11 @@ def probe_system_root(args, work, case):
     output = serial.read_bytes()
     detail = {"oversized-config": b"PTOS.INI: configuration discarded",
               "unreadable-config": b"PTOS.INI: cannot open boot configuration",
-              "duplicate-boot": b"BOOT: cannot identify the firmware partition"}.get(case, expected)
+              "duplicate-boot": b"BOOT: cannot identify the firmware partition",
+              "mounts": b"optional mount missing failed",
+              "private-mounts": b"optional mount missing failed",
+              "required-mount": b"required mount absent failed",
+              "cyclic-mount": b"has a cyclic dependency"}.get(case, expected)
     if expected not in output or detail not in output or b"Native system root: FAIL" in output:
         raise SystemExit(output.decode(errors="replace") + f"\nSystem root {case} failed")
     print(f"Native system root {args.target}, {case}: PASS")
@@ -455,7 +502,16 @@ def main():
     parser.add_argument("--blocks", choices=(1024, 2048, 4096), type=int, nargs="+", default=(1024, 2048, 4096))
     parser.add_argument("--rev0", action="store_true", help="also test the original ext2 revision")
     parser.add_argument("--root-only", action="store_true", help="test BOOT and U: system root selection")
+    parser.add_argument("--mounts-only", action="store_true", help="test configured U: directory mounts")
     args = parser.parse_args()
+    if args.mounts_only:
+        cases = ["mounts", "required-mount", "cyclic-mount"]
+        if args.target == "x32":
+            cases.append("private-mounts")
+        for case in cases:
+            with tempfile.TemporaryDirectory(prefix="ptos-system-mounts-") as directory:
+                probe_system_root(args, Path(directory), case)
+        return
     if args.root_only:
         cases = ["separate", "reordered", "missing", "fallback", "duplicate", "oversized-config", "unreadable-config"]
         if args.target == "x32":

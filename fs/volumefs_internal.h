@@ -17,6 +17,7 @@ typedef struct volumefs_registration {
 } VOLUMEFS_REGISTRATION;
 
 const struct ptos_xfs_mount *volumefs_mount(void);
+const struct ptos_xfs_mount *volumefs_named_mount(const char *name);
 LONG volumefs_register_mount(VOLUMEFS_REGISTRATION *entry,
                             const struct ptos_xfs_mount *mount, WORD device);
 LONG volumefs_find(const char *name, char *canonical, UWORD *volume, ULONG *generation);

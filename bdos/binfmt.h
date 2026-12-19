@@ -4,10 +4,12 @@
 
 #include "portab.h"
 #include "fs_defaults.h"
+#include "xfs_junction.h"
 #include "../lib/ldso/startup.h"
 
 #define BINFMT_RULES 8
 #define BINFMT_NAME 32
+#define MOUNT_OPTIONS 128
 #define BINFMT_KEYS 16
 #define BINFMT_KEY 64
 #define BINFMT_LINE 512
@@ -36,11 +38,25 @@ typedef struct {
 } PTOS_ROOT_CONFIG;
 
 typedef struct {
+    char name[BINFMT_NAME];
+    char source[BINFMT_INTERPRETER], target[BINFMT_INTERPRETER];
+    char options[MOUNT_OPTIONS];
+    UBYTE uuid[16];
+    ULONG line;
+    XFS_JUNCTION_TYPE type;
+    UWORD seen;
+    BOOL required, readonly, by_uuid, invalid;
+} PTOS_MOUNT_CONFIG;
+
+typedef struct {
     WORD rootdrive;
     UWORD count;
     PTOS_FS_DEFAULTS fat, ramfs;
     PTOS_ROOT_CONFIG root;
     BINFMT_RULE rules[BINFMT_RULES];
+    UWORD mount_count;
+    BOOL mounts_invalid;
+    PTOS_MOUNT_CONFIG mounts[XFS_JUNCTION_LIMIT];
 } BINFMT_REGISTRY;
 
 typedef void (*BINFMT_DIAGNOSTIC)(ULONG line, const char *message, void *argument);
@@ -48,6 +64,7 @@ typedef void (*BINFMT_DIAGNOSTIC)(ULONG line, const char *message, void *argumen
 typedef struct {
     BINFMT_REGISTRY *registry;
     BINFMT_RULE *current;
+    PTOS_MOUNT_CONFIG *mount;
     BINFMT_DIAGNOSTIC diagnostic;
     void *argument;
     ULONG section_line;
@@ -90,6 +107,7 @@ typedef struct {
 
 void binfmt_boot_init(WORD device, BOOL physical);
 LONG binfmt_bind_system_root(WORD override, BOOL require_ext2);
+LONG binfmt_mount_system_directories(void);
 const PTOS_FS_DEFAULTS *binfmt_fs_defaults(BOOL ramfs);
 void binfmt_release_environment(BINFMT_LAUNCH *launch);
 void binfmt_release(BINFMT_LAUNCH *launch);
