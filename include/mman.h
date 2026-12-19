@@ -43,7 +43,8 @@
  * it. Other processes sharing the VM do not retain it merely by sharing VM. */
 #define MAP_SCOPED          0x200000
 /* On MMU m68k, a private MAP_FIXED_NOREPLACE request may opt in to
- * addresses below the historical fixed floor, including address zero. */
+ * addresses below the historical fixed floor. Address zero also requires
+ * MAP_ANONYMOUS. */
 #define MAP_LOW             0x400000
 
 /* Preferred automatic placement; explicit mappings use the broader user

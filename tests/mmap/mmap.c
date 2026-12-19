@@ -13,7 +13,6 @@
 #include "test.h"
 #include <mint/osbind.h>
 #include <mint/mintbind.h>
-#include <string.h>
 
 /* the ABI of include/mman.h, spelled out: a test checks it, it does not share it */
 #define GEMDOS_MPROT        0x17c
@@ -35,7 +34,6 @@
 #define EINVFN      (-32L)
 #define EACCDN      (-36L)
 #define EIMBA       (-40L)
-#define ERANGE      (-64L)
 #define EINVAL      (-25L)
 #define EOPNOTSUPP  (-307L)
 
@@ -352,92 +350,30 @@ static void low_write_word(unsigned short value)
     __asm__ volatile ("move.w %0,0x174.w" : : "d" (value) : "cc", "memory");
 }
 
-static void check_low_file_io(void)
+static void check_low_io(long flags)
 {
     static const char scratch[] = "C:\\MAPZERO.$$$";
-    unsigned char expected[1024], bytes[1024];
-    unsigned short first;
-    long fd = Fopen(FIXTURE, 0), count;
+    unsigned char bytes[2];
+    long fd = Fopen(FIXTURE, 0);
 
-    ptest_assert_msg(fd >= 0, "could not open low-page file I/O fixture");
+    ptest_assert_msg(fd >= 0, "could not open low-page I/O fixture");
     if (fd < 0) return;
-    ptest_assert_msg(mprot(0, PAGE, PROT_READ) == 0 && Fread((short)fd, 2, NULL) == EIMBA,
-                     "Fread accepted a read-only page at zero");
-    ptest_assert_msg(mprot(0, PAGE, PROT_READ | PROT_WRITE) == 0, "could not restore page-zero write access");
-    count = Fread((short)fd, sizeof(expected), expected);
-    ptest_assert_msg(count == sizeof(expected) && Fseek(0, (short)fd, 0) == 0 &&
-                     Fread((short)fd, sizeof(expected), NULL) == sizeof(expected),
-                     "Fread did not transfer to the mapped address zero");
+    ptest_assert_msg(sys6(GEMDOS_MMAP, 0, PAGE, PROT_READ, flags & ~MAP_ANONYMOUS, fd, 0) == EINVAL,
+                     "MAP_LOW accepted file backing at address zero");
+    ptest_assert_msg(Fread((short)fd, 2, NULL) == EIMBA, "Fread accepted a buffer at address zero");
+    ptest_assert_msg(Fread((short)fd, 2, bytes) == 2 && Fseek(0, (short)fd, 0) == 0 &&
+                     Fread((short)fd, 2, (void *)0x174) == 2 &&
+                     low_read_word() == ((unsigned short)bytes[0] << 8 | bytes[1]),
+                     "GEMDOS copyout did not use private low backing");
     Fclose((short)fd);
-    if (count != sizeof(expected)) return;
 
-    __asm__ volatile ("move.w 0.w,%0" : "=d" (first) : : "cc", "memory");
-    ptest_assert_msg(first == ((unsigned short)expected[0] << 8 | expected[1]),
-                     "direct access did not see the bytes read at address zero");
     fd = Fcreate(scratch, 0);
-    ptest_assert_msg(fd >= 0, "could not create page-zero write fixture");
+    ptest_assert_msg(fd >= 0, "could not create page-zero I/O fixture");
     if (fd < 0) return;
-    ptest_assert_msg(Fwrite((short)fd, sizeof(expected), NULL) == sizeof(expected) &&
-                     Fseek(0, (short)fd, 0) == 0 && Fread((short)fd, sizeof(bytes), bytes) == sizeof(bytes) &&
-                     memcmp(bytes, expected, sizeof(bytes)) == 0,
-                     "Fwrite did not transfer bytes from the mapped address zero");
+    ptest_assert_msg(Fwrite((short)fd, 2, NULL) == EIMBA && Fseek(0, (short)fd, 2) == 0,
+                     "Fwrite accepted a buffer at address zero or changed the file");
     Fclose((short)fd);
     Fdelete(scratch);
-}
-
-#ifdef TEST_WITH_FPIPE
-static void check_low_pipe_io(void)
-{
-    mint_socket_fd_t fds[2];
-    unsigned short word = 0x5678;
-    long rc = Fpipe(fds), closed;
-
-    ptest_assert_msg(rc == 0, "could not open page-zero pipe fixture");
-    if (rc) return;
-    __asm__ volatile ("move.w %0,0.w" : : "d" (word) : "cc", "memory");
-    rc = Fwrite(fds[1], 2, NULL);
-    ptest_assert_msg(rc == 2, "Fwrite did not send bytes at address zero through a pipe");
-    closed = Fclose(fds[1]);
-    ptest_assert_msg(closed == 0, "could not close page-zero pipe writer");
-    if (rc == 2 && closed == 0) {
-        __asm__ volatile ("clr.w 0.w" : : : "cc", "memory");
-        rc = Fread(fds[0], 2, NULL);
-        __asm__ volatile ("move.w 0.w,%0" : "=d" (word) : : "cc", "memory");
-        ptest_assert_msg(rc == 2 && word == 0x5678, "Fread did not receive pipe bytes at address zero");
-    }
-    Fclose(fds[0]);
-}
-#endif
-
-#ifdef TEST_WITH_RAMFS
-static void check_low_rejected_write(void)
-{
-    static const char scratch[] = "V:\\ram\\MAPZERO.$$$";
-    const long position = 0x7fffffffL - 512;
-    long fd = Fcreate(scratch, 0);
-
-    ptest_assert_msg(fd >= 0, "could not open page-zero RAMFS fixture");
-    if (fd < 0) return;
-    ptest_assert_msg(Fseek(position, fd, 0) == position &&
-                     Fwrite(fd, 768, NULL) == ERANGE && Fseek(0, fd, 1) == position &&
-                     Fseek(0, fd, 2) == 0,
-                     "an oversized write from zero changed the file or its cursor");
-    Fclose(fd);
-    Fdelete(scratch);
-}
-#endif
-#endif
-
-#ifdef __m68k__
-static void check_low_bios_read(long flags)
-{
-    long addr = sys6(GEMDOS_MMAP, 0, 0x10000L, PROT_READ | PROT_WRITE, flags, -1, 0);
-
-    ptest_assert_msg(addr == 0, "could not map the oversized BIOS read buffer");
-    if (addr != 0) return;
-    /* The physical console's count limit applies even to a valid mapping. */
-    ptest_assert_msg(Fread(-1, 0x10000L, NULL) == 0, "oversized BIOS read at zero consumed input");
-    ptest_assert_msg(munmap(0, 0x10000L) == 0, "could not release the oversized BIOS read buffer");
 }
 #endif
 
@@ -468,13 +404,7 @@ static void test_page_zero(void)
                      !accessible(0, PAGE, 0) && low_read_word() == 0x1234,
                      "Mprot did not apply to page zero");
     ptest_assert_msg(mprot(0, PAGE, PROT_READ | PROT_WRITE) == 0, "could not restore write access");
-    check_low_file_io();
-#ifdef TEST_WITH_FPIPE
-    check_low_pipe_io();
-#endif
-#ifdef TEST_WITH_RAMFS
-    check_low_rejected_write();
-#endif
+    check_low_io(flags);
     ptest_assert_msg(munmap(0, 6 * PAGE) == 0 && !accessible(0, PAGE, 1),
                      "unmapping page zero did not restore the guard");
     result = sys6(GEMDOS_MMAP, 0, PAGE, PROT_READ, flags, -1, 0);
@@ -483,7 +413,6 @@ static void test_page_zero(void)
         ptest_assert_msg(low_read_word() == 0, "remapped page zero retained stale data");
         ptest_assert_msg(munmap(0, PAGE) == 0, "could not release remapped page zero");
     }
-    check_low_bios_read(flags);
 #else
     ptest_assert_msg(result == EOPNOTSUPP, "MAP_LOW was admitted on another architecture");
 #endif

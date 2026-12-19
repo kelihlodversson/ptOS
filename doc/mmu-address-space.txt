@@ -157,6 +157,8 @@ addressed through that window as well. Physical reset vectors and the
 identity view used during boot and reset remain separate from process trees.
 Processes start with no mapping below 0x10000. An exact private Mmap request
 can use the low range, with MAP_LOW required below 0x6000 (doc/mmap.txt).
+Address zero requires anonymous backing and is intended for direct memory
+access by compatibility runtimes. File I/O buffers must start above zero.
 These are ordinary process-owned pages. Ssystem still interprets historical
 system variable addresses as selectors for the kernel's checked operations.
 

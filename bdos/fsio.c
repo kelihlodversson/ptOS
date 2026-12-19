@@ -28,9 +28,6 @@
 #include "fileback.h"
 #include "kproc.h"
 #include "xfs.h"
-#if ARCH_M68K
-#include "pmem32.h"
-#endif
 #endif
 
 
@@ -476,7 +473,7 @@ long fs_read_physical_bios(WORD bios, long len, void *buffer)
     int dev = HXFORM(bios);
 
     /* GEMDOS console input takes a positive 15-bit count. */
-    if (len <= 0 || len > (long)CNTMAX)
+    if (len <= 0 || len > 0x7fffL)
         return 0;
     if (len == 1) {
         long ch = conin(dev);
@@ -562,6 +559,17 @@ long ixread(OFD *p, long len, void *ubufr)
 #if CONF_WITH_FAT_FILE_LIFETIMES
     if (p->o_dfd->o_flag & O_CLOSING) return EACCDN;
 #endif
+    /*
+     * a NULL ubufr means the caller (e.g. scan() in fsdir.c) wants a
+     * direct pointer into the directory buffer rather than a copy, to
+     * peek at the next 32-byte FCB without transferring any data.
+     * xrw() has no such special case, so route this through
+     * ixgetfcb(), which does exactly this and returns NULL at end of
+     * directory.
+     */
+    if (!ubufr)
+        return (long)ixgetfcb(p);
+
     /*
      * we used to disallow reads from a file opened as write-only,
      * but this is not compatible with Atari TOS ...
@@ -735,47 +743,6 @@ long xwrite_fd(PROCESS_FD h, long len, void *ubufr)
     return rc ? rc : write_handle(&handle, len, ubufr, FALSE);
 }
 
-#if ARCH_M68K && CONF_WITH_MMAP
-static long file_io_at_zero(const FS_HANDLE *handle, long len, BOOL write,
-                            KPROC_USER_COPY *copy)
-{
-    DISK_ERROR disk = {0};
-    UBYTE small[512];
-    UBYTE *buffer = small;
-    PADDR phys = PMEM32_NONE;
-    ULONG pages = 0;
-    long result;
-
-    if (handle->bios && !write && len > (long)CNTMAX)
-        return 0;
-
-    /* Kernel-buffer drivers take a C pointer. Keep one call with the
-     * original count so they can validate it and complete it as a unit. */
-    if (len > (long)sizeof(small)) {
-        pages = ((ULONG)len + PMEM32_PAGE - 1) / PMEM32_PAGE;
-        phys = pmem32_alloc(pages, 1);
-        if (phys == PMEM32_NONE)
-            return ENSMEM;
-        buffer = pmem32_virt(phys);
-    }
-
-    if (write) {
-        result = EIMBA;
-        if (kproc_user_copy_read(copy, buffer))
-            result = DISK_CALL_ERROR(write_handle(handle, len, buffer, FALSE), &disk);
-    } else {
-        memset(buffer, 0, len);
-        result = DISK_CALL_ERROR(read_handle(handle, len, buffer, FALSE), &disk);
-        if (result > 0 && !kproc_user_copy_range(copy, 0, buffer, result))
-            result = EIMBA;
-    }
-    if (phys != PMEM32_NONE)
-        pmem32_free(phys, pages);
-    DISK_RETHROW(disk);
-    return result;
-}
-#endif
-
 static long user_file_io(PROCESS_FD h, long len, void *buf, BOOL write)
 {
     FS_HANDLE handle;
@@ -805,11 +772,6 @@ static long user_file_io(PROCESS_FD h, long len, void *buf, BOOL write)
             rc = DISK_CALL_ERROR((kproc_user_copy_end(&copy), E_OK), &disk);
             if (!rc) rc = fs_reference_lookup(&pin, &handle);
         }
-#if ARCH_M68K
-        if (!rc && !buf && copy.active)
-            rc = DISK_CALL_ERROR(file_io_at_zero(&handle, len, write, &copy), &disk);
-        else
-#endif
         if (!rc)
             rc = DISK_CALL_ERROR(write ? write_handle(&handle, len, buf, TRUE)
                                        : read_handle(&handle, len, buf, TRUE), &disk);

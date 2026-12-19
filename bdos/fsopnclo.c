@@ -490,7 +490,7 @@ static void fs_update_dirent(OFD *fd, int part)
         UBYTE attr;
 
         ixlseek(fd->o_dirfil,fd->o_dirbyt); /* start of dir entry */
-        fcb = ixgetfcb(fd->o_dirfil);
+        fcb = (FCB *)ixread(fd->o_dirfil,32L,NULL);
         attr = fcb->f_attrib;               /* get attributes */
         memcpy(&fcb->f_td,&dfd->o_td,10);   /* copy date/time, start, length */
         fcb->f_clust = le2cpu16(fcb->f_clust);  /*  & fixup byte order */

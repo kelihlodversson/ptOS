@@ -152,7 +152,7 @@ LONG xfs_user_transfer(XFS_FILE *description, BOOL write, const void *buf, LONG 
         return EACCDN;
     if (len < 0)
         return ERANGE;
-    if (len && (address > UINT32_MAX || (ULONG)len - 1 > UINT32_MAX - address))
+    if (len && (!address || address > UINT32_MAX || (ULONG)len - 1 > UINT32_MAX - address))
         return EIMBA;
     result = description->extensions->user_transfer(file, write, (ULONG)address, len);
     return result > len ? EGENRL : xfs_result(result);

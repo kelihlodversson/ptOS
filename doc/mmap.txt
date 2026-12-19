@@ -78,7 +78,8 @@ below the default stack (0x7efff000 with demand paging, 0x7ffbf000 without).
 On MMU m68k, an explicit MAP_FIXED_NOREPLACE request can also use pages from
 0x6000 through 0xffff. MAP_LOW (0x400000) allows a private exact request
 below 0x6000, including address zero. MAP_LOW requires MAP_PRIVATE and
-MAP_FIXED_NOREPLACE; an invalid combination returns EINVAL. Other
+MAP_FIXED_NOREPLACE. A request at address zero also requires MAP_ANONYMOUS.
+An invalid combination returns EINVAL. Other
 architectures reject MAP_LOW with EOPNOTSUPP. The new mapping has the
 ordinary private backing and ownership rules. Fork follows the existing
 private/COW policy, a shared clone shares the existing address space, and
@@ -96,10 +97,11 @@ range. A high-linked emulator can map private guest RAM at
 owns its reservations and private views. Clean file pages may share physical
 backing; private writes are never visible through a peer's mapping. A
 successful call returns a nonnegative GEMDOS long, including zero for an exact
-mapping at zero. Callers must check for a negative error. A required Fread or
-Fwrite buffer may start at zero when all its bytes have the required access.
-Arguments that use NULL to request special behavior keep that meaning.
-Out-of-bounds or oversized ranges return EIMBA, zero length
+mapping at zero. Callers must check for a negative error. Page zero allows
+direct memory access by compatibility runtimes. Fread and Fwrite require a
+nonzero buffer address for a nonempty transfer and return EIMBA for a buffer
+at address zero, even when the page is mapped. Out-of-bounds or
+oversized ranges return EIMBA, zero length
 EINVAL; exhausted address space, reservation metadata or process limits
 return ENSMEM.
 

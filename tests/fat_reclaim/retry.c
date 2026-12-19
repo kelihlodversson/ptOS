@@ -40,10 +40,10 @@ long ixwrite(OFD *fd, long size, void *buffer)
     directory_buffer.b_dirty = 1;
     return size;
 }
-FCB *ixgetfcb(OFD *fd)
+long ixread(OFD *fd, long size, void *buffer)
 {
-    (void)fd;
-    return NULL;
+    (void)fd; (void)size; (void)buffer;
+    return 0;
 }
 BCB *bufl[2];
 

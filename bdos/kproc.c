@@ -5691,6 +5691,7 @@ static LONG do_mmap(PD *pd, UQUAD address, UQUAD length, UQUAD protection,
     low = (flags & MAP_LOW) != 0;
     allowed |= MAP_LOW;
     if (low && (!exact || !private || shared)) return EINVAL;
+    if (low && !address && !(flags & MAP_ANONYMOUS)) return EINVAL;
 #endif
     if (!kproc || !kproc->aspace || !kproc->allocation_scope || !mapping_owner_live(kproc))
         return EACCDN;
