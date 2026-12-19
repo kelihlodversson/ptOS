@@ -48,6 +48,9 @@
 #include "amiga.h"
 #include "lisa.h"
 
+#if ARCH_M68K && CONF_WITH_PROCESS_ASPACES
+UBYTE shifty;
+#endif
 
 /* forward declarations */
 static WORD convert_scancode(UBYTE *scancodeptr);

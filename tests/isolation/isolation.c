@@ -44,7 +44,7 @@ void test_isolation(void);
 
 #define KERNEL_HALF     0x80000000UL    /* from here up the kernel, supervisor-only */
 #define KERNEL_IMAGE_PI 0x80008000UL    /* where the Raspberry Pi kernel is */
-#define LOW_SYSVAR      0x000004baUL    /* _hz_200: m68k's low memory, nothing on ARM */
+#define LOW_SYSVAR      0x000004baUL    /* historical TOS system-variable address */
 #define LOW_NULL        0x00000004UL
 #define LOW_HOLE        0x00100000UL    /* inside the low 2 MiB, which no process maps */
 
@@ -158,6 +158,22 @@ static void check_kernel_memory(void)
     rc = probe('w', KERNEL_HALF, 0);
     expect(rc == FAULT, "a write to the kernel half was not stopped", rc);
 }
+
+#if defined(__m68k__) && defined(TEST_WITH_MMAP)
+static void check_guest_exec_guard(void)
+{
+    long rc = sys6(GEMDOS_MMAP, 0, MM_PAGE, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE | MAP_LOW, -1, 0);
+
+    expect(rc == 0, "could not map parent's guest page zero", rc);
+    if (rc != 0) return;
+    __asm__ volatile ("move.w #0x1234,0x174.w" : : : "cc", "memory");
+    rc = probe('r', 0x174, 0);
+    expect(rc == FAULT, "a new image inherited the parent's low guest page", rc);
+    rc = mm_unmap(0, 1);
+    expect(rc == 0, "could not release parent's guest page zero", rc);
+}
+#endif
 
 /*
  * The private pages of this process are at the same addresses in the next
@@ -404,6 +420,9 @@ void test_isolation(void)
 #ifdef TEST_WITH_USER_ASPACE
     check_user_mode();
     check_kernel_memory();
+#if defined(__m68k__) && defined(TEST_WITH_MMAP)
+    check_guest_exec_guard();
+#endif
     check_private_pages();
     check_pointer_refusals();
 #if defined(__m68k__)

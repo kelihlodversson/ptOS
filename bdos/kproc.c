@@ -5593,9 +5593,14 @@ static VADDR alloc_room(const KPROC *kproc)
 #if CONF_WITH_MMAP
 static LONG mapping_length(UQUAD *length)
 {
+#if ARCH_M68K
+    const UQUAD maximum = USER_ALLOC_LIMIT;
+#else
+    const UQUAD maximum = USER_ALLOC_LIMIT - PTOS_MMAP_FIXED_MIN;
+#endif
     if (!*length)
         return EINVAL;
-    if (*length > USER_ALLOC_LIMIT)
+    if (*length > maximum)
         return EIMBA;
     *length = (*length + USER_PAGE_SIZE - 1) & ~(USER_PAGE_SIZE - 1);
     return E_OK;

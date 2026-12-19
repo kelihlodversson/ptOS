@@ -181,9 +181,8 @@ REGION_ALIAS("REGION_READ_WRITE", REGION_RAM)
 # define LMA_LOW(section) LMA_AT(section)
 #elif (CONF_WITH_HIGHER_HALF && defined(MACHINE_VIRT_M68K)) || CONF_M68K_ROM_WINDOW
 /* virt-m68k: the RAM is at physical 0, so the window is 0x80000000 above
- * where the bytes are loaded.  The TOS low memory is at its physical
- * addresses, and has no LMA_AT.  The Atari ROM: the same, for the ROM, which
- * is loaded where it is, 0x00e00000. */
+ * the load address. ROM-window builds use the same displacement for the
+ * ROM. Managed m68k BIOS state is addressed through this window. */
 # define LMA_AT(section) AT(ADDR(section) - 0x80000000)
 # if ARCH_M68K && CONF_WITH_PROCESS_ASPACES
 #  define LMA_LOW(section) LMA_AT(section)

@@ -57,13 +57,7 @@ obj-$(ARCH_M68K) += aciavecs.o kprintasm.o natfeat.o natfeats.o \
 
 obj-$(ARCH_ARM) += vectorsasm.o aciaemu.o tosvars.o cpudetect.o
 obj-$(CONF_WITH_PROCESS_ASPACES) += usertrap.o $(if $(ARCH_M68K),m68kusertrap.o userfault.o)
-
-# tosvars.c is arch-neutral C (see its own header comment), needed by
-# every non-m68k/ColdFire arch alike -- x86-64 gets its own obj-y line
-# here rather than folding into ARCH_ARM's, since it lives outside any
-# arch/ subdirectory. aciaemu.o (this arch's own keyboard/mouse vector
-# stand-in, bios/arch/x86_64/aciaemu.c) is a genuine per-arch file, same
-# as ARM's own, just listed on its own line here for the same reason.
+obj-$(CONF_WITH_PROCESS_ASPACES) += $(if $(ARCH_M68K),tosvars.o)
 obj-$(ARCH_X86_64) += tosvars.o aciaemu.o
 
 # The memory of the processes of the 32-bit MMU configurations, each in an
