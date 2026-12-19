@@ -11,6 +11,13 @@ struct window_backing {
     int fd;
     WORD x, y, width, height;         /* Backing rectangle relative to the window. */
 };
+struct window_paint {
+    ULONG tid, revision;
+    LONG token;
+    struct gem_window *window;
+    VDI_SURFACE *source;
+    struct window_backing target;
+};
 struct gem_window {
     short id;
     WORD top_colours[NUM_ELEM], bottom_colours[NUM_ELEM];
@@ -27,6 +34,7 @@ struct gem_window {
     GRECT control_rectangle;
     struct visible_region *regions;
     struct window_backing backing;
+    ULONG paint_revision;             /* Serialized by the display grant. */
     GRECT current, previous, full;
     ULONG pending_redraw;             /* Native window ID plus one, or zero. */
 };
@@ -39,6 +47,7 @@ typedef struct {
     ULONG redraw_owner_tid;
     LONG classic_target;              /* Base VDI token, independent of the display grant. */
     LONG redraw_tokens[GEM_UPDATE_LIMIT];
+    struct window_paint paints[GEM_UPDATE_LIMIT];
 #if CONF_WITH_AES_OPAQUE_MOVES
     struct {
         struct gem_window *window;

@@ -3,6 +3,7 @@
 #define LIBAES_VDI_BINDING_H
 
 #include <stdint.h>
+#include <stdbool.h>
 #include "cdis.h"
 
 struct vdi_surface;
@@ -18,6 +19,11 @@ int32_t vdi_context_begin(VDI_RENDER_CONTEXT *context, VDI_SURFACE *surface,
 int32_t vdi_context_end(VDI_RENDER_CONTEXT *context, int32_t token);
 void vdi_context_revoke_surface(VDI_RENDER_CONTEXT *context, VDI_SURFACE *surface);
 void vdi_context_reset(VDI_RENDER_CONTEXT *context);
+void vdi_surface_retain(VDI_SURFACE *surface);
+int32_t vdi_context_begin_paint(VDI_RENDER_CONTEXT *context, VDI_SURFACE *surface,
+                                int16_t x, int16_t y, const int16_t clip[4]);
+int32_t vdi_context_current_paint(VDI_RENDER_CONTEXT *context);
+void vdi_context_discard_thread(VDI_RENDER_CONTEXT *context, uint32_t tid, bool legacy_only);
 int32_t aes_vdi_command(short handle, short opcode, short point_count, short int_count,
                         const short *points, const short *input, short *out, short *outpoints);
 int32_t aes_vdi_command_sub(short handle, short opcode, short sub, short point_count,
@@ -27,6 +33,7 @@ int32_t aes_vdi_draw_text(VDI_RENDER_CONTEXT *context, short handle, short x, sh
                          const short *text, short count, const short clip[4]);
 int32_t aes_vdi_copy_region(short handle, const short points[8], const short clip[4]);
 int32_t aes_vdi_surface_create(int16_t width, int16_t height, uint32_t format, int *fd, VDI_SURFACE **surface);
+int32_t aes_vdi_surface_stage(int16_t width, int16_t height, int *fd, VDI_SURFACE **surface);
 int32_t aes_vdi_prefill(short parent, VDI_RENDER_CONTEXT *context, VDI_SURFACE *surface,
                         short width, short height, short pen, const short keep[4]);
 void aes_vdi_surface_unmap(VDI_SURFACE *surface);

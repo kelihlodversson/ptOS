@@ -8,14 +8,14 @@ static int background_checks(void)
     CUIS_DISPLAY_STATE state;
     next_handle = next_window_handle = 0;
     run = &first;
-    CHECK(cuis_display_info(0x20000) == EACCDN && cuis_windows_reset(0,0) == EACCDN);
+    CHECK(cuis_display_info(0x20000) == EACCDN && cuis_windows_reset(0,0,0) == EACCDN);
     a = cuis_service(CUIS_SESSION_START,0); ca = *find_owner(run);
     CHECK(a >= 0 && cuis_display_info(0x20000) == E_OK);
     memcpy(&state, stream_output, sizeof(state));
     CHECK(state.width == display_width && state.height == display_height);
     CHECK(cuis_display_info(0x20001) == EINVAL && cuis_display_info(1ULL<<32) == EINVAL);
     CHECK(cuis_display_info(0x10000) == EIMBA);
-    CHECK(cuis_background(1ULL<<32,1) == EINVAL && cuis_background(a,5) == EINVAL);
+    CHECK(cuis_background(1ULL<<32,1) == EINVAL && cuis_background(a,CUIS_BACKGROUND_PAINT_ABORT+1) == EINVAL);
     CHECK(cuis_background(a,1) == EACCDN && cuis_background(a,2) == 0);
     CHECK(cuis_display_lock(a,1,0) == E_OK && cuis_background(a,1) == E_OK);
     CHECK(background_front == ca && cuis_background(a,2) == 3 && cuis_display_info(0x20000) == E_OK);
@@ -77,7 +77,7 @@ static int background_checks(void)
     CHECK(cuis_surface_service(CUIS_SURFACE_BEGIN,a,25,0) > 0 && surface_painter == ca);
     ca->pointer_hidden = 2;
     before = cuis_window_count();
-    CHECK(cuis_windows_reset(a,0) == E_OK && !mouse_owner && !display_owner && !ca->pointer_hidden);
+    CHECK(cuis_windows_reset(a,0,0) == E_OK && !mouse_owner && !display_owner && !ca->pointer_hidden);
     CHECK(!surface_painter && !surface_paint_height);
     CHECK(cuis_window_count() == before && cuis_service(CUIS_SESSION_QUERY,a) == E_OK);
     CHECK(background_front == ca); /* wind_new retains desktop registration. */
@@ -89,7 +89,9 @@ static int background_checks(void)
     CHECK(cuis_display_lock(b,1,0) == E_OK);
     CHECK(cuis_surface_service(CUIS_SURFACE_BEGIN,b,22,0) > 0);
     CHECK(cuis_surface_service(CUIS_SURFACE_END,b,surface_ticket,0) == E_OK && cuis_display_lock(b,0,0) == E_OK);
-    CHECK(cuis_windows_reset(b,0) == E_OK && !cb->windows && !cb->window_count);
+    CHECK(cuis_windows_reset(b,0,CUIS_WINDOWS_RESET_KEEP_DISPLAY) == E_OK &&
+          owns_display(cb) && !cb->windows && !cb->window_count);
+    CHECK(cuis_display_lock(b,0,0) == E_OK);
     CHECK(cuis_display_lock(b,1,0) == E_OK);
     region_exit_on_output = TRUE;
     CHECK(BGREG(b,0) == EIMBA && !*find_owner(run));

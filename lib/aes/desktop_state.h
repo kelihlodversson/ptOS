@@ -5,11 +5,13 @@
 typedef struct {
     OBJECT *tree;
     WORD root;
-    BOOL installed, painting;
+    BOOL installed;
     struct desktop_region *regions;
     void *screen_buffer;
     LONG screen_bytes;
     struct vdi_surface *surface;
+    struct vdi_surface *paint_source, *paint_surface;
+    ULONG paint_owner, paint_revision;
     int paint_fd;
     WORD surface_width, surface_height;
 } AES_DESKTOP_STATE;

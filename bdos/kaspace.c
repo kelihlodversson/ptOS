@@ -2193,7 +2193,7 @@ void kaspace_sample_shared(ULONG budget)
         }
         address = shared_scan.address;
         if (address < region->address) address = region->address;
-        if (address - region->address >= region->length || !fileback_is_shared(region->backing)) {
+        if (address - region->address >= region->length || !fileback_sample_shared(region->backing)) {
             shared_scan.region = region->next;
             continue;
         }

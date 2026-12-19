@@ -54,6 +54,7 @@ static BOOL paint_test_frame(const WM_FRAME_STATE *state, WORD object, BOOL sele
 #define image (frame_surface.pixels)
 struct vdi_render_context {
     VDI_SURFACE *scope[16];
+    bool paint[16];
     unsigned depth;
 };
 static struct vdi_render_context display_context;
@@ -255,10 +256,10 @@ LONG cuis_call6(ULONG fn, UQUAD a, UQUAD b, UQUAD c, UQUAD d, UQUAD e, UQUAD f)
         return b == 99 && accessory_gone ? EFILNF : E_OK;
     if (fn == CUIS_BACKGROUND) {
         if (b == 2) return background_state;
-        if (!nesting) return EACCDN;
+        if (!nesting && b != CUIS_BACKGROUND_PAINT_ABORT) return EACCDN;
         if (b == 1) background_state = 3;
-        if (b == 3) background_state &= ~2;
-        if (b == 4) background_state |= 2;
+        if (b == 3 || b == CUIS_BACKGROUND_PAINT_BEGIN) background_state &= ~2;
+        if (b == 4 || b == CUIS_BACKGROUND_PAINT_ABORT) background_state |= 2;
         return E_OK;
     }
     if (fn == CUIS_DISPLAY_INFO) {
@@ -497,7 +498,8 @@ static LONG raster_fixture(ULONG fn, UQUAD a, UQUAD b, UQUAD c, UQUAD d)
         return E_OK;
     }
     if (a <= 0 || a >= sizeof(workstation)/sizeof(workstation[0])) return EACCDN;
-    if (!nesting && !window_update && !(fn == ORACLE_DRAW && r->code == 38)) return EACCDN;
+    if (!nesting && !window_update && !vdi_context_current_paint(&display_context) &&
+        !(fn == ORACLE_DRAW && r->code == 38)) return EACCDN;
     if (fn == ORACLE_CLIP) {
         __builtin_memcpy(workstation[a].clip,(void *)(uintptr_t)c,8);
         return E_OK;
@@ -601,6 +603,17 @@ int32_t aes_vdi_surface_create(int16_t width, int16_t height, uint32_t format, i
     return E_OK;
 }
 void aes_vdi_surface_close(int fd) { (void)fd; }
+int32_t aes_vdi_surface_stage(int16_t width,int16_t height,int *fd,VDI_SURFACE **surface)
+{
+    if (nesting) return EACCDN;
+    return aes_vdi_surface_create(width,height,CDIS_XRGB8888_LE,fd,surface);
+}
+void vdi_surface_retain(VDI_SURFACE *surface) { surface->refs++; }
+void vdi_surface_copy_overlap(VDI_SURFACE *dst,const VDI_SURFACE *src,int16_t x,int16_t y)
+{
+    if (x || y) __builtin_trap();
+    if (src) __builtin_memcpy(dst->pixels,src->pixels,sizeof(dst->pixels));
+}
 void aes_vdi_surface_unmap(VDI_SURFACE *surface)
 {
     if (surface && !--surface->refs) {
@@ -622,6 +635,11 @@ void vdi_context_reset(VDI_RENDER_CONTEXT *context)
 {
     if (context && context->depth) __builtin_trap();
 }
+void vdi_context_discard_thread(VDI_RENDER_CONTEXT *context,uint32_t tid,bool legacy_only)
+{
+    (void)tid; (void)legacy_only;
+    vdi_context_reset(context);
+}
 void vdi_context_revoke_surface(VDI_RENDER_CONTEXT *context, VDI_SURFACE *surface)
 {
     unsigned i;
@@ -635,8 +653,22 @@ int32_t vdi_context_begin(VDI_RENDER_CONTEXT *context, VDI_SURFACE *surface,
     if (!context || !surface || context->depth == 16) return EACCDN;
     if (surface->format != CDIS_INVERT_MASK_LE) scopes_opened++;
     surface->refs++;
+    context->paint[context->depth] = false;
     context->scope[context->depth++] = surface;
     return context->depth;
+}
+int32_t vdi_context_begin_paint(VDI_RENDER_CONTEXT *context,VDI_SURFACE *surface,
+                                int16_t x,int16_t y,const int16_t clip[4])
+{
+    int32_t token;
+    if (nesting) return EACCDN;
+    token = vdi_context_begin(context,surface,x,y,clip);
+    if (token > 0) context->paint[token-1] = true;
+    return token;
+}
+int32_t vdi_context_current_paint(VDI_RENDER_CONTEXT *context)
+{
+    return context && context->depth && context->paint[context->depth-1] ? context->depth : 0;
 }
 int32_t vdi_context_end(VDI_RENDER_CONTEXT *context, int32_t token)
 {
@@ -1383,27 +1415,28 @@ static int desktop_drawing_checks(void)
     int before;
     __builtin_memcpy(saved,image,sizeof(saved));
     VERIFY(aes_desktop_set(&tree,0,&aes_global) == 1 && !nesting);
-    VERIFY(aes_desktop_dispatch(&aes_global) == E_OK && !nesting && background_state == 1);
+    VERIFY(aes_desktop_dispatch(&aes_global,FALSE) == E_OK && !nesting && background_state == 1);
     retained = aes_app_context(&aes_global)->desktop.surface;
     VERIFY(retained && surface_count == 1);
     for (y = 0; y < 120; y++) for (x = 0; x < 160; x++)
         VERIFY(retained->pixels[y][x] == 3 && image[y][x] == saved[y][x]);
     background_state |= 2; draw_error = TRUE;
-    VERIFY(aes_desktop_dispatch(&aes_global) == EACCDN && background_state == 3 && !nesting);
+    VERIFY(aes_desktop_dispatch(&aes_global,FALSE) == EACCDN && background_state == 3 && !nesting);
     draw_error = FALSE;
-    VERIFY(aes_desktop_dispatch(&aes_global) == E_OK && background_state == 1 && !nesting);
+    VERIFY(aes_desktop_dispatch(&aes_global,FALSE) == E_OK && background_state == 1 && !nesting);
+    retained = aes_app_context(&aes_global)->desktop.surface;
     background_state |= 2; layer_error = TRUE; display_width = 159;
-    VERIFY(aes_desktop_dispatch(&aes_global) == EACCDN && background_state == 3 && !nesting);
+    VERIFY(aes_desktop_dispatch(&aes_global,FALSE) == EACCDN && background_state == 3 && !nesting);
     VERIFY(aes_app_context(&aes_global)->desktop.surface == retained && surface_count == 1);
     layer_error = FALSE; display_width = 160;
     before = calls;
     VERIFY(aes_frames_suspend(&aes_global));
-    VERIFY(aes_desktop_dispatch(&aes_global) == E_OK && background_state == 3 && calls == before);
+    VERIFY(aes_desktop_dispatch(&aes_global,FALSE) == E_OK && background_state == 3 && calls == before);
     aes_frames_resume(&aes_global);
     foreign_display = TRUE;
-    VERIFY(aes_desktop_dispatch(&aes_global) == EAGAIN && background_state == 3 && !nesting);
+    VERIFY(aes_desktop_dispatch(&aes_global,FALSE) == EAGAIN && background_state == 3 && !nesting);
     foreign_display = FALSE;
-    VERIFY(aes_desktop_dispatch(&aes_global) == E_OK && background_state == 1);
+    VERIFY(aes_desktop_dispatch(&aes_global,FALSE) == E_OK && background_state == 1);
     aes_desktop_reset(&aes_global); background_state = 0;
     VERIFY(!surface_count && !__builtin_memcmp(saved,image,sizeof(saved)));
     return 0;

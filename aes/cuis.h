@@ -15,7 +15,7 @@ LONG cuis_window_info(UQUAD identifier, UQUAD output);
 LONG cuis_window_at(UQUAD x, UQUAD y);
 LONG cuis_background(UQUAD session, UQUAD action);
 LONG cuis_display_info(UQUAD output);
-LONG cuis_windows_reset(UQUAD session, UQUAD head);
+LONG cuis_windows_reset(UQUAD session, UQUAD head, UQUAD options);
 #if CONF_WITH_X86_64_MEMTEST
 BOOL cuis_button_history_test(void);
 #endif

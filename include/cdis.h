@@ -8,6 +8,9 @@
 #define CDIS_DISPLAY_INFO   0
 #define CDIS_SURFACE_CREATE 1
 #define CDIS_SURFACE_INFO   2
+/* Optional CREATE argument. The compositor starts sampling the image once
+ * it is submitted for display. Explicit SURFACE_INFO still collects writes. */
+#define CDIS_SURFACE_STAGED 1
 #define CDIS_XRGB8888_LE    1            /* bytes B, G, R, ignored */
 #define CDIS_MASKED_RGB8888_LE 2         /* bytes B, G, R, coverage (0 or opaque) */
 #define CDIS_INVERT_MASK_LE   3          /* four bytes, last byte selects inversion */
