@@ -42,18 +42,13 @@
 /* The mapping follows the creating process and any descendants that retain
  * it. Other processes sharing the VM do not retain it merely by sharing VM. */
 #define MAP_SCOPED          0x200000
-/* On MMU m68k, a private MAP_FIXED_NOREPLACE request may opt in to
- * addresses below the historical fixed floor. Address zero also requires
- * MAP_ANONYMOUS. */
-#define MAP_LOW             0x400000
-
 /* Preferred automatic placement; explicit mappings use the broader user
  * ranges of include/procmem.h, avoiding images and other reservations. */
 #define PTOS_MMAP_BASE  0x01000000UL
 #define PTOS_MMAP_LIMIT 0x0f000000UL
 #define PTOS_MMAP_MIN   0x00010000UL
 
-/* Fixed floor for mappings without MAP_LOW. */
+/* Legacy PRG placement floor, used by OrthoTOS. */
 #ifdef __m68k__
 #define PTOS_MMAP_FIXED_MIN 0x00006000UL
 #else
@@ -72,6 +67,7 @@
  * Mappings retain the open backing independently of Fclose/unlink. Clean
  * pages share backing; private writes copy before modifying a page.
  * MAP_FIXED is unsupported; MAP_FIXED_NOREPLACE never replaces a mapping.
+ * A fixed request at zero requires MAP_PRIVATE | MAP_ANONYMOUS.
  * An ordinary address is a hint. Lengths are rounded up to pages. Munmap
  * and Mprot require page-aligned addresses. Mprot supports NONE, R, RW, RX;
  * hardware read access is implied by WRITE/EXEC. Ordinary W+X is refused.

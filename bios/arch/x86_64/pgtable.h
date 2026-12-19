@@ -34,18 +34,6 @@
 #define X86_64_PAGE_1G_SIZE 0x40000000ULL
 
 /*
- * Size of the prefix of the identity-mapped low page (see
- * x86_64_map_low_vectors()) that is actually zeroed and used as the
- * simulated m68k system-vector area: one 4 KiB page, comfortably above
- * VEC_UNIMPINT (bios/vectors.h, 0xf4), the highest offset this arch's
- * bios_init() call chain writes into. Callers wanting to confirm this
- * exact range is real RAM before it is touched (x86_64_pmem_region_is_ram(),
- * bios/machine/pc-x86_64/pmem.h) use this same constant rather than
- * guessing a size independently.
- */
-#define X86_64_LOW_VECTOR_BYTES 0x1000ULL
-
-/*
  * Virtual base of the permanent physical-memory direct map: every
  * physical address x86_64_build_physmap() was told to cover is also
  * reachable at this virtual base plus its physical address. Chosen well
@@ -104,30 +92,12 @@ UQUAD x86_64_low_to_high(UQUAD low_addr);
 void x86_64_drop_identity_map(void);
 
 /*
- * Maps virtual [0, 2 MiB) to backing_phys (a 2 MiB-aligned physical
- * address the caller allocated from the physical-memory allocator, real
- * RAM by construction -- not physical address 0 itself, which real PC/
- * UEFI firmware is not guaranteed to report as usable memory; see this
- * function's own comment in pgtable.c) and zeroes the low system-vector
- * area within it -- what bios_init() (bios/bios.c, generic)
- * unconditionally writes VEC_GEM/VEC_BIOS/VEC_XBIOS into, and the
- * GEMDOS/BIOS/XBIOS trap dispatch path (#349) reads back from. Must be
- * called after x86_64_drop_identity_map(): see that function's own
- * comment for why (both target PML4 slot 0).
- */
-void x86_64_map_low_vectors(UQUAD backing_phys);
-
-/*
  * Maps count 2 MiB pages at virt (2 MiB-aligned) to backing_phys (also
  * 2 MiB-aligned) in THIS kernel's own page tables -- unlike
  * x86_64_new_address_space()/x86_64_map_user_page() below, which build an
  * arbitrary caller-specified process's own PML4, this extends the one
- * this file already maintains internally, the same PML4
- * x86_64_build_page_tables()/x86_64_map_low_vectors() populate. Must be
- * called after x86_64_map_low_vectors(): both can share the same PML4
- * slot 0 -- reusing whatever PDPT/PD that call already allocated there
- * is what lets a virt outside its own [0, 2 MiB) window still land in the
- * right table -- but only if that slot has already been (re)created.
+ * x86_64_build_page_tables() initializes. Call after dropping the boot
+ * identity map.
  *
  * For #334: bios/machine/pc-x86_64/memory.c's own low TPA pool needs a
  * real low, sub-4 GiB, virtual-equals-physical mapping -- not just a
@@ -181,33 +151,8 @@ void x86_64_build_physmap(UQUAD max_phys);
  * boot) trap. */
 int x86_64_cpu_has_1g_pages(void);
 
-/*
- * Populates a freshly allocated, caller-owned PML4 (at pml4_phys, a 4 KiB-
- * aligned physical page the caller got from the physical-memory allocator
- * -- the same "caller allocates, this file just builds page-table entries
- * at the given backing" division of labor x86_64_map_low_vectors() above
- * already uses) into a new #334 process address space: every canonical
- * high-half slot (index 256-511 -- both X86_64_KERNEL_VIRT_BASE's and
- * X86_64_PHYS_MAP_BASE's, plus any future high-half mapping added later,
- * copied wholesale rather than by naming each one) is copied verbatim from
- * this kernel's own master PML4, so the kernel and the physical-memory
- * direct map stay mapped and reachable from this new address space too --
- * required because `syscall`/`sysret` (#333) never changes CR3, so
- * whichever process's page tables are current when a trap happens must
- * already have the kernel's own mappings present, not just the calling
- * process's own. Every low-half slot (0-255, covering the entire
- * ILP32-addressable range below 4 GiB and then some) is left clear for
- * the process loader to populate with that process's own text/data/bss/
- * heap/stack -- including, deliberately, PML4 slot 0's own low-vector
- * sub-range: unlike the single shared boot-time PML4, a new process's
- * slot 0 starts with nothing mapped there at all, not a copy of the
- * kernel's simulated system-vector page. Whether (and how safely) to also
- * map that same physical low-vector page into a real process's own low
- * half, so Setexc() continues to work the way real TOS's shared-address-
- * space design assumed, is the copy_from_user()-style validation gap
- * #352 already tracks -- not resolved by this function, which only
- * builds the address space's kernel-shared half.
- */
+/* Copy the kernel half into a fresh PML4. The caller supplies the page
+ * and populates the empty low half with process mappings. */
 void x86_64_new_address_space(UQUAD pml4_phys);
 
 /*

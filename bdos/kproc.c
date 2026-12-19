@@ -5421,13 +5421,8 @@ static void next_reservation(const KPROC *kproc, VADDR at, VADDR limit, BOOL map
 static BOOL reservation_clear(const KPROC *kproc, VADDR at, VADDR bytes, BOOL mappings)
 {
     VADDR first, end;
-#if ARCH_M68K
-    const VADDR floor = 0;
-#else
-    const VADDR floor = PTOS_MMAP_FIXED_MIN;
-#endif
 
-    if (!user_layout_range_from(at, bytes, floor, heap_limit(kproc)))
+    if (!user_layout_range_from(at, bytes, 0, heap_limit(kproc)))
         return FALSE;
     next_reservation(kproc, at, at + bytes, mappings, &first, &end);
     return first == at + bytes;
@@ -5593,14 +5588,9 @@ static VADDR alloc_room(const KPROC *kproc)
 #if CONF_WITH_MMAP
 static LONG mapping_length(UQUAD *length)
 {
-#if ARCH_M68K
-    const UQUAD maximum = USER_ALLOC_LIMIT;
-#else
-    const UQUAD maximum = USER_ALLOC_LIMIT - PTOS_MMAP_FIXED_MIN;
-#endif
     if (!*length)
         return EINVAL;
-    if (*length > maximum)
+    if (*length > USER_ALLOC_LIMIT)
         return EIMBA;
     *length = (*length + USER_PAGE_SIZE - 1) & ~(USER_PAGE_SIZE - 1);
     return E_OK;
@@ -5608,10 +5598,6 @@ static LONG mapping_length(UQUAD *length)
 
 static BOOL mapping_range(UQUAD address, UQUAD length)
 {
-#if !ARCH_M68K
-    if (address < PTOS_MMAP_FIXED_MIN)
-        return FALSE;
-#endif
     return !(address & (USER_PAGE_SIZE - 1)) &&
            address < USER_ALLOC_LIMIT &&
            length <= USER_ALLOC_LIMIT - address;
@@ -5684,17 +5670,12 @@ static LONG do_mmap(PD *pd, UQUAD address, UQUAD length, UQUAD protection,
     BOOL shared = (flags & MAP_SHARED) != 0;
     BOOL private = (flags & MAP_PRIVATE) != 0;
     BOOL scoped = (flags & MAP_SCOPED) != 0;
-    BOOL low = FALSE;
-    UQUAD allowed = MAP_SHARED | MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE | MAP_SCOPED;
+    const UQUAD allowed = MAP_SHARED | MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE | MAP_SCOPED;
 
-#if ARCH_M68K
-    low = (flags & MAP_LOW) != 0;
-    allowed |= MAP_LOW;
-    if (low && (!exact || !private || shared)) return EINVAL;
-    if (low && !address && !(flags & MAP_ANONYMOUS)) return EINVAL;
-#endif
     if (!kproc || !kproc->aspace || !kproc->allocation_scope || !mapping_owner_live(kproc))
         return EACCDN;
+    if (exact && !address && (!private || shared || !(flags & MAP_ANONYMOUS)))
+        return EINVAL;
     if ((flags & ~allowed) || shared == private ||
         (shared && (flags & MAP_ANONYMOUS)))
         return EOPNOTSUPP;
@@ -5715,7 +5696,7 @@ static LONG do_mmap(PD *pd, UQUAD address, UQUAD length, UQUAD protection,
     if (exact) {
         if (address & (USER_PAGE_SIZE - 1))
             return EINVAL;
-        if ((!low && address < PTOS_MMAP_FIXED_MIN) || !mapping_range(address, length))
+        if (!mapping_range(address, length))
             return EIMBA;
     } else {
         address &= ~(USER_PAGE_SIZE - 1);  /* ordinary hint, not MAP_FIXED */

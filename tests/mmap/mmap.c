@@ -14,20 +14,9 @@
 #include <mint/osbind.h>
 #include <mint/mintbind.h>
 
-/* the ABI of include/mman.h, spelled out: a test checks it, it does not share it */
-#define GEMDOS_MPROT        0x17c
-#define GEMDOS_MMAP         0x17e
-#define GEMDOS_MUNMAP       0x17f
-#define PROT_NONE           0
-#define PROT_READ           1
-#define PROT_WRITE          2
-#define PROT_EXEC           4
-#define MAP_SHARED          0x01
-#define MAP_PRIVATE         0x02
+#include "include/mmapcall.h"
+
 #define MAP_FIXED           0x10
-#define MAP_ANONYMOUS       0x20
-#define MAP_FIXED_NOREPLACE 0x100000
-#define MAP_LOW             0x400000
 #define PTOS_MMAP_BASE      0x01000000UL
 #define PTOS_MMAP_LIMIT     0x0f000000UL
 
@@ -37,65 +26,8 @@
 #define EINVAL      (-25L)
 #define EOPNOTSUPP  (-307L)
 
-#define PAGE        4096L
+#define PAGE        MM_PAGE
 #define FIXTURE     "C:\\RUNTESTS.TOS"
-
-/* the native call: the function, then up to six long arguments */
-static long sys6(long fn, long a1, long a2, long a3, long a4, long a5, long a6)
-{
-#if defined(__mc68000__)
-    register long d0 __asm__("d0");
-
-    __asm__ volatile (
-        "move.l %7,-(%%sp)\n\t"
-        "move.l %6,-(%%sp)\n\t"
-        "move.l %5,-(%%sp)\n\t"
-        "move.l %4,-(%%sp)\n\t"
-        "move.l %3,-(%%sp)\n\t"
-        "move.l %2,-(%%sp)\n\t"
-        "move.w %1,-(%%sp)\n\t"
-        "trap #1\n\t"
-        "lea 26(%%sp),%%sp"
-        : "=d" (d0)
-        : "r" ((short)fn), "r" (a1), "r" (a2), "r" (a3), "r" (a4), "r" (a5), "r" (a6)
-        : "d1", "d2", "a0", "a1", "a2", "memory", "cc");
-    return d0;
-#elif defined(__arm__)
-    register long r0 __asm__("r0") = fn;
-    register long r1 __asm__("r1") = a1;
-    register long r2 __asm__("r2") = a2;
-    register long r3 __asm__("r3") = a3;
-    register long r4 __asm__("r4") = a4;
-    register long r5 __asm__("r5") = a5;
-    register long r6 __asm__("r6") = a6;
-
-    __asm__ volatile (
-        "svc 1"
-        : "+r" (r0)
-        : "r" (r1), "r" (r2), "r" (r3), "r" (r4), "r" (r5), "r" (r6)
-        : "r12", "lr", "memory", "cc");
-    return r0;
-#elif defined(__x86_64__)
-    /* the x32 transport (bios/arch/x86_64/trap.h): RAX = (class 1 << 32) | function, the
-     * arguments in RDI, RSI, RDX, R10, R8 and R9, each an unsigned 32-bit value */
-    register unsigned long long rax __asm__("rax") = (1ULL << 32) | (unsigned long long)(unsigned long)fn;
-    register unsigned long long rdi __asm__("rdi") = (unsigned long)a1;
-    register unsigned long long rsi __asm__("rsi") = (unsigned long)a2;
-    register unsigned long long rdx __asm__("rdx") = (unsigned long)a3;
-    register unsigned long long r10 __asm__("r10") = (unsigned long)a4;
-    register unsigned long long r8 __asm__("r8") = (unsigned long)a5;
-    register unsigned long long r9 __asm__("r9") = (unsigned long)a6;
-
-    __asm__ volatile (
-        "syscall"
-        : "+r" (rax)
-        : "r" (rdi), "r" (rsi), "r" (rdx), "r" (r10), "r" (r8), "r" (r9)
-        : "rcx", "r11", "memory");
-    return (long)(int)rax;
-#else
-    return EINVFN;
-#endif
-}
 
 static long mmap_anon(long hint, long length, long prot)
 {
@@ -310,60 +242,39 @@ static void test_reservations(void)
     munmap(m, 4 * PAGE);
 }
 
-/* A native interpreter can retain its original PRG layout. */
+/* Exact placement below the usual automatic allocation range. */
 static void test_low_window(void)
 {
-    long flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE;
+    const long flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE;
     long address;
-    long hint = mmap_anon(0x6000, PAGE, PROT_READ);
+    long hint = mmap_anon(0x5000, PAGE, PROT_READ);
 
     ptest_assert_msg(hint >= 0x10000, "low hint changed automatic placement");
     if (hint > 0) munmap(hint, PAGE);
-    ptest_assert_msg(sys6(GEMDOS_MMAP, 0x5000, PAGE, PROT_READ, flags, -1, 0) == EIMBA,
-                     "an exact request below the compatibility floor needs MAP_LOW");
-    address = sys6(GEMDOS_MMAP, 0x6000, 2 * PAGE, PROT_READ | PROT_WRITE, flags, -1, 0);
-#ifdef __m68k__
-    ptest_assert_msg(address == 0x6000, "could not reserve first private pages");
-    if (address != 0x6000) return;
-    *(volatile unsigned char *)0x6f00 = 42;
-    ptest_assert_msg(sys6(GEMDOS_MMAP, 0x6000, PAGE, PROT_READ, flags, -1, 0) == EACCDN &&
-                     *(volatile unsigned char *)0x6f00 == 42, "exact collision changed low mapping");
-    ptest_assert_msg(mprot(0x7000, PAGE, PROT_READ | PROT_EXEC) == 0, "low TEXT permission change");
+    address = sys6(GEMDOS_MMAP, 0x5000, 2 * PAGE, PROT_READ | PROT_WRITE, flags, -1, 0);
+    ptest_assert_msg(address == 0x5000, "could not reserve low private pages");
+    if (address != 0x5000) return;
+    *(volatile unsigned char *)0x5f00 = 42;
+    ptest_assert_msg(sys6(GEMDOS_MMAP, 0x5000, PAGE, PROT_READ, flags, -1, 0) == EACCDN &&
+                     *(volatile unsigned char *)0x5f00 == 42, "exact collision changed low mapping");
+    ptest_assert_msg(mprot(0x6000, PAGE, PROT_READ | PROT_EXEC) == 0, "low TEXT permission change");
     ptest_assert_msg(munmap(address, 2 * PAGE) == 0, "low reservation release");
-#else
-    ptest_assert_msg(address == EIMBA, "low fixed mapping admitted on another architecture");
-#endif
-}
-
-#ifdef __m68k__
-/* Use an actual 68k absolute-short access, independent of C null pointers. */
-static unsigned short low_read_word(void)
-{
-    unsigned short value;
-
-    __asm__ volatile ("move.w 0x174.w,%0" : "=d" (value) : : "cc", "memory");
-    return value;
-}
-
-static void low_write_word(unsigned short value)
-{
-    __asm__ volatile ("move.w %0,0x174.w" : : "d" (value) : "cc", "memory");
 }
 
 static void check_low_io(long flags)
 {
     static const char scratch[] = "C:\\MAPZERO.$$$";
-    unsigned char bytes[2];
+    unsigned short expected;
     long fd = Fopen(FIXTURE, 0);
 
     ptest_assert_msg(fd >= 0, "could not open low-page I/O fixture");
     if (fd < 0) return;
     ptest_assert_msg(sys6(GEMDOS_MMAP, 0, PAGE, PROT_READ, flags & ~MAP_ANONYMOUS, fd, 0) == EINVAL,
-                     "MAP_LOW accepted file backing at address zero");
+                     "exact mapping accepted file backing at address zero");
     ptest_assert_msg(Fread((short)fd, 2, NULL) == EIMBA, "Fread accepted a buffer at address zero");
-    ptest_assert_msg(Fread((short)fd, 2, bytes) == 2 && Fseek(0, (short)fd, 0) == 0 &&
-                     Fread((short)fd, 2, (void *)0x174) == 2 &&
-                     low_read_word() == ((unsigned short)bytes[0] << 8 | bytes[1]),
+    ptest_assert_msg(Fread((short)fd, 2, &expected) == 2 && Fseek(0, (short)fd, 0) == 0 &&
+                     Fread((short)fd, 2, (void *)MM_LOW_WORD) == 2 &&
+                     mm_read_low_word() == expected,
                      "GEMDOS copyout did not use private low backing");
     Fclose((short)fd);
 
@@ -375,33 +286,27 @@ static void check_low_io(long flags)
     Fclose((short)fd);
     Fdelete(scratch);
 }
-#endif
 
 static void test_page_zero(void)
 {
-    const long flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE | MAP_LOW;
+    const long flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE;
     long result;
 
     ptest_assert_msg(!accessible(0, PAGE, 1), "page zero should start unmapped");
-#ifdef __m68k__
-    ptest_assert_msg(sys6(GEMDOS_MMAP, 0, PAGE, PROT_READ, flags & ~MAP_FIXED_NOREPLACE, -1, 0) == EINVAL,
-                     "MAP_LOW accepted an advisory hint");
     ptest_assert_msg(sys6(GEMDOS_MMAP, 0, PAGE, PROT_READ, flags & ~MAP_PRIVATE, -1, 0) == EINVAL,
-                     "MAP_LOW accepted a mapping without MAP_PRIVATE");
+                     "exact mapping accepted page zero without MAP_PRIVATE");
     ptest_assert_msg(sys6(GEMDOS_MMAP, 0, PAGE, PROT_READ, flags | MAP_SHARED, -1, 0) == EINVAL,
-                     "MAP_LOW accepted shared mapping flags");
-#endif
+                     "exact mapping accepted shared page zero");
     result = sys6(GEMDOS_MMAP, 0, 6 * PAGE, PROT_READ | PROT_WRITE, flags, -1, 0);
-#ifdef __m68k__
-    ptest_assert_msg(result == 0, "MAP_LOW did not map page zero exactly");
+    ptest_assert_msg(result == 0, "fixed mapping did not map page zero exactly");
     if (result != 0) return;
-    ptest_assert_msg(low_read_word() == 0, "the process did not receive a zeroed low page");
-    low_write_word(0x1234);
+    ptest_assert_msg(mm_read_low_word() == 0, "the process did not receive a zeroed low page");
+    mm_write_low_word(0x1234);
     ptest_assert_msg(accessible(0, 6 * PAGE, 0), "Maccess rejected the private low range");
     ptest_assert_msg(sys6(GEMDOS_MMAP, 0, PAGE, PROT_READ, flags, -1, 0) == EACCDN &&
-                     low_read_word() == 0x1234, "exact mapping replaced private page zero");
+                     mm_read_low_word() == 0x1234, "exact mapping replaced private page zero");
     ptest_assert_msg(mprot(0, PAGE, PROT_READ) == 0 && accessible(0, PAGE, 1) &&
-                     !accessible(0, PAGE, 0) && low_read_word() == 0x1234,
+                     !accessible(0, PAGE, 0) && mm_read_low_word() == 0x1234,
                      "Mprot did not apply to page zero");
     ptest_assert_msg(mprot(0, PAGE, PROT_READ | PROT_WRITE) == 0, "could not restore write access");
     check_low_io(flags);
@@ -410,12 +315,9 @@ static void test_page_zero(void)
     result = sys6(GEMDOS_MMAP, 0, PAGE, PROT_READ, flags, -1, 0);
     ptest_assert_msg(result == 0, "could not remap page zero");
     if (result == 0) {
-        ptest_assert_msg(low_read_word() == 0, "remapped page zero retained stale data");
+        ptest_assert_msg(mm_read_low_word() == 0, "remapped page zero retained stale data");
         ptest_assert_msg(munmap(0, PAGE) == 0, "could not release remapped page zero");
     }
-#else
-    ptest_assert_msg(result == EOPNOTSUPP, "MAP_LOW was admitted on another architecture");
-#endif
 }
 
 static void test_file(void)

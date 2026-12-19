@@ -1545,7 +1545,7 @@ static LONG bios_4(WORD r_w, UBYTE *adr, WORD numb, WORD first, WORD drive, LONG
  * are genuine C function pointers (real 64-bit ones on x86-64's LP64),
  * and num values 0x100-0x102 round-trip a caller's vector through them
  * directly (see that path's own comment below) rather than through the
- * fixed-32-bit-per-slot low-memory table the num=0x21/0x22 (etc.) path
+ * fixed-32-bit-per-slot table the num=0x21/0x22 (etc.) path
  * below still uses -- a LONG parameter/return here silently truncated
  * any higher-half caller (e.g. bdosmain.c's own
  * Setexc(0x21, (long)enter)) before it ever reached etv_timer's own
@@ -1553,7 +1553,7 @@ static LONG bios_4(WORD r_w, UBYTE *adr, WORD numb, WORD first, WORD drive, LONG
  * width.
  *
  * The `addr = (LONG *)(4L * num)` path below is NOT similarly widened,
- * deliberately: that low-memory table is fundamentally 32-bit-per-slot
+ * deliberately: the compatibility table is fundamentally 32-bit-per-slot
  * by historical (m68k) ABI convention, unrelated to this arch's own
  * pointer width, and widening the slot itself would be a much larger
  * change than this function's own parameter type. See kelihlodversson/
@@ -1566,7 +1566,7 @@ long setexc(WORD num, long vector)
 #if ARCH_M68K && CONF_WITH_PROCESS_ASPACES
     volatile PFVOID *addr;
 #else
-    LONG *addr;
+    volatile LONG *addr;
 #endif
 
     /*
@@ -1610,10 +1610,14 @@ long setexc(WORD num, long vector)
     if (vector != -1)
         *addr = (PFVOID)vector;
 #else
-# ifdef __arm__
+# if ARCH_X86_64
+    if ((UWORD)num >= ARRAY_SIZE(x86_64_tos_vectors))
+        return EINVAL;
+    addr = &x86_64_tos_vectors[num];
+# elif defined(__arm__)
     /* the emulated vector table is not at address 0 everywhere
      * (CONF_WITH_HIGHER_HALF) */
-    addr = (LONG *) vector_address(4L * num);
+    addr = (volatile LONG *) vector_address(4L * num);
 # else
     addr = (LONG *) (4L * num);
 # endif

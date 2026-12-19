@@ -571,7 +571,7 @@ static void trap_dispatch(x86_64_trap_frame_t *frame, int from_ring3)
              * this call boundary, undoing the widening before it ever
              * reaches frame->rax: Setexc(0x100, -1)/Setexc(0x102, -1) would
              * hand timer_init()/xterm() a garbage callback address. The
-             * historical 32-bit-per-slot low vector-table path (every other
+             * historical 32-bit-per-slot compatibility table path (every other
              * vecnum) is unaffected either way, since that table can't hold
              * a genuine 64-bit pointer regardless of this cast (#351). */
             frame->rax = (UQUAD)((long (*)(UQUAD, UQUAD, UQUAD, UQUAD))bios_vecs[fn])

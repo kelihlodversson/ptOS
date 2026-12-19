@@ -218,9 +218,7 @@ typedef struct aspace ASPACE;     /* defined by the backend */
  * page tables, so each can use these same addresses for its own private
  * pages.
  *
- *   0x00000000 - 0x00005fff   low guard; MMU m68k: MAP_LOW private exact mappings
- *   0x00006000 - 0x0000ffff   reserved on ARM and x32
- *   0x00006000 - 0x0000ffff   m68k only: private MAP_FIXED_NOREPLACE
+ *   0x00000000 - 0x0000ffff   initially unmapped; MAP_FIXED_NOREPLACE
  *   0x00010000 - 0x07ffffff   ELF images and explicit private mappings
  *                             (0x00400000 is the default image base)
  *   0x08000000 - 0x0fffffff   reserved system window, including:

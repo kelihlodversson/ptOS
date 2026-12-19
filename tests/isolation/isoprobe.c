@@ -25,9 +25,9 @@
 #include "../launch.h"
 #include "../entry_args.h"
 #include <mint/osbind.h>
+#include <mint/mintbind.h>
 #include "include/mmapcall.h"
 #if defined(__m68k__) && defined(TEST_WITH_USER_ASPACE)
-#include <mint/mintbind.h>
 #include "../../include/psetunimpl.h"
 #include "../../include/gemerror.h"
 #endif
@@ -188,21 +188,16 @@ int main(int argc, char **argv)
     case 's':
         *p = v;
         break;
-#if defined(__m68k__) && defined(TEST_WITH_USER_ASPACE)
-#ifdef TEST_WITH_MMAP
+#if defined(TEST_WITH_USER_ASPACE) && defined(TEST_WITH_MMAP)
     case 'g':                        /* private guest page zero in a new image */
     {
-        unsigned short word;
-
         if (sys6(GEMDOS_MMAP, 0, MM_PAGE, PROT_READ | PROT_WRITE,
-                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE | MAP_LOW, -1, 0) != 0)
+                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) != 0)
             return BROKEN;
-        __asm__ volatile ("move.w 0x174.w,%0" : "=d" (word) : : "cc", "memory");
-        if (word != 0)
+        if (mm_read_low_word() != 0)
             return BROKEN;
-        __asm__ volatile ("move.w %1,0x174.w\n\tmove.w 0x174.w,%0"
-                          : "=d" (word) : "d" ((unsigned short)v) : "cc", "memory");
-        if (word != (unsigned short)v)
+        mm_write_low_word((unsigned short)v);
+        if (mm_read_low_word() != (unsigned short)v)
             return BROKEN;
 #ifdef TEST_WITH_FORK
         {
@@ -211,23 +206,21 @@ int main(int argc, char **argv)
             long pid = Pfork();
 
             if (pid == 0) {
-                __asm__ volatile ("move.w 0x174.w,%0" : "=d" (word) : : "cc", "memory");
-                if (word != (unsigned short)v)
+                if (mm_read_low_word() != (unsigned short)v)
                     return BROKEN;
-                __asm__ volatile ("move.w #0x9abc,0x174.w\n\tmove.w 0x174.w,%0"
-                                  : "=d" (word) : : "cc", "memory");
-                return word == 0x9abc ? 0 : BROKEN;
+                mm_write_low_word(0x9abc);
+                return mm_read_low_word() == 0x9abc ? 0 : BROKEN;
             }
             if (pid <= 0 || Pwaitpid((short)pid, 0, 0) != (pid << 16))
                 return BROKEN;
-            __asm__ volatile ("move.w 0x174.w,%0" : "=d" (word) : : "cc", "memory");
-            if (word != (unsigned short)v)
+            if (mm_read_low_word() != (unsigned short)v)
                 return BROKEN;
         }
 #endif
         return SURVIVED;
     }
 #endif
+#if defined(__m68k__) && defined(TEST_WITH_USER_ASPACE)
     case 'T':                        /* unbound software-trap class */
         if (v)
             __asm__ volatile ("trap #0");

@@ -159,21 +159,30 @@ static void check_kernel_memory(void)
     expect(rc == FAULT, "a write to the kernel half was not stopped", rc);
 }
 
-#if defined(__m68k__) && defined(TEST_WITH_MMAP)
+#ifdef TEST_WITH_MMAP
 static void check_guest_low_mapping(void)
 {
+    volatile unsigned long nflops_address = 0x4a6;
+    void (*const query)(void) = (void (*)(void))-1L;
+    long vector = (long)Setexc(MM_LOW_WORD / 4, query);
+    long drives = Ssystem(S_GETWVAL, nflops_address, 0);
     unsigned short value;
     long rc = sys6(GEMDOS_MMAP, 0, MM_PAGE, PROT_READ | PROT_WRITE,
-                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE | MAP_LOW, -1, 0);
+                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
 
     expect(rc == 0, "could not map parent's guest page zero", rc);
     if (rc != 0) return;
-    __asm__ volatile ("move.w #0x1234,0x174.w" : : : "cc", "memory");
-    rc = probe('r', 0x174, 0);
+    mm_write_low_word(0x1234);
+    *(volatile unsigned short *)nflops_address = 0x5a5a;
+    rc = (long)Setexc(MM_LOW_WORD / 4, query);
+    expect(rc == vector, "Setexc() read the guest's private low mapping", rc);
+    rc = Ssystem(S_GETWVAL, nflops_address, 0);
+    expect(rc == drives, "Ssystem() read the guest's private low mapping", rc);
+    rc = probe('r', MM_LOW_WORD, 0);
     expect(rc == FAULT, "a new image inherited the parent's low guest page", rc);
     rc = probe('g', 0, 0x5678);
     expect(rc == SURVIVED, "a new image could not map and write its own low guest page", rc);
-    __asm__ volatile ("move.w 0x174.w,%0" : "=d" (value) : : "cc", "memory");
+    value = mm_read_low_word();
     expect(value == 0x1234, "a new image changed the parent's low guest page", value);
     rc = mm_unmap(0, 1);
     expect(rc == 0, "could not release parent's guest page zero", rc);
@@ -425,7 +434,7 @@ void test_isolation(void)
 #ifdef TEST_WITH_USER_ASPACE
     check_user_mode();
     check_kernel_memory();
-#if defined(__m68k__) && defined(TEST_WITH_MMAP)
+#ifdef TEST_WITH_MMAP
     check_guest_low_mapping();
 #endif
     check_private_pages();
