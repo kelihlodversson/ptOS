@@ -190,6 +190,9 @@ LONG aes_desktop_dispatch(AESGLOBAL *global, BOOL polling)
     app = aes_app_context(global);
     retained = &app->desktop;
     if (!retained->installed || aes_frames_suspended(global)) return E_OK;
+    /* A timer poll inside an explicit update can leave the background for
+     * the next wait, after the caller has released its outer grant. */
+    if (polling && app->windows.update_depth && app->windows.redraw_owner_tid == aes_redraw_tid()) return E_OK;
     status = cuis_call6(CUIS_BACKGROUND,session,2,0,0,0,0);
     if (status < 0) return status;
     if ((status & 3) != 3) return E_OK;

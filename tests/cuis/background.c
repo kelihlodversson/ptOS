@@ -22,6 +22,12 @@ static int background_checks(void)
     memcpy(&state, stream_output, sizeof(state));
     CHECK(state.background == ca->aes_id);
     CHECK(cuis_background(a,3) == E_OK && cuis_background(a,2) == 1);
+    CHECK(cuis_background(a,4) == E_OK);
+    CHECK(cuis_background(a,CUIS_BACKGROUND_PAINT_BEGIN) == E_OK && cuis_background(a,2) == 1);
+    CHECK(cuis_background(a,CUIS_BACKGROUND_PAINT_BEGIN) == EAGAIN);
+    CHECK(cuis_display_lock(a,0,0) == E_OK && ca->background_paint && !display_owner);
+    CHECK(cuis_background(a,CUIS_BACKGROUND_PAINT_ABORT) == E_OK && cuis_background(a,2) == 3);
+    CHECK(cuis_display_lock(a,1,0) == E_OK && cuis_background(a,3) == E_OK);
     CHECK(BGREG(a,0) == 1 && copied[0] == 0 && copied[1] == 0);
     CHECK(copied[2] == display_width && copied[3] == display_height && BGREG(a,1) == 0);
     CHECK(cuis_display_lock(a,0,0) == E_OK);

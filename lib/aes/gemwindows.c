@@ -1594,7 +1594,7 @@ short mt_wind_draw_begin(short id, AES_WINDOW_SCOPE *scope, AESGLOBAL *global)
     struct window_paint *paint = NULL;
     LONG session = aes_application_session(global), token = 0;
     ULONG tid;
-    GRECT work;
+    GRECT work, display;
     WORD x, y, clip[4];
     unsigned int i;
     BOOL nested = FALSE;
@@ -1608,7 +1608,8 @@ short mt_wind_draw_begin(short id, AES_WINDOW_SCOPE *scope, AESGLOBAL *global)
     reap_window_paints(app,tid);
     window = lookup(id,global);
     if (!window || !window->open || !window->backing.surface ||
-        !window_work(window,&work,global) || work.g_w <= 0 || work.g_h <= 0)
+        !window_work(window,&work,global) || work.g_w <= 0 || work.g_h <= 0 ||
+        !aes_desktop_geometry(&display,FALSE,global))
         goto unlock;
     for (i = 0; i < GEM_UPDATE_LIMIT; i++) {
         struct window_paint *candidate = &app->windows.paints[i];
@@ -1616,7 +1617,11 @@ short mt_wind_draw_begin(short id, AES_WINDOW_SCOPE *scope, AESGLOBAL *global)
         if (!owner) {
             if (!paint) paint = candidate;
         } else if (candidate->window == window && candidate->source == window->backing.surface) {
-            if (owner != tid || candidate->revision != window->paint_revision) { paint = NULL; goto unlock; }
+            if (owner != tid || candidate->revision != window->paint_revision ||
+                candidate->display_width != display.g_w || candidate->display_height != display.g_h) {
+                paint = NULL;
+                goto unlock;
+            }
             paint = candidate;
             nested = TRUE;
             break;
@@ -1624,7 +1629,13 @@ short mt_wind_draw_begin(short id, AES_WINDOW_SCOPE *scope, AESGLOBAL *global)
     }
     if (!paint) goto unlock;
     if (!nested) {
-        *paint = (struct window_paint){0,window->paint_revision,0,window,window->backing.surface,window->backing};
+        *paint = (struct window_paint){
+            .revision = window->paint_revision, .window = window, .source = window->backing.surface,
+            .target = window->backing, .display_width = display.g_w, .display_height = display.g_h
+        };
+#if CONF_WITH_AES_OPAQUE_MOVES
+        paint->full_redraw_requested = window->full_redraw_requested;
+#endif
         paint->target.surface = NULL;
         paint->target.fd = -1;
         vdi_surface_retain(paint->source);
@@ -1656,11 +1667,13 @@ failed:
     return 0;
 }
 
-static short end_window_paint(AES_APP_CONTEXT *app, AES_WINDOW_SCOPE *scope, LONG session)
+static short end_window_paint(AES_WINDOW_SCOPE *scope, AESGLOBAL *global, LONG session)
 {
+    AES_APP_CONTEXT *app = aes_app_context(global);
     struct window_paint *paint;
     struct gem_window *window;
     struct window_backing old = {0};
+    GRECT display;
     LONG result = EACCDN;
     ULONG options = CUIS_SURFACE_REPLACE;
 
@@ -1678,9 +1691,10 @@ static short end_window_paint(AES_APP_CONTEXT *app, AES_WINDOW_SCOPE *scope, LON
     if (cuis_call6(CUIS_DISPLAY_LOCK,session,1,1,0,0,0) == E_OK) {
         window = paint->window;
         if (window->id && window->open && window->backing.surface == paint->source &&
-            window->paint_revision == paint->revision) {
+            window->paint_revision == paint->revision && aes_desktop_geometry(&display,FALSE,global) &&
+            paint->display_width == display.g_w && paint->display_height == display.g_h) {
 #if CONF_WITH_AES_OPAQUE_MOVES
-            if (window->full_redraw_requested && frame_fits_screen(window,app))
+            if (paint->full_redraw_requested && window->full_redraw_requested && frame_fits_screen(window,app))
                 options = CUIS_SURFACE_DRAWN;
 #endif
             result = cuis_call6(CUIS_WINDOW_SURFACE,window->native,paint->target.fd,
@@ -1707,7 +1721,7 @@ short mt_wind_draw_end(AES_WINDOW_SCOPE *scope, AESGLOBAL *global)
 
     if (!scope || scope->token <= 0 || !scope->depth || aes_application_session(global) < 0) return 0;
     app = aes_app_context(global);
-    if (scope->depth >= FIRST_PAINT_SCOPE) return end_window_paint(app,scope,aes_application_session(global));
+    if (scope->depth >= FIRST_PAINT_SCOPE) return end_window_paint(scope,global,aes_application_session(global));
     if (scope->depth != app->windows.update_depth || app->windows.redraw_owner_tid != aes_redraw_tid() ||
         !end_redraw(app,scope->depth-1) || !aes_paint_end(global,scope->token)) return 0;
 #if CONF_WITH_AES_OPAQUE_MOVES
