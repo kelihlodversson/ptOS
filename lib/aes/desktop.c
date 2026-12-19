@@ -77,11 +77,18 @@ BOOL aes_desktop_registered(AESGLOBAL *global)
 
 static void discard_desktop_paint(AES_DESKTOP_STATE *retained)
 {
-    aes_vdi_surface_unmap(retained->paint_source);
-    aes_vdi_surface_unmap(retained->paint_surface);
-    if (retained->paint_fd >= 0) aes_vdi_surface_close(retained->paint_fd);
-    retained->paint_source = retained->paint_surface = NULL;
+    VDI_SURFACE *surface = retained->paint_source;
+    int fd;
+
+    /* A later dispatcher may finish cleanup if this thread exits. */
+    retained->paint_source = NULL;
+    aes_vdi_surface_unmap(surface);
+    surface = retained->paint_surface;
+    retained->paint_surface = NULL;
+    if (surface != retained->surface) aes_vdi_surface_unmap(surface);
+    fd = retained->paint_fd;
     retained->paint_fd = -1;
+    if (fd >= 0) aes_vdi_surface_close(fd);
     __atomic_store_n(&retained->paint_owner,0,__ATOMIC_RELEASE);
 }
 
@@ -100,9 +107,9 @@ void aes_desktop_reset(AESGLOBAL *global)
     free_regions(&retained->regions);
     if (retained->screen_buffer) (void)aes_resource_discard(retained->screen_buffer);
     retained->screen_buffer = NULL; retained->screen_bytes = 0;
+    if (retained->paint_owner) discard_desktop_paint(retained);
     if (retained->surface) aes_vdi_surface_unmap(retained->surface);
     retained->surface = NULL;
-    if (retained->paint_owner) discard_desktop_paint(retained);
     retained->tree = NULL; retained->root = 0; retained->installed = FALSE;
 }
 
@@ -198,6 +205,7 @@ LONG aes_desktop_dispatch(AESGLOBAL *global, BOOL polling)
     if ((status & 3) != 3) return E_OK;
     result = cuis_call6(CUIS_DISPLAY_LOCK,session,1,0,0,0,0);
     if (result != E_OK) return result;
+    aes_claim_redraws(app);
     if (!retained->installed || aes_frames_suspended(global) || desktop_painting(app)) {
         (void)cuis_call6(CUIS_DISPLAY_LOCK,session,0,0,0,0,0);
         return E_OK;

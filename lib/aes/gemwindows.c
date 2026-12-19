@@ -47,9 +47,31 @@ static void discard_backing(struct window_backing *backing)
 
 static void discard_window_paint(struct window_paint *paint)
 {
-    aes_vdi_surface_unmap(paint->source);
-    discard_backing(&paint->target);
+    VDI_SURFACE *surface;
+    int fd;
+
+    /* A stopped painter can be reaped by the next holder of the display
+     * grant. Withdraw each reference before entering its release path and
+     * keep the slot owned until cleanup is complete. */
+    surface = __atomic_exchange_n(&paint->source,NULL,__ATOMIC_ACQ_REL);
+    aes_vdi_surface_unmap(surface);
+    surface = paint->target.surface;
+    paint->target.surface = NULL;
+    aes_vdi_surface_unmap(surface);
+    fd = paint->target.fd;
+    paint->target.fd = -1;
+    if (fd >= 0) aes_vdi_surface_close(fd);
     __atomic_store_n(&paint->tid,0,__ATOMIC_RELEASE);
+}
+
+static void discard_retired_window_paint(struct window_paint *paint)
+{
+    /* A thread can exit after transferring the candidate to its window. */
+    if (paint->target.surface && paint->target.surface == paint->window->backing.surface) {
+        paint->target.fd = -1;
+        paint->target.surface = NULL;
+    }
+    discard_window_paint(paint);
 }
 
 /* An abandoned VDI scope and its unpublished image belong to the same
@@ -62,7 +84,7 @@ static void reap_window_paints(AES_APP_CONTEXT *app, ULONG tid)
         ULONG owner = __atomic_load_n(&paint->tid,__ATOMIC_ACQUIRE);
         if (owner && owner != tid && !aes_redraw_thread_alive(owner)) {
             vdi_context_discard_thread(app->graphics.render_context,owner,false);
-            discard_window_paint(paint);
+            discard_retired_window_paint(paint);
         }
     }
 }
@@ -132,6 +154,7 @@ static LONG acquire_update(AES_APP_CONTEXT *app, LONG session, ULONG mode)
     LONG result = cuis_call6(CUIS_DISPLAY_LOCK,session,1,mode,0,0,0);
     if (result != E_OK) return result;
     aes_claim_redraws(app);
+    reap_window_paints(app,app->windows.redraw_owner_tid);
     if (app->windows.update_depth == GEM_UPDATE_LIMIT) {
         (void)cuis_call6(CUIS_DISPLAY_LOCK,session,0,0,0,0,0);
         return ENSMEM;
@@ -312,8 +335,8 @@ void aes_windows_reset(AESGLOBAL *global)
     if (app->session < 0) {
         vdi_context_reset(app->graphics.render_context);
         for (i = 0; i < GEM_UPDATE_LIMIT; i++)
-            if (retained->paints[i].tid) discard_window_paint(&retained->paints[i]);
-    }
+            if (retained->paints[i].tid) discard_retired_window_paint(&retained->paints[i]);
+    } else reap_window_paints(app,aes_redraw_tid());
     aes_fnts_reset_windows(global);
     for (i = 0; i < GEM_WINDOW_LIMIT; i++) {
         discard_regions(&retained->entries[i].regions);
@@ -1605,6 +1628,7 @@ short mt_wind_draw_begin(short id, AES_WINDOW_SCOPE *scope, AESGLOBAL *global)
     if (!tid || global->ap_4resv == CLASSIC_CONTEXT_TAG || owns_redraw_scope(&app->windows))
         return begin_legacy_window_draw(id,scope,global);
     if (cuis_call6(CUIS_DISPLAY_LOCK,session,1,1,0,0,0) != E_OK) return 0;
+    aes_claim_redraws(app);
     reap_window_paints(app,tid);
     window = lookup(id,global);
     if (!window || !window->open || !window->backing.surface ||
@@ -1616,7 +1640,8 @@ short mt_wind_draw_begin(short id, AES_WINDOW_SCOPE *scope, AESGLOBAL *global)
         ULONG owner = __atomic_load_n(&candidate->tid,__ATOMIC_ACQUIRE);
         if (!owner) {
             if (!paint) paint = candidate;
-        } else if (candidate->window == window && candidate->source == window->backing.surface) {
+        } else if (candidate->window == window &&
+                   __atomic_load_n(&candidate->source,__ATOMIC_ACQUIRE) == window->backing.surface) {
             if (owner != tid || candidate->revision != window->paint_revision ||
                 candidate->display_width != display.g_w || candidate->display_height != display.g_h) {
                 paint = NULL;
@@ -1702,6 +1727,7 @@ static short end_window_paint(AES_WINDOW_SCOPE *scope, AESGLOBAL *global, LONG s
             if (result == E_OK) {
                 old = window->backing;
                 window->backing = paint->target;
+                paint->target.fd = -1;
                 paint->target.surface = NULL;
 #if CONF_WITH_AES_OPAQUE_MOVES
                 if (options == CUIS_SURFACE_DRAWN) window->full_redraw_requested = FALSE;

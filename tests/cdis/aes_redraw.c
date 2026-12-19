@@ -96,9 +96,12 @@ static void abandon_redraw(void *argument)
             !mt_wind_draw_begin(worker->window,&paint,worker->aes) ||
             !paint_colour(worker->aes,&bounds,GREEN)) Pterm(1);
     } else {
-        if (!mt_wind_update(BEG_UPDATE,worker->aes) ||
-            !mt_wind_get_grect(worker->window,WF_FIRSTXYWH,&bounds,worker->aes) || bounds.g_w <= 0)
-            Pterm(1);
+        unsigned int i, depth = worker->fault ? 16 : 1;
+        for (i = 0; i < depth; i++) {
+            if (!mt_wind_update(BEG_UPDATE,worker->aes) ||
+                !mt_wind_get_grect(worker->window,WF_FIRSTXYWH,&bounds,worker->aes) || bounds.g_w <= 0)
+                Pterm(1);
+        }
         if (!worker->fault && !scene_timer_scope(userdef_handle,bounds.g_x+1,bounds.g_y+1,BLUE))
             Pterm(2);
     }
@@ -114,6 +117,7 @@ static int retired_thread_redraw(AESGLOBAL *aes, short window, GRECT *region, in
     struct ptos_clone_args clone = {0};
     int32_t status = -1;
     long tid, stack = Malloc(stack_bytes);
+    AES_WINDOW_SCOPE paint = {0};
     VERIFY(stack > 0);
     clone.flags = CLONE_VM | CLONE_SAME_PROCESS;
     clone.entry = abandon_redraw;
@@ -123,13 +127,10 @@ static int retired_thread_redraw(AESGLOBAL *aes, short window, GRECT *region, in
     tid = sys6(GEMDOS_PCLONE,(long)&clone,sizeof(clone),0,0,0,0);
     VERIFY(tid > 0 && !sys6(GEMDOS_PTHJOIN,tid,(long)&status,0,0,0,0));
     VERIFY(worker.entered && ((status != 0) == fault) && !Mfree((void *)stack));
-    if (staged) {
-        AES_WINDOW_SCOPE paint = {0};
-        VERIFY(mt_wind_draw_begin(window,&paint,aes));
-        VERIFY(scene_workstation_pixel(userdef_handle,region->g_x+1,region->g_y+1) == BLUE);
-        VERIFY(mt_wind_draw_end(&paint,aes));
-        return 0;
-    }
+    VERIFY(mt_wind_draw_begin(window,&paint,aes));
+    VERIFY(scene_workstation_pixel(userdef_handle,region->g_x+1,region->g_y+1) == BLUE);
+    VERIFY(mt_wind_draw_end(&paint,aes));
+    if (staged) return 0;
     VERIFY(mt_wind_update(BEG_UPDATE,aes));
     VERIFY(scene_workstation_pixel(userdef_handle,region->g_x+1,region->g_y+1) == -1);
     VERIFY(mt_wind_get_grect(window,WF_FIRSTXYWH,region,aes));
