@@ -1066,7 +1066,15 @@ static LONG bind_surface(CUIS_CLIENT *client, UQUAD handle, UQUAD fd,
     flags = cuis_input_lock();
     if (options == CUIS_SURFACE_BACKGROUND_PAINT) {
         if (!owns_display(client)) result = EACCDN;
-        else if (background_front != client || !client->background_paint) result = E_CHNG;
+        else if (background_front != client) result = E_CHNG;
+        else if (!client->background_paint) {
+            /* A peer can retry after the kernel published the image but
+             * before its process recorded completion. */
+            result = window->image == image ? E_OK : E_CHNG;
+            cuis_input_unlock(flags);
+            cdis_image_release(image);
+            return result;
+        }
         if (result != E_OK) {
             cuis_input_unlock(flags);
             cdis_image_release(image);

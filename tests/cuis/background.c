@@ -31,7 +31,14 @@ static int background_checks(void)
     CHECK(BGREG(a,0) == 1 && copied[0] == 0 && copied[1] == 0);
     CHECK(copied[2] == display_width && copied[3] == display_height && BGREG(a,1) == 0);
 #if CONF_WITH_CDIS_SURFACES
-    CHECK(cuis_window_service(CUIS_WINDOW_SURFACE,CUIS_REGION_BACKGROUND,0,0,0,CUIS_SURFACE_DRAWN) == E_OK);
+    CHECK(cuis_background(a,4) == E_OK && cuis_background(a,CUIS_BACKGROUND_PAINT_BEGIN) == E_OK);
+    CHECK(cuis_window_service(CUIS_WINDOW_SURFACE,CUIS_REGION_BACKGROUND,0,0,0,
+                             CUIS_SURFACE_BACKGROUND_PAINT) == E_OK);
+    CHECK(!ca->background_paint && ca->background->image == &test_images[0]);
+    CHECK(cuis_window_service(CUIS_WINDOW_SURFACE,CUIS_REGION_BACKGROUND,0,0,0,
+                             CUIS_SURFACE_BACKGROUND_PAINT) == E_OK);
+    CHECK(cuis_window_service(CUIS_WINDOW_SURFACE,CUIS_REGION_BACKGROUND,1,0,0,
+                             CUIS_SURFACE_BACKGROUND_PAINT) == E_CHNG);
     CHECK(cuis_background(a,4) == E_OK && cuis_background(a,CUIS_BACKGROUND_PAINT_BEGIN) == E_OK);
 #endif
     CHECK(cuis_display_lock(a,0,0) == E_OK);

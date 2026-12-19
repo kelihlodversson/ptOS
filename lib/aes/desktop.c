@@ -212,16 +212,18 @@ static LONG publish_desktop(AES_APP_CONTEXT *app, AESGLOBAL *global, LONG sessio
         (void)cuis_call6(CUIS_DISPLAY_LOCK,session,0,0,0,0,0);
         return result;
     }
-    own_desktop_paint(retained);
-    __atomic_store_n(&retained->paint_ready,FALSE,__ATOMIC_RELEASE);
     if (result == E_OK) {
         old = retained->surface;
+        if (old == retained->paint_surface) old = NULL;
         retained->surface = retained->paint_surface;
-        retained->paint_surface = NULL;
         retained->surface_width = retained->paint_width;
         retained->surface_height = retained->paint_height;
         vdi_context_revoke_surface(app->graphics.render_context,old);
     } else (void)cuis_call6(CUIS_BACKGROUND,session,CUIS_BACKGROUND_PAINT_ABORT,0,0,0,0);
+    /* Once the ready record is withdrawn there is no publication retry.
+     * Settle the kernel claim first, including on a failed publication. */
+    own_desktop_paint(retained);
+    __atomic_store_n(&retained->paint_ready,FALSE,__ATOMIC_RELEASE);
     (void)cuis_call6(CUIS_DISPLAY_LOCK,session,0,0,0,0,0);
     aes_vdi_surface_unmap(old);
     discard_desktop_paint(retained);

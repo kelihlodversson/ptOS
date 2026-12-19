@@ -60,7 +60,7 @@ struct vdi_render_context {
 static struct vdi_render_context display_context;
 static int surface_fd, surface_window;
 static unsigned surface_count;
-static BOOL background_replaced, replace_background_during_paint, contend_during_paint;
+static BOOL background_replaced, replace_background_during_paint, contend_during_paint, abort_before_discard;
 static WORD (*render_pixels(void))[160]
 {
     if (!display_context.depth) return image;
@@ -263,6 +263,8 @@ LONG cuis_call6(ULONG fn, UQUAD a, UQUAD b, UQUAD c, UQUAD d, UQUAD e, UQUAD f)
         if (b == 1) background_state = 3;
         if (b == 3 || b == CUIS_BACKGROUND_PAINT_BEGIN) background_state &= ~2;
         if (b == 4 || b == CUIS_BACKGROUND_PAINT_ABORT) background_state |= 2;
+        if (b == CUIS_BACKGROUND_PAINT_ABORT && background_replaced)
+            abort_before_discard = aes_app_context(&aes_global)->desktop.paint_ready;
         return E_OK;
     }
     if (fn == CUIS_DISPLAY_INFO) {
@@ -1429,7 +1431,8 @@ static int desktop_drawing_checks(void)
         VERIFY(retained->pixels[y][x] == 3 && image[y][x] == saved[y][x]);
     background_state |= 2; replace_background_during_paint = TRUE;
     VERIFY(aes_desktop_dispatch(&aes_global,FALSE) == E_OK && background_state == 3 && !nesting);
-    VERIFY(background_replaced && aes_app_context(&aes_global)->desktop.surface == retained && surface_count == 1);
+    VERIFY(background_replaced && abort_before_discard &&
+           aes_app_context(&aes_global)->desktop.surface == retained && surface_count == 1);
     replace_background_during_paint = background_replaced = FALSE;
     draw_error = TRUE;
     VERIFY(aes_desktop_dispatch(&aes_global,FALSE) == EACCDN && background_state == 3 && !nesting);
