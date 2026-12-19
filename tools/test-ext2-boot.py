@@ -337,13 +337,16 @@ def probe_system_root(args, work, case):
         settings += f"""
 [mount:nested]
 source = U:/Bound
- target = U:/Tmp/Nested
+target = U:/Tmp/Nested
 [mount:bound]
 source = U:/SUB
 target = U:/Bound
 [mount:dev]
 type = devfs
 target = U:/Dev
+[mount:pts-child]
+source = U:/Bound
+target = U:/Dev/pts/slot
 [mount:tmp]
 source = V:/ram
 type = ramfs

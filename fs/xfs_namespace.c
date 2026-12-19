@@ -1216,6 +1216,7 @@ static LONG xfs_walk_path(PD *process, const char *path, XFS_PATH_KIND kind,
             result->volume_depth = 0;
             type = XFS_IFDIR;
             if (!rc) rc = xfs_check_cwd(&result->next);
+            if (rc == E_CHNG) (void)xfs_detach_directory(result->view);
             junction = xfs_junction(result->view);
             if (!rc && !junction_live(junction)) rc = E_CHNG;
         } else if (parent && current && depth == current->parent_depth + 1U) {
@@ -1538,32 +1539,38 @@ static LONG junction_install(XFS_RESOLVED *target, XFS_RESOLVED *source, BOOL re
     return E_OK;
 }
 
+static LONG junction_prepare(const char *path, const XFS_JUNCTION_SOURCE *spec, ULONG *id,
+                             XFS_RESOLVED *target, XFS_RESOLVED *source, XFS_RESOLVED *shadow)
+{
+    char alias[13] = "";
+    const char *name;
+    LONG rc = xfs_resolve_path(run, path, XFS_PARENT_PATH, FALSE, target);
+
+    if (rc < 0) return rc;
+    name = target->name;
+    if (target->junction_leaf) return EEXIST;
+    if (!*name || !strcmp(name, ".") || !strcmp(name, "..") || strchr(name, '*') || strchr(name, '?'))
+        return EINVAL;
+    rc = xfs_resolve_path(run, path, XFS_NOFOLLOW_PATH, FALSE, shadow);
+    if (!rc) rc = junction_component(target, shadow, alias, &name);
+    if (!rc) rc = junction_open_source(spec, source);
+    if (!rc) rc = junction_install(target, source, spec->readonly, name, alias, id);
+    return rc;
+}
+
 LONG xfs_attach_directory(const char *path, const XFS_JUNCTION_SOURCE *spec, ULONG *id)
 {
     XFS_RESOLVED target = {0}, source = {0}, shadow = {0};
     XFS_DISK_FAILURE failure;
-    char alias[13] = "";
-    const char *name;
     LONG rc;
 
     if ((path[0] != 'U' && path[0] != 'u') || path[1] != ':' || !vfs_separator(path[2]))
         return EINVAL;
-    rc = xfs_resolve_path(run, path, XFS_PARENT_PATH, FALSE, &target);
-    if (rc < 0) return rc;
-    name = target.name;
-    if (target.junction_leaf) rc = EEXIST;
-    else if (!*name || !strcmp(name, ".") || !strcmp(name, "..") || strchr(name, '*') || strchr(name, '?'))
-        rc = EINVAL;
-    else {
-        rc = XFS_TRY(xfs_resolve_path(run, path, XFS_NOFOLLOW_PATH, FALSE, &shadow), &failure);
-        if (!rc) rc = XFS_TRY(junction_component(&target, &shadow, alias, &name), &failure);
-        if (!rc) rc = XFS_TRY(junction_open_source(spec, &source), &failure);
-        if (!rc) rc = XFS_TRY(junction_install(&target, &source, spec->readonly, name, alias, id), &failure);
-        if (rc == E_CHNG && failure.raised) fs_media_changed(failure.drive);
-    }
+    rc = XFS_TRY(junction_prepare(path, spec, id, &target, &source, &shadow), &failure);
     xfs_release_path(&shadow);
     xfs_release_path(&source);
     xfs_release_path(&target);
+    if (rc == E_CHNG && failure.raised) fs_media_changed(failure.drive);
     return rc;
 }
 
@@ -2343,6 +2350,7 @@ static LONG junction_dirent(const XFS_DIRREF *dir, XFS_DIR_VIEW *view, XFS_RECOR
                    xfs_release_directory(&source));
     if (!rc) record->attachment = source.mount;
     xfs_release_directory(&source);
+    if (rc == E_CHNG) (void)xfs_detach_directory(id);
     if (rc < 0) return rc;
     record->junction_id = view->after = id;
     return prefix + strlen(record->name + prefix) + 1;

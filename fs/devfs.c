@@ -613,13 +613,20 @@ static long _cdecl device_label(fcookie *cookie, char *name, int size)
     return strlcpy(name, "dev", size) < (size_t)size ? E_OK : ERANGE;
 }
 
+static long _cdecl device_directory_identity(const fcookie *cookie, UQUAD *identity)
+{
+    *identity = cookie->aux;
+    return E_OK;
+}
+
 static const struct ptos_xfs_extensions devfs_extensions = {
     .version = PTOS_XFS_EXT_VERSION, .size = sizeof(devfs_extensions),
     .flags = PTOS_XFS_NATIVE_OPEN | PTOS_XFS_STREAM_IO |
              PTOS_XFS_CONCURRENT_IO | PTOS_XFS_DIR_INDEX,
     .clone_dir = device_clone, .ready = device_ready_now, .ready_at = device_ready,
     .ioctl_spec = device_ioctl_spec, .ioctl = device_ioctl,
-    .user_transfer = device_user_transfer
+    .user_transfer = device_user_transfer,
+    .directory_identity = device_directory_identity
 };
 
 void devfs_init(void)

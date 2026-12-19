@@ -98,6 +98,8 @@ static int mounts_probe(int marker)
     fd = Fopen("U:/DEV/null", 0);
     CHECK(fd >= 0 && Fclose(fd) == 0);
     CHECK(read_byte("U:/Dev/KEEP.DAT") < 0);
+    CHECK(read_byte("U:/Dev/pts/slot/ITEM.DAT") == 's');
+    CHECK(read_byte("U:/Dev/slot/ITEM.DAT") < 0 && read_byte("V:/dev/pts/slot/ITEM.DAT") < 0);
     CHECK(read_byte(backing) == 'd');
     CHECK(read_byte(catalog) == 'd');
     CHECK(listed("U:/*.*", "DEV") == 1 && listed("U:/*.*", "TMP") == 1);

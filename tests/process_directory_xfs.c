@@ -639,6 +639,11 @@ static void test_directory_attachments(void)
 
     CHECK(xfs_bind_system_root(2,FALSE,NULL) == E_OK);
     CHECK(xfs_rebind_drive(3,&second_mount,3) == E_OK);
+    fault_kind = 1;
+    fault_code = EREADF;
+    CHECK(xfs_attach_directory("U:/UNREADABLE/Attached",&spec,&attachment) == EREADF);
+    CHECK(acquired == released && !heap_objects);
+    fault_kind = 0;
     CHECK(xfs_attach_directory("U:/Attached",&spec,&attachment) == E_OK);
     CHECK(xfs_attach_directory("U:/Attached",&spec,&copy) == EEXIST);
     CHECK(xfs_attach_directory("U:/Attached/Nested",&bind,&nested) == E_OK);
