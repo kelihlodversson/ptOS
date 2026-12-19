@@ -173,10 +173,16 @@ BOOL aes_end_legacy_redraw(AESGLOBAL *global)
     return release_update(app,aes_application_session(global));
 }
 
-static BOOL owns_redraw_scope(const AES_WINDOW_STATE *windows)
+static BOOL owns_legacy_draw_scope(const AES_WINDOW_STATE *windows)
 {
     return windows->redraw_owner_tid == aes_redraw_tid() &&
         (windows->update_depth || windows->frame_overlays || windows->redraw_scopes);
+}
+
+static BOOL owns_redraw_scope(const AES_APP_CONTEXT *app)
+{
+    return owns_legacy_draw_scope(&app->windows) ||
+           vdi_context_current_paint(app->graphics.render_context) > 0;
 }
 
 /* Denied redraws must be deliverable even while another thread holds the
@@ -460,7 +466,7 @@ static BOOL begin_message_redraw(const WORD message[8], AESGLOBAL *global, LONG 
 #if CONF_WITH_AES_OPAQUE_MOVES
     aes_note_window_redraw(message,global);
 #endif
-    if (!app->graphics.surface_handle || owns_redraw_scope(&app->windows)) return TRUE;
+    if (!app->graphics.surface_handle || owns_redraw_scope(app)) return TRUE;
     session = aes_application_session(global);
     result = acquire_update(app,session,CUIS_DISPLAY_TRY_REDRAW);
     /* Leave extended messages intact so appl_read_16() can consume their payload. */
@@ -494,7 +500,7 @@ BOOL aes_begin_message_redraw(const WORD message[8], AESGLOBAL *global)
         /* Scroll messages carry an action or slider value, not damage. */
         LONG session;
         if (global->ap_4resv != CLASSIC_CONTEXT_TAG || !app->graphics.surface_handle ||
-            owns_redraw_scope(&app->windows)) return TRUE;
+            owns_redraw_scope(app)) return TRUE;
         session = aes_application_session(global);
         if (acquire_update(app,session,CUIS_DISPLAY_TRY_REDRAW) != E_OK) {
             (void)drop_classic_target(app);
@@ -542,7 +548,7 @@ BOOL aes_retry_message_redraw(WORD message[8], AESGLOBAL *global, BOOL bind)
 {
     AES_APP_CONTEXT *app = aes_app_context(global);
     LONG session = aes_application_session(global);
-    BOOL scoped = owns_redraw_scope(&app->windows), acquired = FALSE;
+    BOOL scoped = owns_redraw_scope(app), acquired = FALSE;
     LONG result;
     struct gem_window *window;
     GRECT work;
@@ -1458,7 +1464,7 @@ short mt_wind_get(short id, short field, short *a, short *b, short *c, short *d,
     if ((field != WF_FIRSTXYWH && field != WF_NEXTXYWH) ||
         !global || global->ap_4resv != CLASSIC_CONTEXT_TAG ||
         !(app = aes_app_context(global)) || !app->graphics.surface_handle ||
-        owns_redraw_scope(&app->windows))
+        owns_redraw_scope(app))
         return local_wind_get(id,field,a,b,c,d,global,FALSE);
 
     /* Serialize lookup, region enumeration and VDI retention with window
@@ -1625,7 +1631,7 @@ short mt_wind_draw_begin(short id, AES_WINDOW_SCOPE *scope, AESGLOBAL *global)
     if (!scope || scope->token || session < 0) return 0;
     app = aes_app_context(global);
     tid = aes_redraw_tid();
-    if (!tid || global->ap_4resv == CLASSIC_CONTEXT_TAG || owns_redraw_scope(&app->windows))
+    if (!tid || global->ap_4resv == CLASSIC_CONTEXT_TAG || owns_legacy_draw_scope(&app->windows))
         return begin_legacy_window_draw(id,scope,global);
     if (cuis_call6(CUIS_DISPLAY_LOCK,session,1,1,0,0,0) != E_OK) return 0;
     aes_claim_redraws(app);
