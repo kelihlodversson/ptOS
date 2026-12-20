@@ -22,9 +22,12 @@ implementation. There is one public provider per event stream.
   reach hangup. Outstanding cookies keep the instance alive without retaining
   its name. Reusing the name creates a new directory identity. Operations and
   names have static storage and unregister is a controller operation.
-- `may_open` can check access before an open checks the subscription quota.
-  `bind` rechecks authorization, initializes the per-open state and can enqueue
-  an initial record. The callback unwinds its own state on failure.
+- XEP calls the optional `may_open` predicate before checking the quota and
+  again after allocating storage, immediately before binding. The predicate
+  runs with IRQs masked and has no side effects. XEP also checks that a
+  process-private subscriber still has a live PROCESS at that point. `bind`
+  initializes provider-owned state and can enqueue an initial record. It can
+  perform additional admission checks and unwinds its own state on failure.
   `unbind` releases provider-side state at final close. A provider can retire
   a subscription early with `xep_retire`, for example when its CUIS session
   ends. With `XEP_PROCESS_PRIVATE`, descriptors stay with the opening process,
@@ -49,15 +52,21 @@ implementation. There is one public provider per event stream.
   `F_SETFL` and readiness use the ordinary descriptor APIs. Reads consume whole
   records after successful checked copyout. Blocking reads wait through the
   cooperative scheduler and return as soon as they run out of available records.
-  `Fpoll_time64` checks readiness without consuming records. XFS keeps the OFD
-  pinned across pending reads and completes cancellation after it drops the pin.
+  `Fpoll_time64` checks readiness without consuming records. XFS pins the OFD
+  across a pending read, including the scheduler's checks of its readiness
+  predicate. A cancelled wait returns through XEP to release its reader claim,
+  then through XFS to drop the OFD pin before GEMDOS delivers cancellation.
+  The OFD owns the provider cookie through final close. The cookie holds the
+  retired instance even if a different provider has registered the same name.
 
 Registry and descriptor state use the kernel's single-CPU interrupt exclusion.
 Producers that call delivery, visit subscriptions or retire one hold the same
 exclusion across their authoritative state change. Provider callbacks for bind,
-close, copyout commit and controls run with IRQs masked and may neither sleep
-nor allocate. The optional pre-wait hook runs outside that exclusion. The idle
-hook is entered masked and returns masked, using the existing IRQ wait path.
+close, copyout commit and control execution run with IRQs masked and may neither
+sleep nor allocate. `ioctl_spec` describes payload layout without changing
+state and can run outside that exclusion, as can the optional pre-wait hook.
+The idle hook is entered masked and returns masked, using the existing IRQ
+wait path for x32, ARMv7 or m68k.
 XEP allocates storage when an OFD opens and charges it to that provider before
 allocation. The bounded registry permits 16 live or retained instances, and
 there are caps of 64 subscriptions, 128 KiB per instance and 8 KiB per

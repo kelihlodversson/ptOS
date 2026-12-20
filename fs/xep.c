@@ -252,6 +252,13 @@ static BOOL owns_client(const XEP_CLIENT *client)
     return !client->owner || (client->basepage == run && kproc_live_pd(client->owner) == run);
 }
 
+static LONG open_allowed(const XEP_PROVIDER *provider)
+{
+    if (!provider->registered) return EUNDEV;
+    if (provider->ops->may_open && !provider->ops->may_open()) return EACCDN;
+    return E_OK;
+}
+
 static long _cdecl xep_open(FILEPTR *file)
 {
     XEP_PROVIDER *provider = (XEP_PROVIDER *)(uintptr_t)file->fc.index;
@@ -264,8 +271,7 @@ static long _cdecl xep_open(FILEPTR *file)
     /* Reserve the quota before allocation. Include any open in progress so
      * multiple preempted opens cannot exceed the provider's memory limit. */
     irq = kowner_irq_save();
-    result = provider->registered ? E_OK : EUNDEV;
-    if (!result && ops->may_open && !ops->may_open()) result = EACCDN;
+    result = open_allowed(provider);
     if (!result && provider->count == ops->max_clients) result = ENHNDL;
     if (!result) provider->count++;
     kowner_irq_restore(irq);
@@ -288,8 +294,10 @@ static long _cdecl xep_open(FILEPTR *file)
         client->basepage = run;
     }
     irq = kowner_irq_save();
-    if (!provider->registered) result = EUNDEV;
-    else if (ops->bind) result = ops->bind(client);
+    /* Allocation may let the provider or the opening PROCESS retire. */
+    result = open_allowed(provider);
+    if (!result && !owns_client(client)) result = EACCDN;
+    if (!result && ops->bind) result = ops->bind(client);
     if (!result) {
         client->next = provider->clients;
         provider->clients = client;

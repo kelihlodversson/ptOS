@@ -71,6 +71,7 @@ static ULONG allocations, frees;
 static void *reuse_allocation;
 static BOOL fail_allocation;
 static ULONG fail_at_allocation;
+static void (*allocation_hook)(void);
 static LONG copied[5];
 static BOOL fail_copy;
 static UQUAD fail_copy_address;
@@ -271,6 +272,12 @@ void *kalloc(ULONG bytes)
         fail_allocation || (fail_at_allocation && allocations == fail_at_allocation) ||
         allocations == 1024)
         return NULL;
+    if (allocation_hook) {
+        void (*hook)(void) = allocation_hook;
+
+        allocation_hook = NULL;
+        hook();
+    }
     if (reuse_allocation) {
         void *result=reuse_allocation; reuse_allocation=NULL; allocations++;
         memset(result,0xa5,bytes); return result;

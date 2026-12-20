@@ -1,7 +1,10 @@
 /* Exercise a second provider through the same XEP core as the keyboard. */
 static XEP_PROVIDER *retire_before_wait;
+static BOOL probe_revoked;
 
-static BOOL probe_may_open(void) { return run == &first; }
+static BOOL probe_may_open(void) { return run == &first && !probe_revoked; }
+
+static void probe_revoke_access(void) { probe_revoked = TRUE; }
 
 static void probe_before_wait(void)
 {
@@ -74,6 +77,12 @@ static int xep_checks(void)
     CHECK(xep_publish(provider, &value) == E_OK && before == allocations && notifications == poll_notifications);
     kowner_irq_restore(irq);
     a.fc.index = b.fc.index = rejected.fc.index = (long)(uintptr_t)provider;
+    CHECK(xep_hold(provider) == E_OK);
+    allocation_hook = probe_revoke_access;
+    CHECK(xep_device.open(&rejected) == EACCDN && !allocation_hook && probe_revoked);
+    CHECK(!rejected.devinfo && !xep_first(provider) && !provider->count && allocations == frees);
+    xep_release(provider);
+    probe_revoked = FALSE;
     CHECK(xep_hold(provider) == E_OK && xep_device.open(&a) == E_OK);
     CHECK(xep_hold(provider) == E_OK && xep_device.open(&b) == E_OK);
     CHECK(xep_device.open(&rejected) == ENHNDL);
@@ -125,6 +134,9 @@ static int xep_checks(void)
     rejected.flags = 0;
     rejected.fc.index = (long)(uintptr_t)replacement;
     CHECK(xep_hold(replacement) == E_OK && xep_device.open(&rejected) == E_OK);
+    cancel_on_wait = 1;
+    CHECK(xep_read(&rejected,(uintptr_t)received,size) == EACCDN && !cancel_on_wait);
+    CHECK(!client_of(&rejected)->reading && input_irqs);
     retire_before_wait = replacement;
     CHECK(xep_read(&rejected,(uintptr_t)received,size) == 0 && !retire_before_wait);
     CHECK(xep_ready(&rejected,0) == FS_READY_HANGUP);

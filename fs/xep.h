@@ -18,6 +18,7 @@ typedef struct {
     UWORD version, size;
     const char *name;
     unsigned flags, read_size, record_size, capacity, max_clients, client_size;
+    /* Side-effect-free check before quota reservation and before binding. */
     BOOL (*may_open)(void);
     LONG (*bind)(XEP_CLIENT *client);
     void (*unbind)(XEP_CLIENT *client);
