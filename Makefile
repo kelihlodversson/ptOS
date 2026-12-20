@@ -262,12 +262,8 @@ MULTILIBFLAGS = $(CPUFLAGS) -fno-pic -mcmodel=large -mno-red-zone \
 # later otherwise treat as the unmapped null page (-Warray-bounds).
 TOOLCHAIN_CFLAGS = -ffreestanding --param=min-pagesize=0
 
-# See the MULTILIBFLAGS comment above. All seven objects below are kept
-# on plain -fpie; none of them do the cross-translation-unit function-
-# pointer-assignment pattern that makes the rest of the tree need the
-# -mcmodel=large fix (verified by inspection), so nothing is lost by
-# leaving them as they were. Five of the seven need to stay -fpie for a
-# separate reason -- they execute across the higher-half address change
+# See the MULTILIBFLAGS comment above. These boot objects stay on -fpie
+# because they execute across the higher-half address change
 # itself: bios/machine/pc-x86_64/startup.c's efi_main(), and everything
 # it calls before x86_64_relocate_higher_half() --
 # x86_64_build_page_tables()/x86_64_build_physmap()/x86_64_low_to_high()
@@ -285,17 +281,11 @@ TOOLCHAIN_CFLAGS = -ffreestanding --param=min-pagesize=0
 # not yet live (CR3 isn't switched until x86_64_relocate_higher_half(),
 # the very last thing efi_main() does) -- an immediate #PF on a
 # plausible-looking but entirely wrong address, caught the hard way
-# before this override was added. The remaining two are along for the
-# ride rather than independently required: earlycon.c, because
-# earlycon_puts() is called from every one of the five above and needs
-# to work correctly on both sides of the jump for that reason (even
-# though it makes no address-of-a-relocatable-symbol reference of its
-# own); and memory.c, whose pc_x86_64_memory_init() is actually
-# post-jump-only and would be safe either way, kept here too since it is
-# a small, leaf-level early-boot file in the same directory, not worth a
-# separate case.
+# before this override was added. earlycon_puts() is likewise called on
+# both sides of the jump. memory.c runs after the jump and uses the
+# normal flags so references to phystop use PE base relocations.
 X86_64_PIE_OBJS = obj/startup.o obj/pgtable.o obj/pe_reloc.o obj/pmem.o \
-                  obj/earlycon.o obj/memory.o obj/gop.o
+                  obj/earlycon.o obj/gop.o
 $(X86_64_PIE_OBJS): X86_64_PIE_OVERRIDE = -fpie -mcmodel=small
 else
 # The kernel can never assume a real FPU is present -- processor.S detects
