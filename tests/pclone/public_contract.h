@@ -295,6 +295,7 @@ static void phase1_account(const char *stage, long baseline)
 static volatile long anchored_thief_stop, anchored_thief_taken, anchored_thief_polls;
 #if defined(TEST_WITH_IRQ_RESTART)
 static volatile long anchored_thief_excluded;
+#define B2_WAIT_WITNESS "B2WAIT.OK"
 #endif
 static void anchored_thief(void *argument)
 {
@@ -302,14 +303,29 @@ static void anchored_thief(void *argument)
     while (!anchored_thief_stop) {
         long result = Pwaitpid(-1,1,0);
         if (result > 0) anchored_thief_taken = result;
-#if defined(TEST_WITH_IRQ_RESTART)
-        if (result == -36L) anchored_thief_excluded++;
-#endif
         anchored_thief_polls++;
         (void)Syield();
     }
     Pterm(0);
 }
+#if defined(TEST_WITH_IRQ_RESTART)
+static void anchored_irq_thief(void *argument)
+{
+    (void)argument;
+    while (!anchored_thief_stop) {
+        long result=Pwaitpid(-1,1,0);
+        if (result>0) anchored_thief_taken=result;
+        if (result==-36L && !anchored_thief_excluded) {
+            long handle=Fcreate(B2_WAIT_WITNESS,0);
+            if (handle>=0 && !Fclose((short)handle))
+                anchored_thief_excluded=1;
+        }
+        anchored_thief_polls++;
+        (void)Syield();
+    }
+    Pterm(0);
+}
+#endif
 #endif
 static void test_public_contract(unsigned char *stack)
 {
