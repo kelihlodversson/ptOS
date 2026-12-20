@@ -30,8 +30,9 @@ if fastcall:
     k.syms['CONF_WITH_MFASTCALL'].set_value(2)
     assert any(k.syms[name].str_value == 'y' for name in
                ('CONF_M68K_PREEMPT_030', 'CONF_M68K_PREEMPT_040_FASTCALL'))
-if (k.syms['CONF_M68K_PREEMPT_030'].str_value == 'y' and
-        os.environ.get('HATARI_TIMER_FPU', '68882') == '68882'):
+if ((k.syms['CONF_M68K_PREEMPT_030'].str_value == 'y' and
+     os.environ.get('HATARI_TIMER_FPU', '68882') == '68882') or
+        k.syms['CONF_M68K_PREEMPT_040_FASTCALL'].str_value == 'y'):
     for name in ('CONF_WITH_USER_CALLBACKS', 'CONF_WITH_CALLBACK_FPU_TEST'):
         k.syms[name].set_value(2)
         assert k.syms[name].str_value == 'y', name

@@ -83,8 +83,10 @@ if os.environ.get('NATIVE_PREEMPT') == '1':
                  'CONF_WITH_PRIVATE_CLONE_TEST', 'CONF_WITH_PROCESS_FILES_TEST'):
         k.syms[name].set_value(2)
         assert k.syms[name].str_value == 'y', name
-    if (k.syms['CONF_M68K_PREEMPT_030'].str_value == 'y' and
-            os.environ.get('AMIBERRY_FPU') == '68882'):
+    if ((k.syms['CONF_M68K_PREEMPT_030'].str_value == 'y' and
+         os.environ.get('AMIBERRY_FPU') == '68882') or
+            (k.syms['CONF_M68K_PREEMPT_040_FASTCALL'].str_value == 'y' and
+             os.environ.get('AMIBERRY_FPU') == '68040')):
         for name in ('CONF_WITH_USER_CALLBACKS', 'CONF_WITH_CALLBACK_FPU_TEST'):
             k.syms[name].set_value(2)
             assert k.syms[name].str_value == 'y', name

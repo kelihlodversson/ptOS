@@ -52,6 +52,6 @@ with tempfile.TemporaryDirectory(prefix='ptos-amiberry-config-') as directory:
         assert configured.syms['CONF_WITH_PREEMPTION'].str_value == ('y' if timer else 'n')
         assert configured.syms['CONF_WITH_IRQ_RESTART_TEST'].str_value == ('y' if restart else 'n')
         assert configured.syms['TARGET_AMIGA_ROM'].str_value == 'y'
-        if preempt and preset == 'amiga-aspace':
+        if preempt and (preset == 'amiga-aspace' or fastcall):
             assert configured.syms['CONF_WITH_CALLBACK_FPU_TEST'].str_value == 'y'
 print('Amiberry cooperative, deferred IRQ and timer test profiles: PASS (configuration only)')
