@@ -27,7 +27,8 @@ exceeds the former 256 KiB ROM budget. The Amiga needs Zorro II fast
 RAM for the process window. The virtual m68k kernel uses the 040 page table
 format. Its early CPU check rejects CPUs that cannot run that kernel.
 
-The 68030 Atari and Amiga profiles require timer-driven USER preemption.
+The 68030 Atari and Amiga profiles and 68040 fastcall kernels require
+timer-driven USER preemption.
 The native Hatari and Amiberry jobs exercise the corresponding stack and
 fastcall ABIs, with FPU variants and Amiberry cache modes. The scheduler
 documentation records the evidence required for qualification.
