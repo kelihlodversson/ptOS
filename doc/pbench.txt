@@ -184,13 +184,16 @@ separate CDIS scanout tests exercise presentation. The GEM dialog, window
 and input inquiry tests use the desktop build of pBench.
 
     make falcon-aspace_defconfig
-    CONFIG_= python3 -m setconfig CONF_WITH_CDIS_SURFACES=y
+    CONFIG_= python3 -m setconfig CONF_WITH_CDIS_SURFACES=y BUILD_LTO=y
     make -j2 ptos512k.img obj/ldso/runtime/GEMSYS obj/libvdi/PBENCH.TOS
     python3 tools/pBench/run-native-hatari.py --cpu 68030 --output logs/pbench-68030.txt
 
-For the 68040 lane, use falcon-aspace040_defconfig and --cpu 68040. The
-runner uses one pass and requires a complete report with the established
-operation counts. CI retains the raw timings and the emulator log.
+Link-time optimization fits the 68030 CDIS build in the 512 KiB ROM. For the
+68040 lane, start with falcon-aspace040_defconfig, add TARGET_1024=y and
+OPTIMIZE_SIZE=y to setconfig, build ptos1024k.img, and run with --cpu 68040
+--rom ptos1024k.img. The runner uses one pass and requires a complete report
+with the established operation counts. CI retains the raw timings and the
+emulator log.
 
 
 The tests
