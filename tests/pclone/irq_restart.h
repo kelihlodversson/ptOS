@@ -465,20 +465,11 @@ long pclone_run_irq_image(int role)
 #if defined(TEST_WITH_MULTITHREADING) && !defined(TEST_M68K_ROM_WINDOW)
     if(role=='O')return irq_restart_orphan_image();
 #endif
-    for(i=0;i<2;i++) {
-        long memory=Malloc(RUNNABLE_STACK_SIZE);
-        if(memory<=0) { ok=0;break; }
-        runnable_stacks[i]=(void *)memory;
-    }
-    if(ok)ok=irq_restart_peers(role=='R'?0:1,1,role=='N');
-#if defined(TEST_M68K_ROM_WINDOW) && defined(TEST_WITH_MULTITHREADING)
-    if(ok && role=='R')ok=irq_restart_test_retirement();
-#endif
-    if(ok && role=='A') {
+    if(role=='A') {
         unsigned long start=(unsigned long)Ssystem(S_GETLVAL,0x4baL,0L);
         long handle;
-        /* Stay an exact-wait child until the sibling has actually polled
-         * its reserved status. A timer may otherwise run only the B2 peers. */
+        /* Observe the wait claim before taking the B2 resource baselines.
+         * The sibling publishes the witness only after closing its file. */
         while((handle=Fopen(B2_WAIT_WITNESS,0))<0) {
             if ((unsigned long)Ssystem(S_GETLVAL,0x4baL,0L)-start>=1000UL) {
                 ok=0;
@@ -488,6 +479,15 @@ long pclone_run_irq_image(int role)
         }
         if(handle>=0 && Fclose((short)handle))ok=0;
     }
+    for(i=0;ok && i<2;i++) {
+        long memory=Malloc(RUNNABLE_STACK_SIZE);
+        if(memory<=0) { ok=0;break; }
+        runnable_stacks[i]=(void *)memory;
+    }
+    if(ok)ok=irq_restart_peers(role=='R'?0:1,1,role=='N');
+#if defined(TEST_M68K_ROM_WINDOW) && defined(TEST_WITH_MULTITHREADING)
+    if(ok && role=='R')ok=irq_restart_test_retirement();
+#endif
     while(i)if(Mfree(runnable_stacks[--i]))ok=0;
     return ok && !ptest_failures()?0x713b:87;
 }
@@ -500,6 +500,7 @@ static void irq_restart_test_exact_child(void)
     anchored_thief_stop=anchored_thief_taken=anchored_thief_polls=0;
     anchored_thief_excluded=0;
     (void)Fdelete(B2_WAIT_WITNESS);
+    (void)Fdelete(B2_WAIT_TEMP);
     if(launch_entry(anchored_irq_thief,CLONE_VM|CLONE_SAME_PROCESS,
                     runnable_stacks[2],&pid,&tid)<=0) {
         ptest_assert_msg(0,"start competing B2 exact-child waiter");

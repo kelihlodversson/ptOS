@@ -296,6 +296,7 @@ static volatile long anchored_thief_stop, anchored_thief_taken, anchored_thief_p
 #if defined(TEST_WITH_IRQ_RESTART)
 static volatile long anchored_thief_excluded;
 #define B2_WAIT_WITNESS "B2WAIT.OK"
+#define B2_WAIT_TEMP "B2WAIT.TMP"
 #endif
 static void anchored_thief(void *argument)
 {
@@ -316,8 +317,9 @@ static void anchored_irq_thief(void *argument)
         long result=Pwaitpid(-1,1,0);
         if (result>0) anchored_thief_taken=result;
         if (result==-36L && !anchored_thief_excluded) {
-            long handle=Fcreate(B2_WAIT_WITNESS,0);
-            if (handle>=0 && !Fclose((short)handle))
+            long handle=Fcreate(B2_WAIT_TEMP,0);
+            if (handle>=0 && !Fclose((short)handle) &&
+                !Frename(0,B2_WAIT_TEMP,B2_WAIT_WITNESS))
                 anchored_thief_excluded=1;
         }
         anchored_thief_polls++;
