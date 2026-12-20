@@ -635,7 +635,7 @@ static void probe_increment(volatile long *counter)
 {
 #if defined(TEST_WITH_PREEMPTION) && defined(__mc68000__)
     long observed,next;
-    /* Phase C is 040-only here. CAS is indivisible, requires no USER lock
+    /* CAS is indivisible, requires no USER lock
      * across an IRQ/cancellation, and these prewarmed cells are aligned/RW. */
     __asm__ volatile (
         ".chip 68020\n\t"
@@ -2094,7 +2094,21 @@ static void test_runnable(void)
     }
     test_process_wait();
 #if defined(TEST_WITH_PREEMPTION)
+#if defined(TEST_M68K_ROM_WINDOW) && defined(__mc68000__)
+    {
+        long cpu=0;
+        /* The shared Amiga 040/060 ROM also boots on 68060. Its retained
+         * IRQ-return backend will be qualified separately. */
+        ptest_assert_msg(Ssystem(S_GETCOOKIE,0x5f435055L,(long)&cpu)==0,
+                         "detect the native CPU for timer qualification");
+        if (cpu==30 || cpu==40)
+            test_preempt();
+        else
+            ptest_assert_msg(cpu==60,"expected a CPU supported by the m68k ROM");
+    }
+#else
     test_preempt();
+#endif
 #endif
 #if defined(__arm__) || defined(__mc68000__)
     {

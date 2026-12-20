@@ -9,7 +9,8 @@ only owners. This adds policy to the existing dispatcher and B2 return path.
 Capability and accounting
 --------------------------
 CONF_WITH_PREEMPTION is mandatory for higher-half 68030 ROM kernels,
-including custom production configurations. Private clone test builds can
+and for 68040 fastcall ROM kernels, including custom production
+configurations. Private clone test builds can
 disable it to exercise the separate B2 IRQ transport. Other eligible profiles
 retain their existing configuration policy. The 68030 stack and fastcall
 ABIs use the same format-0 IRQ return and scheduler transaction as the 68040
@@ -97,7 +98,7 @@ Runtime refusals and boundaries
 --------------------------------
 Existing restrictions remain: x32 TLS/XSAVE/AVX and unsupported control/GS
 phase; ARM Thumb/Jazelle/IT, FIQ and unsupported VFP/MMU state; m68k non-format0,
-060 delayed return, 040 fastcall and busy/pending/foreign FPU state. A 040 ROM
+060 delayed return and busy/pending/foreign FPU state. A 040 ROM
 booted on another CPU does not qualify that CPU. Callback frames, borrowed
 nested launchers, owners/leaf/legacy IRQ scopes and arbitrary kernel frames
 never gain return authority. Ordinary IRQ return remains intact.
@@ -394,3 +395,16 @@ with 68882 and caches off. The focused fastcall probes passed without
 an FPU, with 68881, and with 68882 including the callback fixture with
 caches on. Release builds fit the Atari and Amiga 512 KiB ROMs with
 89,248 and 159,368 bytes free, respectively. These runs were local.
+
+Higher-half 68040 fastcall ROMs (#1112)
+--------------------------------------
+The Falcon, TT and Amiga higher-half 68040 ROMs use the same validated
+format-0 return and 68040 MMU/FPU binding for fastcall as for the stack
+ABI. The IRQ wrapper saves the interrupted registers before calling C
+and restores the complete supported FPU image after its last C call.
+The syscall saved-return configuration remains tied to its own ABI.
+The Amiga ROM also boots on 68060, which still uses ordinary IRQ return.
+
+The emulator matrix exercises 68040 fastcall on Falcon and TT and on Amiga
+with the internal FPU or without an FPU. The Amiga jobs exercise both cache
+modes. Release ROM size is checked separately from the native test builds.

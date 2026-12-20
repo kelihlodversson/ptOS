@@ -19,6 +19,7 @@ with tempfile.TemporaryDirectory(prefix='ptos-amiberry-config-') as directory:
             ('amiga-aspace040', True, False, False, False),
             ('amiga-aspace', True, False, False, False),
             ('amiga-aspace040', True, True, False, False),
+            ('amiga-aspace040', True, True, False, True),
             ('amiga-aspace', True, True, False, False),
             ('amiga-aspace', True, True, False, True),
             ('amiga-aspace', False, False, True, False),
@@ -36,7 +37,7 @@ with tempfile.TemporaryDirectory(prefix='ptos-amiberry-config-') as directory:
         os.environ['IRQ_RESTART_FASTCALL'] = str(int(fastcall))
         os.environ['TIMER_STACK_ABI'] = str(int(not fastcall))
         os.environ['AMIBERRY_FPU'] = '68882' if preset == 'amiga-aspace' else '68040'
-        timer = preempt or (preset == 'amiga-aspace' and not restart)
+        timer = preempt or (not restart and not proof and (preset == 'amiga-aspace' or fastcall))
         scope = {}
         try:
             exec(compile(configure, 'ci-amiberry.sh/PYCONFIG', 'exec'), scope)

@@ -97,6 +97,8 @@ jobs:
       matrix:
         include:
           - {cpu: '68040', config: amiga-aspace040, fpu: '68040', abi: stack}
+          - {cpu: '68040', config: amiga-aspace040, fpu: '68040', abi: fastcall}
+          - {cpu: '68040', config: amiga-aspace040, fpu: '0', abi: fastcall}
           - {cpu: '68030', config: amiga-aspace, fpu: '0', abi: fastcall}
           - {cpu: '68030', config: amiga-aspace, fpu: '68881', abi: fastcall}
           - {cpu: '68030', config: amiga-aspace, fpu: '68882', abi: fastcall}
