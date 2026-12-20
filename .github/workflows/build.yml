@@ -834,7 +834,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {cpu: '68030', config: falcon-aspace, image_type: TARGET_512, rom: ptos512k.img}
+          - {cpu: '68030', config: falcon-aspace, image_type: TARGET_1024, rom: ptos1024k.img}
           - {cpu: '68040', config: falcon-aspace040, image_type: TARGET_1024, rom: ptos1024k.img}
     steps:
       - uses: actions/checkout@v4
