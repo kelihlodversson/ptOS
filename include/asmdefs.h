@@ -31,6 +31,16 @@
 
 #else
 
+/* m68k kernels with managed address spaces keep these objects in the
+ * supervisor window. Early firmware probes explicitly use physical vectors. */
+#if ARCH_M68K && CONF_WITH_PROCESS_ASPACES
+#define KERNEL_VECTOR(offset) (C_SYM(m68k_vectors) + (offset)).l
+#define KERNEL_SYSVAR(address) (address).l
+#else
+#define KERNEL_VECTOR(offset) (offset).w
+#define KERNEL_SYSVAR(address) (address).w
+#endif
+
 /* generate constants for opcodes that are 68010 and above */
 #define MOVEW_CCR_D0        .dc.w 0x42c0            /* 68010-68060 */
 

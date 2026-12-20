@@ -172,9 +172,9 @@ run_one() {
   config=${1%%:*}
   mode=${1#*:}
   local evidence=()
-  if [[ $mode == tt040a ]]; then
-    # This ROM writes RUNTESTS.LOG and shuts down after closing it. Use the
-    # matching ROM symbols to distinguish shutdown from a panic or hang.
+  if [[ $mode == f030a || $mode == tta || $mode == f040a || $mode == tt040a ]]; then
+    # Hatari's console interception reads the BIOS stack as a physical
+    # address. Collect the test log when the higher-half ROM halts instead.
     local map="products/$config/emutos.map"
     evidence=(--halt "$(awk '$2 == "halt" {print $1; exit}' "$map")"
               --panic "$(awk '$2 == "dopanic" {print $1; exit}' "$map")")

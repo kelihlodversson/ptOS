@@ -27,7 +27,9 @@
  * but it is currently unsupported by GCC 4.6.4 (MiNT 20170417)
  */
 UBYTE dskbuf[DSKBUF_SIZE] __attribute__ ((aligned (2)));
+UBYTE dskbuf_alignment[3]; /* FIXME: Unsafe hack to align dskbuf on 4 bytes */
 
+#if !(ARCH_M68K && CONF_WITH_PROCESS_ASPACES)
 /* Workaround for bug in GFA Basic 3.51 startup.
  * Theoretically, we are allowed to put the shifty variable anywhere,
  * then programs may access it through the pointer present in
@@ -38,5 +40,5 @@ UBYTE dskbuf[DSKBUF_SIZE] __attribute__ ((aligned (2)));
  * TOS puts this variable in a region accessible in user mode, so we
  * do too.
  */
-UBYTE dskbuf_alignment[3]; /* FIXME: Unsafe hack to align dskbuf on 4 bytes */
 UBYTE shifty; /* reflects the status up/down of mode keys */
+#endif

@@ -61,18 +61,25 @@
  */
 
 _detect_cpu:
+#if CONF_WITH_PROCESS_ASPACES
+        lea     KERNEL_VECTOR(0),a0
+#else
+        suba.l  a0,a0
+#endif
+detect_cpu_at:
 #if CONF_WITH_ADVANCED_CPU
-        movem.l  d2/a2-a3,-(sp)
+        movem.l  d2/a2-a4,-(sp)
+        move.l  a0,a4           // physical vectors at boot, kernel vectors thereafter
 
 // intercept possible exceptions
 
-        move.l  (0x10).w,a1     // save exception vectors: illegal instruction
-        move.l  (0x2c).w,a2     //   line F
-        move.l  (0xf4).w,a3     //     unimplemented instruction
+        move.l  0x10(a4),a1     // save exception vectors: illegal instruction
+        move.l  0x2c(a4),a2     //   line F
+        move.l  0xf4(a4),a3     //     unimplemented instruction
         lea     exit.w(PC),a0
-        move.l  a0,(0x10).w     // replace vectors
-        move.l  a0,(0x2c).w
-        move.l  a0,(0xf4).w
+        move.l  a0,0x10(a4)     // replace vectors
+        move.l  a0,0x2c(a4)
+        move.l  a0,0xf4(a4)
         move.l  sp,a0           // save the ssp
         nop                     // eventually flush pipelines
 
@@ -130,12 +137,12 @@ x040:   moveq   #40,d0          // assume 68040
 #endif
 
 exit:
-        move.l  a3,(0xf4).w     // restore stuff and exit
-        move.l  a2,(0x2c).w
-        move.l  a1,(0x10).w
+        move.l  a3,0xf4(a4)     // restore stuff and exit
+        move.l  a2,0x2c(a4)
+        move.l  a1,0x10(a4)
         move.l  a0,sp
         nop                     // flush pipelines
-        movem.l  (sp)+,d2/a2-a3
+        movem.l  (sp)+,d2/a2-a4
 #else
         moveq   #0,d0           // say it's a 68000
 #endif /* CONF_WITH_ADVANCED_CPU */
@@ -156,7 +163,8 @@ exit:
  * on a part without an MMU it does not stick, or the access faults.
  */
 C_SYM(pmmu_present):
-        jbsr    _detect_cpu     // d0 = type, high word subtype
+        suba.l  a0,a0
+        jbsr    detect_cpu_at     // d0 = type, high word subtype
         cmpi.w  #30,d0
         jeq     pp_030
         cmpi.w  #40,d0
@@ -254,14 +262,14 @@ _detect_fpu:
         movem.l d2/a2-a3,-(sp)
         move.l  sp,a0           // save the ssp
         moveq   #0,d0           // assume no FPU
-        move.l  (0x2c).w,a1     // save the Line-F vector
-        move.l  (0x08).w,a2
-        move.l  (0x10).w,a3     // QEMU's 'virt' reports FPU opcodes as illegal
+        move.l  KERNEL_VECTOR(0x2c),a1     // save the Line-F vector
+        move.l  KERNEL_VECTOR(0x08),a2
+        move.l  KERNEL_VECTOR(0x10),a3     // QEMU's 'virt' reports FPU opcodes as illegal
         move.l  #fexit,d1
-        move.l  d1,(0x2c).w     // install temporary Line-F
-        move.l  d1,(0x08).w
+        move.l  d1,KERNEL_VECTOR(0x2c)     // install temporary Line-F
+        move.l  d1,KERNEL_VECTOR(0x08)
 #ifdef MACHINE_VIRT_M68K
-        move.l  d1,(0x10).w
+        move.l  d1,KERNEL_VECTOR(0x10)
 #endif
         nop                     // flush pipelines
 
@@ -311,9 +319,9 @@ sfp:    tst.w   0xfffffa40.w    // CIR
         moveq   #0x01,d0        // memory mapped FPU
 #endif
 
-fexit:  move.l  a1,(0x2c).w     // restore Line-F
-        move.l  a2,(0x08).w
-        move.l  a3,(0x10).w
+fexit:  move.l  a1,KERNEL_VECTOR(0x2c)     // restore Line-F
+        move.l  a2,KERNEL_VECTOR(0x08)
+        move.l  a3,KERNEL_VECTOR(0x10)
         move.l  a0,sp
         nop                     // flush pipelines
         swap    d0
@@ -325,13 +333,13 @@ fexit:  move.l  a1,(0x2c).w     // restore Line-F
 
 #if CONF_WITH_SFP004
         move.l  sp,a0           // save the ssp
-        move.l  (0x08).w,a1     // save the bus error vector
+        move.l  KERNEL_VECTOR(0x08),a1     // save the bus error vector
         move.l  #nosfp,d1
-        move.l  d1,(0x08).w     // install temporary bus error vector
+        move.l  d1,KERNEL_VECTOR(0x08)     // install temporary bus error vector
         nop                     // flush pipelines
         tst.w   0xfffffa40.w    // CIR
         moveq   #0x01,d0        // memory mapped FPU
-nosfp:  move.l  a1,(0x08).w     // restore bus error
+nosfp:  move.l  a1,KERNEL_VECTOR(0x08)     // restore bus error
         move.l  a0,sp
         nop                     // flush pipelines
         swap    d0
@@ -356,7 +364,7 @@ C_SYM(processor_init):
 #if CONF_WITH_ADVANCED_CPU
         jeq     m68000
 
-        move.w  #1,C_SYM(longframe).w // this is a 68010 or later
+        move.w  #1,KERNEL_SYSVAR(C_SYM(longframe)) // this is a 68010 or later
 m68000:
         jbsr    _detect_fpu
         move.l  d0,C_SYM(fputype)

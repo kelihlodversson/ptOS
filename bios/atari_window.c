@@ -7,7 +7,6 @@
  */
 
 #include "emutos.h"
-#include "m68k_lowmem.h"
 #include "atari_mmu.h"
 
 #if CONF_ATARI_HIGHER_HALF
@@ -18,10 +17,7 @@ ULONG virt_to_phys(const void *va)
 
     if (a >= ATARI_WINDOW_VBASE && a < ATARI_WINDOW_VBASE + 0x40000000UL)
         return a - ATARI_WINDOW_VBASE;
-#if CONF_WITH_PROCESS_ASPACES
-    if (a < M68K_LOW_KERNEL_LIMIT)                   /* the low memory, where it is (the disk buffer) */
-        return a;
-#else
+#if !CONF_WITH_PROCESS_ASPACES
     if (a < ATARI_WINDOW_VBASE)          /* identity-mapped pool and low memory */
         return a;
 #endif

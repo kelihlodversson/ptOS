@@ -161,7 +161,7 @@ static void add_free_region_excluding(UQUAD base, UQUAD length,
 
 /* Same as add_free_region_excluding(), but against two independent
  * reserved ranges -- this image's own load span and, separately, the low
- * system-vector page (#349) -- rather than the smallest single range that
+ * firmware region -- rather than the smallest single range that
  * happens to cover both. The two are typically far apart (EFI usually
  * loads this image well above address 0), and reserving everything in
  * between as one contiguous range would falsely exclude a large amount of
@@ -184,8 +184,8 @@ static void add_free_region_excluding2(UQUAD base, UQUAD length,
 }
 
 /* Same as add_free_region_excluding(), but against three independent
- * reserved ranges -- this image's own load span, the low system-vector
- * page (#349), and the EFI GOP framebuffer's aperture (#332) -- rather
+ * reserved ranges -- this image's own load span, the low firmware
+ * region, and the EFI GOP framebuffer's aperture (#332) -- rather
  * than the smallest single range that happens to cover all three. They
  * are typically far apart (EFI usually loads this image well above
  * address 0, and the framebuffer can be anywhere firmware put it), and

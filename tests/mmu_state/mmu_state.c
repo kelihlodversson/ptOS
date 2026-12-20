@@ -177,7 +177,17 @@ void test_mmu_state(void)
 #endif
 #if defined(TEST_WITH_USER_ASPACE) || defined(TEST_MMU_IO_ADDR)
     probe(&p, 0UL, 0);
-    CHECK(p.access == 0, "the first page (the vectors) is open to a user access");
+    CHECK(p.access == 0, "the default null guard is open to a user access");
+#endif
+#ifdef TEST_WITH_USER_ASPACE
+    {
+        unsigned long addr;
+
+        for (addr = 0; addr < 0x6000UL; addr += MMU_PAGE_SIZE) {
+            probe(&p, addr, MMUPROBE_SUPER);
+            CHECK(!p.mapped, "a kernel low page remains in the process root");
+        }
+    }
 #endif
 
 #ifdef TEST_MMU_IO_ADDR

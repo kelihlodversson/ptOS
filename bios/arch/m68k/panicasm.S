@@ -45,29 +45,29 @@ C_SYM(panic):
         move.w  #0x2700,sr
         // dump the registers including USP
 #ifdef __mcoldfire__
-        move.l  a0,(C_SYM(proc_dregs)+32).w
-        lea     C_SYM(proc_dregs).w,a0
+        move.l  a0,KERNEL_SYSVAR((C_SYM(proc_dregs)+32))
+        lea     KERNEL_SYSVAR(C_SYM(proc_dregs)),a0
         movem.l d0-d7,(a0)
         movem.l a1-a7,36(a0)
 #else
-        movem.l d0-d7/a0-a7,C_SYM(proc_dregs).w
+        movem.l d0-d7/a0-a7,KERNEL_SYSVAR(C_SYM(proc_dregs))
 #endif
         move.l  usp,a0
-        move.l  a0,C_SYM(proc_usp).w
+        move.l  a0,KERNEL_SYSVAR(C_SYM(proc_usp))
         // tell dopanic() that there are arguments following
-        clr.l   C_SYM(proc_enum).w
+        clr.l   KERNEL_SYSVAR(C_SYM(proc_enum))
         // dump 16 words from the stack
         movem.l (sp),d0-d7
 #ifdef __mcoldfire__
-        lea     C_SYM(proc_stk).w,a0
+        lea     KERNEL_SYSVAR(C_SYM(proc_stk)),a0
         movem.l d0-d7,(a0)
         // magic value
-        lea     C_SYM(proc_lives).w,a0
+        lea     KERNEL_SYSVAR(C_SYM(proc_lives)),a0
         move.l  #0x12345678,(a0)
 #else
-        movem.l d0-d7,C_SYM(proc_stk).w
+        movem.l d0-d7,KERNEL_SYSVAR(C_SYM(proc_stk))
         // magic value
-        move.l  #0x12345678,C_SYM(proc_lives).w
+        move.l  #0x12345678,KERNEL_SYSVAR(C_SYM(proc_lives))
 #endif
         // at this time, we have not altered the stack, so we can jump to the
         // C routine directly in kprint.c
@@ -119,13 +119,13 @@ C_SYM(warm_reset):
  * are really pushed to the RAM. Next OS may use different cache settings.
  */
 C_SYM(cold_reset):
-        clr.l   C_SYM(resvalid).w      // Don't allow jump to reset vector in startup.S
-        clr.l   C_SYM(resvector).w
+        clr.l   KERNEL_SYSVAR(C_SYM(resvalid))      // Don't allow jump to reset vector in startup.S
+        clr.l   KERNEL_SYSVAR(C_SYM(resvector))
 #if CONF_DETECT_FIRST_BOOT_WITHOUT_MEMCONF
-        clr.l   C_SYM(warm_magic).w   // Next boot will be a first boot
+        clr.l   KERNEL_SYSVAR(C_SYM(warm_magic))   // Next boot will be a first boot
 #endif
 #ifdef MACHINE_AMIGA
-        clr.l   C_SYM(memvalid).w      // Invalidate memvalid
+        clr.l   KERNEL_SYSVAR(C_SYM(memvalid))      // Invalidate memvalid
 amiga_reset:
         // Reset the Zorro bus so startup can enumerate expansion RAM again.
         move.w  #0x2700,sr
@@ -142,7 +142,7 @@ amiga_reset:
         move.l  0x00e00004,a0   // Get the entry adress from offset 4 in the ROM
         jmp     (a0)
 #elif CONF_ATARI_HARDWARE
-        clr.l   C_SYM(memvalid).w      // Invalidate memvalid
+        clr.l   KERNEL_SYSVAR(C_SYM(memvalid))      // Invalidate memvalid
         jsr     C_SYM(flush_data_cache)
 #if CONF_WITH_PROCESS_ASPACES
         jsr     C_SYM(machine_reset_prepare)    // the tree that maps the low alias of the ROM

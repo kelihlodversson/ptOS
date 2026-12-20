@@ -960,17 +960,14 @@ static void test_isolation(void)
           "kernel address invalid as a user pointer");
     if (probe != X86_64_PMEM_NONE)
         x86_64_pmem_free_pages(probe, 1);
-    /* The kernel's low data (the system-vector area, the framebuffer)
-     * is there for ring 0's sake while it runs a system call under this
-     * address space -- and supervisor-only.  The process window, by contrast,
-     * is absent: only the process's own blocks (user) and the blocks of a
-     * child it is launching (borrowed, supervisor-only) are ever mapped. */
+    /* A fresh process has an unmapped null page and a supervisor-only
+     * framebuffer. The process window only holds its own blocks and
+     * supervisor-only blocks borrowed during a launch. */
     {
         UQUAD kstart, kend;
 
         x86_64_low_kernel_range(&kstart, &kend);
-        CHECK(aspace_translate(a, 0x400, NULL, &prot) && !(prot & ASPACE_PROT_USER),
-              "the system variables are mapped, supervisor-only");
+        CHECK(!aspace_translate(a, 0x400, NULL, NULL), "the null page is unmapped");
         if (kend > kstart)
             CHECK(aspace_translate(a, kstart, NULL, &prot) && !(prot & ASPACE_PROT_USER) &&
                   !aspace_user_range_ok(a, kstart, 8, FALSE),

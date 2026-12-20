@@ -44,7 +44,7 @@ void test_isolation(void);
 
 #define KERNEL_HALF     0x80000000UL    /* from here up the kernel, supervisor-only */
 #define KERNEL_IMAGE_PI 0x80008000UL    /* where the Raspberry Pi kernel is */
-#define LOW_SYSVAR      0x000004baUL    /* _hz_200: m68k's low memory, nothing on ARM */
+#define LOW_SYSVAR      0x000004baUL    /* historical TOS system-variable address */
 #define LOW_NULL        0x00000004UL
 #define LOW_HOLE        0x00100000UL    /* inside the low 2 MiB, which no process maps */
 
@@ -158,6 +158,36 @@ static void check_kernel_memory(void)
     rc = probe('w', KERNEL_HALF, 0);
     expect(rc == FAULT, "a write to the kernel half was not stopped", rc);
 }
+
+#ifdef TEST_WITH_MMAP
+static void check_guest_low_mapping(void)
+{
+    volatile unsigned long nflops_address = 0x4a6;
+    void (*const query)(void) = (void (*)(void))-1L;
+    long vector = (long)Setexc(MM_LOW_WORD / 4, query);
+    long drives = Ssystem(S_GETWVAL, nflops_address, 0);
+    unsigned short value;
+    long rc = sys6(GEMDOS_MMAP, 0, MM_PAGE, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+
+    expect(rc == 0, "could not map parent's guest page zero", rc);
+    if (rc != 0) return;
+    mm_write_low_word(0x1234);
+    *(volatile unsigned short *)nflops_address = 0x5a5a;
+    rc = (long)Setexc(MM_LOW_WORD / 4, query);
+    expect(rc == vector, "Setexc() read the guest's private low mapping", rc);
+    rc = Ssystem(S_GETWVAL, nflops_address, 0);
+    expect(rc == drives, "Ssystem() read the guest's private low mapping", rc);
+    rc = probe('r', MM_LOW_WORD, 0);
+    expect(rc == FAULT, "a new image inherited the parent's low guest page", rc);
+    rc = probe('g', 0, 0x5678);
+    expect(rc == SURVIVED, "a new image could not map and write its own low guest page", rc);
+    value = mm_read_low_word();
+    expect(value == 0x1234, "a new image changed the parent's low guest page", value);
+    rc = mm_unmap(0, 1);
+    expect(rc == 0, "could not release parent's guest page zero", rc);
+}
+#endif
 
 /*
  * The private pages of this process are at the same addresses in the next
@@ -404,6 +434,9 @@ void test_isolation(void)
 #ifdef TEST_WITH_USER_ASPACE
     check_user_mode();
     check_kernel_memory();
+#ifdef TEST_WITH_MMAP
+    check_guest_low_mapping();
+#endif
     check_private_pages();
     check_pointer_refusals();
 #if defined(__m68k__)

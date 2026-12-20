@@ -26,18 +26,9 @@
 #include "../../../bdos/user_callback.h"
 #endif
 
-/*
- * Deliberate no-ops, unlike ARM's own bios/arch/arm/vectors.c: this arch
- * has real hardware exception vectors (the IDT, bios/arch/x86_64/idt.c)
- * installed well before bios_init() ever runs, so there is no simulated
- * m68k-style low-memory vector table to populate here -- nothing reads
- * one back (bios/arch/x86_64/trap.c's own comment on why the GEMDOS/BIOS/
- * XBIOS vectors specifically need no such table applies equally to the
- * generic CPU exception vectors: idt.c's dispatch always panics
- * unconditionally, never consulting this table for a Setexc()-installed
- * user handler, since no user program can install one yet). Revisit once
- * that changes.
- */
+volatile LONG x86_64_tos_vectors[256];
+
+/* The hardware IDT is already installed. */
 void init_exc_vec(void)
 {
 }

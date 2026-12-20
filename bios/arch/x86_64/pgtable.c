@@ -31,12 +31,7 @@ typedef UQUAD pgentry_t;
  * matching extra PD) too. That is astronomically unlikely on any real or
  * emulated firmware, but pml4_slot_pdpt()/pdpt_slot_pd() below hard-trap
  * rather than silently overrunning the pool if it ever happens, so these
- * sizes only need to comfortably cover the normal case plus that
- * worst-case doubling, not be provably exhaustive. +1 each over that
- * covers x86_64_map_low_vectors()'s own single-2 MiB-page mapping (#349),
- * which (like the identity window) falls in PML4 slot 0 and so needs a
- * fresh PDPT/PD of its own once x86_64_drop_identity_map() has cleared
- * whatever the identity window used there.
+ * sizes also leave room for the runtime framebuffer and process windows.
  */
 #define MAX_PDPTS 4
 #define MAX_PDS 7
@@ -68,16 +63,8 @@ static UQUAD identity_low_end;
  * reflects whichever alias is CURRENTLY executing it: this image's actual
  * low load address before the higher-half jump (startup.c), or its high
  * alias after (x86_64_low_to_high()'s own comment has the full story).
- * Needed because pml4_slot_pdpt()/pdpt_slot_pd() below are called from
- * both sides of that jump -- x86_64_build_page_tables() before it,
- * x86_64_map_low_vectors() after -- and only the low case is already a
- * physical address; the high one needs translating back down, or it gets
- * stored verbatim as a physical frame number with a canonical-high-half
- * bit pattern nowhere near this system's actual physical address width
- * (the exact bug x86_64_build_physmap() was separately fixed for, and
- * this needs its own fix rather than reusing that one: physmap_pdpt is
- * only ever built pre-jump, but pdpts[]/pds[] are now built on both
- * sides).
+ * Runtime framebuffer and process-window mappings extend these tables
+ * after the jump, from the higher-half alias.
  */
 static UQUAD phys_addr_of(const void *p)
 {
@@ -234,71 +221,7 @@ void x86_64_drop_identity_map(void)
     reload_cr3();
 }
 
-/*
- * Maps virtual [0, 2 MiB) -- a single 2 MiB page, the smallest
- * granularity this file's page tables support -- to backing_phys, a
- * physical address the caller (startup.c) allocated from the physical-
- * memory allocator rather than physical address 0 itself. Only
- * X86_64_LOW_VECTOR_BYTES (one 4 KiB page) of it is ever zeroed or
- * written. Must be called after x86_64_drop_identity_map(): both target
- * PML4 slot 0 (any real or emulated system has far less than 512 GiB of
- * RAM, so both the image's own identity window and address 0 fall in the
- * same slot), and this needs that slot already cleared so it allocates
- * its own fresh PDPT/PD there rather than corrupting whatever the
- * identity window's now-dangling one still occupied.
- *
- * backing_phys must itself be 2 MiB-aligned (this file's own page tables
- * have no finer granularity to map a smaller, differently-aligned region
- * with) and must be memory the physical-memory allocator (pmem.c) handed
- * out, i.e. real EFI-reported RAM -- deliberately NOT physical address 0
- * itself: on real PC/UEFI hardware, physical address 0 is not guaranteed
- * to be RAM at all (some firmware reports the low IVT/BDA area, or even
- * all of low memory, as reserved rather than conventional memory, for
- * legacy-compatibility reasons that have nothing to do with whether an
- * OS not relying on real-mode BIOS calls could actually use it) -- an
- * earlier version of this function identity-mapped and zeroed physical
- * address 0 directly, which would have refused to boot on any such
- * firmware even though the failure has nothing to do with the low
- * system-vector area's actual purpose below. Using an ordinary allocated
- * page instead removes the dependency on physical page zero specifically
- * ever being usable, portably, rather than trying to first prove that it
- * is (which is what an earlier version of this function's caller did,
- * via a now-removed x86_64_pmem_region_is_ram() check).
- *
- * The zeroed prefix is the low system-vector area the shared core's
- * generic bios_init() unconditionally writes through (VEC_GEM/VEC_BIOS/
- * VEC_XBIOS at their traditional m68k addresses, bios/vectors.h, the
- * highest of which -- VEC_UNIMPINT, 0xf4 -- this arch's generic bios_init()
- * call chain also reaches) and the trap dispatch path (#349) reads back
- * from -- every other pTOS port already reserves this same low range for
- * exactly this, whether it is real m68k hardware or ARM's own simulated
- * equivalent (bios/arch/arm/vectors.c). Zeroing it (rather than leaving
- * whatever garbage was physically there) makes every not-yet-installed
- * vector a null pointer: dereferencing one faults straight into this
- * arch's own panic path (#331), which needs no ARM-style "any_vec"
- * indirection to produce a readable diagnostic. The rest of the 2 MiB
- * page stays mapped -- identity page tables have no finer granularity
- * here -- but untouched: nothing in the shared dispatch path ever reads
- * or writes past 0xfc.
- */
-void x86_64_map_low_vectors(UQUAD backing_phys)
-{
-    volatile UQUAD *p = (volatile UQUAD *)(uintptr_t)0;
-    UQUAD i;
-
-    map_2m_range(0, backing_phys, 1);
-    reload_cr3();
-
-    for (i = 0; i < X86_64_LOW_VECTOR_BYTES / sizeof(UQUAD); i++)
-        p[i] = 0;
-}
-
-/*
- * See this function's own comment in pgtable.h; this is just the
- * mechanical part, reusing map_2m_range() (this kernel's own master
- * pml4[], the same one x86_64_build_page_tables()/x86_64_map_low_vectors()
- * populate) rather than duplicating its PDPT/PD walk.
- */
+/* Extend the kernel page tables after dropping the boot identity map. */
 void x86_64_map_kernel_pages(UQUAD virt, UQUAD backing_phys, UQUAD count)
 {
     map_2m_range(virt, backing_phys, count);
@@ -553,8 +476,7 @@ int x86_64_unmap_user_page(UQUAD pml4_phys, UQUAD virt)
 }
 
 /*
- * The kernel's own low-half 2 MiB mappings (the system-vector area, the
- * framebuffer) are reachable only in ring 0, but
+ * The framebuffer's low-half 2 MiB mappings are reachable only in ring 0, but
  * ring 0 also runs under a process's CR3 while it services that process's
  * system calls, so every address space has to carry them -- supervisor-only.
  * These two functions let an address space copy such a mapping: the first
