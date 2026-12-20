@@ -32,12 +32,12 @@ static void check_irq_pattern(const ARM_USER_IRQ_FRAME *f)
         if (i==1 ? f->r[i]>4000000UL : f->r[i]!=0x71307130UL) irq_pattern_bad=TRUE;
 #endif
     if (f->user_lr!=0x7130713eUL) irq_pattern_bad=TRUE;
-#if FPU_ALL_BYTES == 264
+#if FPU_ALL_BYTES
     if (f->vfp[0]!=0x00400000UL) irq_pattern_bad=TRUE;
     for (i=2;i<FPU_ALL_BYTES/4;i++)
         if (f->vfp[i]!=0x71307130UL) irq_pattern_bad=TRUE;
 #else
-    irq_pattern_bad=TRUE; /* The native pattern probe targets Cortex-A7 D32. */
+    irq_pattern_bad=TRUE; /* Both native pattern profiles use hard float. */
 #endif
 }
 void arm_irq_capture_report(void)
@@ -113,7 +113,7 @@ void arm_capture_user_irq(const ARM_USER_IRQ_FRAME *frame)
         /* Proof is deliberately confined to this entry, before the handler.
          * Poison integer/VFP saved bytes; real POP/RFE must consume the copy. */
         *(volatile ULONG *)&destination->r[0]=0;
-#if FPU_ALL_BYTES == 264
+#if FPU_ALL_BYTES
         for(i=2;i<FPU_ALL_BYTES/4;i++) ((volatile ULONG *)destination->vfp)[i]=0;
 #else
         (void)i;

@@ -38,8 +38,9 @@ C_SYM(preempt_file_loop):
         ldr r6,[r4,#8]
         ldr r7,[r4,#12]
         mov r8,#0
-1:      movw r12,#0xca00
-        movt r12,#0x3b9a
+1:      mov r12,#0x3b000000
+        orr r12,r12,#0x009a0000
+        orr r12,r12,#0x0000ca00
 2:      ldr r1,[r6]
         cmp r1,r5
         beq 3f
@@ -104,8 +105,9 @@ C_SYM(preempt_guard_stack_loop):
         ldr r6,[r4,#8]
         ldr r7,[r4,#12]
         mov r8,#0
-5:      movw r12,#0xca00
-        movt r12,#0x3b9a
+5:      mov r12,#0x3b000000
+        orr r12,r12,#0x009a0000
+        orr r12,r12,#0x0000ca00
 6:      ldr r1,[r6]
         cmp r1,r5
         beq 7f

@@ -1,7 +1,10 @@
-/* ARM IRQ image: shared C/assembly offsets, capture only, never a restore ABI. */
+/* ARM IRQ image retained on the execution-owned SVC stack. */
 #ifndef ARM_IRQFRAME_H
 #define ARM_IRQFRAME_H
 #include "fpusave.h"
+#if CONF_WITH_PREEMPTION && TARGET_RPI1 && FPU_ALL_BYTES != 136
+#error Raspberry Pi 1 and Zero timer preemption requires the hard-float D16 kernel frame
+#endif
 #define ARM_IRQ_BANKED FPU_ALL_BYTES
 #define ARM_IRQ_R0 (ARM_IRQ_BANKED+24)
 #define ARM_IRQ_SVC_LR (ARM_IRQ_R0+52)
@@ -52,12 +55,12 @@ typedef struct {
     BOOL valid;
 } ARM_USER_IRQ_CAPTURE;
 /* Architecture preparation only, not a runnable-continuation capability.
- * The supported return profile is little-endian A32/short descriptors/D32,
+ * The supported return profile is little-endian A32/short descriptors with D16 or D32,
  * with VFP enabled and no pending exception/restart state. */
 static inline BOOL arm_irq_return_controls_valid(const ARM_USER_IRQ_FRAME *f,
                                                 const ARM_IRQ_BINDING *b)
 {
-#if FPU_ALL_BYTES == 264
+#if FPU_ALL_BYTES == 264 || FPU_ALL_BYTES == 136
     return (f->cpsr & (0x01000000UL | 0x0600fc00UL | 0x200UL | 0x3fUL)) == 0x10 &&
         (b->sctlr & (1UL | (1UL<<25) | (1UL<<30))) == 1 &&
         b->ttbcr == 1 && (b->ttbr0 & ~0x1fffUL) == b->root &&
@@ -133,7 +136,7 @@ void arm_irq_capture_report(void);
     pop {r4}
 .endm
 .macro ARM_IRQ_POP_CAPTURE
-#if CONF_WITH_IRQ_RESTART && CPU_ARMV7
+#if CONF_WITH_IRQ_RESTART
     clrex /* do not export a kernel/peer exclusive reservation through RFE */
 #endif
     FPU_POP_ALL r0

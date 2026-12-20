@@ -651,7 +651,7 @@ static void probe_increment(volatile long *counter)
     (*counter)++;
 #endif
 }
-#if defined(__x86_64__) || (defined(__arm__) && defined(__ARM_NEON))
+#if defined(__x86_64__) || (defined(__arm__) && defined(__ARM_PCS_VFP))
 extern long clone_irq_registers(void);
 #elif defined(__mc68000__)
 extern long clone_irq_registers(long fpu);
@@ -664,7 +664,7 @@ static void runnable_entry(void *argument)
 #if defined(__mc68000__)
     if (has_fpu && clone_fpu_initial()) p->error |= 1;
 #endif
-#if defined(__x86_64__) || (defined(__arm__) && defined(__ARM_NEON))
+#if defined(__x86_64__) || (defined(__arm__) && defined(__ARM_PCS_VFP))
     if (clone_irq_registers()) p->error |= 8;
 #elif defined(__mc68000__)
     if (clone_irq_registers(has_fpu)) p->error |= 8;

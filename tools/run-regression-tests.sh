@@ -2,7 +2,7 @@
 #
 # run-regression-tests.sh - run the regression suite under QEMU
 #
-# Usage: run-regression-tests.sh <virt-arm|virt-m68k-aspace|pc-x86_64|raspi0|raspi2b|raspi2b-aspace> [timeout-seconds]
+# Usage: run-regression-tests.sh <virt-arm|virt-m68k-aspace|pc-x86_64|raspi0|raspi1ap|raspi2b|raspi2b-aspace> [timeout-seconds]
 #
 # Expects the matching configuration to be built and `make test-dir` to have
 # collected test programs into test-dir/. CI uses raw FAT disk images
@@ -14,6 +14,7 @@
 #                (the same, every process in an address space of its own)
 #   pc-x86_64    pc-x86_64-desktop_defconfig  pc-x86_64.efi   qemu-system-x86_64 + OVMF
 #   raspi0       rpi1_defconfig               kernel.img      qemu-system-arm -M raspi0
+#   raspi1ap     rpi1_defconfig               kernel.img      qemu-system-arm -M raspi1ap
 #   raspi2b      rpi2_defconfig               kernel7.img     qemu-system-arm
 #   raspi2b-aspace  rpi2-aspace_defconfig           kernel7.img     qemu-system-arm -M raspi2b
 #                (EmuCON on the UART, every process in an address space of its own; the
@@ -312,7 +313,7 @@ c.save(sys.argv[1])' "$disk/GEMSYS/FONTS/LIBSANS.TTC" \
     # does. REGRESSION_RAW_DISK=0/1 overrides.
     raw_disk=${REGRESSION_RAW_DISK:-1}
     case $machine in
-    raspi0 | raspi2b | raspi2b-aspace)
+    raspi0 | raspi1ap | raspi2b | raspi2b-aspace)
         if [ "$raw_disk" = 1 ]; then
             # 32 MiB: an SD card has to be a power of two in size
             disk_image=$work/disk-$label.img
@@ -389,13 +390,13 @@ c.save(sys.argv[1])' "$disk/GEMSYS/FONTS/LIBSANS.TTC" \
         type_line 'C:'
         sleep 2
         ;;
-    raspi0 | raspi2b | raspi2b-aspace)
+    raspi0 | raspi1ap | raspi2b | raspi2b-aspace)
         # The Pi boards boot EmuCON from the SD card and use the UART console.
         rm -f "$work/in"
         mkfifo "$work/in"
         exec 3<>"$work/in"
         case $machine in
-            raspi0) board=raspi0; kernel=kernel.img ;;
+            raspi0|raspi1ap) board=$machine; kernel=kernel.img ;;
             *) board=raspi2b; kernel=kernel7.img ;;
         esac
         qemu-system-arm -M "$board" -bios "$top/$kernel" \
@@ -447,7 +448,7 @@ c.save(sys.argv[1])' "$disk/GEMSYS/FONTS/LIBSANS.TTC" \
         fi
         ;;
     *)
-        echo "usage: $0 <virt-arm|virt-m68k-aspace|pc-x86_64|raspi0|raspi2b|raspi2b-aspace> [timeout-seconds]" >&2
+        echo "usage: $0 <virt-arm|virt-m68k-aspace|pc-x86_64|raspi0|raspi1ap|raspi2b|raspi2b-aspace> [timeout-seconds]" >&2
         exit 2
         ;;
     esac
@@ -952,7 +953,7 @@ fi
 
 # Native initial-entry marker: independent of the older machine-case matrix.
 case $machine in
-virt-arm|virt-m68k-aspace|raspi0|raspi2b-aspace)
+virt-arm|virt-m68k-aspace|raspi0|raspi1ap|raspi2b-aspace)
     if ! grep -aq 'native clone first-instruction state: PASS' "$suite_log"; then
         record "native clone initial register state" FAIL "first-instruction probe did not pass"
     fi
@@ -983,7 +984,7 @@ esac
 
 if grep -q '^#define CONF_WITH_PREEMPTION 1' "$top/obj/autoconf.h"; then
     case $machine in
-    virt-arm|raspi2b-aspace)
+    virt-arm|raspi0|raspi1ap|raspi2b-aspace)
         if ! grep -aq 'native timer ARM exclusive monitor ownership: PASS' "$suite_log"; then
             record "native timer ARM exclusives" FAIL "a THREAD consumed a peer exclusive reservation or failed to progress"
         fi

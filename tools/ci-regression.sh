@@ -62,9 +62,11 @@ import kconfiglib
 config = kconfiglib.Kconfig()
 config.load_config()
 
-assert config.syms['CONF_WITH_PREEMPTION'].str_value == 'n'
-config.syms['CONF_WITH_PRIVATE_CLONE_TEST'].set_value(2)
-assert config.syms['CONF_WITH_PRIVATE_CLONE_TEST'].str_value == 'y'
+assert config.syms['CONF_WITH_PREEMPTION'].str_value == 'y'
+assert config.syms['CONF_WITH_FORK'].str_value == 'n'
+for probe in ('CONF_WITH_PRIVATE_CLONE_TEST', 'CONF_WITH_EXIT_HANDOFF_TEST', 'CONF_WITH_MMAP'):
+    config.syms[probe].set_value(2)
+    assert config.syms[probe].str_value == 'y', probe
 config.write_config()
 PYCONFIG
         ;;
@@ -173,6 +175,10 @@ make $make_args test-dir
 # Directory mutation tests require actual FAT sectors. QEMU vvfat can abort
 # while checking directory consistency on writable host-backed images.
 REGRESSION_RAW_DISK="${REGRESSION_RAW_DISK:-1}" tools/run-regression-tests.sh "$script_machine"
+if [ "$machine" = raspi0 ]; then
+    # The Pi 1 A+ emulator boots the same production kernel and probe image.
+    REGRESSION_RAW_DISK="${REGRESSION_RAW_DISK:-1}" tools/run-regression-tests.sh raspi1ap
+fi
 
 if [ "$pmmu_check" = true ]; then
     if ! tools/test-pmmu-check.sh virt-m68k.elf; then

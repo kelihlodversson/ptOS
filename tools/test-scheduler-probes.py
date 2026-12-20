@@ -17,10 +17,13 @@ source = (root / 'tests/pclone/irq_registers.S').read_text()
 # Expand the actual original/alternate assembly macros, then validate each
 # observation window. This catches a marker accidentally reinstalled after
 # the loop without coupling the guard to spelling of the source macros.
-for alternate, marker in [(False, '0x71307132'), (True, '0x72407242')]:
+for d32, alternate in product((False, True), repeat=2):
+    marker = '0x72407242' if alternate else '0x71307132'
     command = shlex.split(os.environ.get('HOSTCC', 'cc')) + [
         '-E', '-P', '-x', 'assembler-with-cpp', '-U__x86_64__',
-        '-D__arm__', '-D__ARM_NEON', '-DTEST_WITH_IRQ_RESTART']
+        '-D__arm__', '-D__ARM_PCS_VFP', '-DTEST_WITH_IRQ_RESTART']
+    if d32:
+        command.append('-D__ARM_NEON')
     if alternate:
         command.append('-DIRQ_ALTERNATE')
     arm = subprocess.run(command + ['-'], input=source, check=True,
@@ -29,7 +32,10 @@ for alternate, marker in [(False, '0x71307132'), (True, '0x72407242')]:
     assert constants.count(marker) == 1, 'ARM probe reopens sentinel during comparisons'
     assert arm.index('ldr r12,='+marker) < arm.index('1:') < arm.index('mov r12,#0') < arm.index('ldr r1,[sp,#4]')
     assert 'cmp r1,r0' in arm
-print('ARM original/alternate IRQ probes: one sentinel window before comparison scratch: PASS (source model)')
+    assert 'vmov d15,r0,r0' in arm
+    assert ('vmov d31,r0,r0' in arm) == d32
+    assert ('vstmia r2!,{d16-d31}' in arm) == d32
+print('ARM D16/D32 original/alternate IRQ probes: one sentinel window and the matching register file: PASS (source model)')
 
 script = (root / 'tools/run-regression-tests.sh').read_text()
 # Exercise the actual portable deferred-return guard. Capture or an
@@ -290,7 +296,7 @@ with tempfile.TemporaryDirectory(prefix='ptos-arm-exclusive-guards-') as directo
     for mmap in (False, True):
         (top / 'obj/autoconf.h').write_text('#define CONF_WITH_PREEMPTION 1\n' +
                                          ('#define CONF_WITH_MMAP 1\n' if mmap else ''))
-        for machine in ('virt-arm', 'raspi2b-aspace', 'pc-x86_64', 'virt-m68k-aspace'):
+        for machine in ('virt-arm', 'raspi0', 'raspi1ap', 'raspi2b-aspace', 'pc-x86_64', 'virt-m68k-aspace'):
             for exclusive in (False, True):
                 for boundary in (False, True):
                     text = timer_markers[0] + '\n' + timer_markers[1] + '\n'
@@ -302,6 +308,6 @@ with tempfile.TemporaryDirectory(prefix='ptos-arm-exclusive-guards-') as directo
                     shell = 'top=$1; suite_log=$2; machine=$3\nrecord() { echo "$1"; }\n' + block
                     result = subprocess.run(['sh', '-c', shell, 'probe', str(top), str(log), machine],
                                             check=True, text=True, capture_output=True)
-                    required = machine in ('virt-arm', 'raspi2b-aspace') and (not exclusive or (mmap and not boundary))
+                    required = machine in ('virt-arm', 'raspi0', 'raspi1ap', 'raspi2b-aspace') and (not exclusive or (mmap and not boundary))
                     assert bool(result.stdout) == required, (mmap, machine, exclusive, boundary, result.stdout)
-print('Native ARM guards: 32 feature/verdict cases, missing exclusive/stack-boundary proof fails: PASS (host shell)')
+print('Native ARM guards: 48 feature/verdict cases, missing exclusive/stack-boundary proof fails: PASS (host shell)')
