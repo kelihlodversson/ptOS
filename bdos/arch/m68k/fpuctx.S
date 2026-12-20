@@ -110,9 +110,14 @@ C_SYM(m68k_fpu_save_complete):
         jra .Lsaved_fpu_idle
 .Lsaved_fpu_060:
         /* In a 68060 frame the type byte follows the exponent. */
-        tst.b 2(%a1)
-        jeq .Lsaved_fpu_idle
         cmpi.b #0x60,2(%a1)
+        jeq .Lsaved_fpu_idle
+        /* A 060 null frame consists of three zero longwords. */
+        tst.l (%a1)
+        jne .Lsaved_fpu_refuse
+        tst.l 4(%a1)
+        jne .Lsaved_fpu_refuse
+        tst.l 8(%a1)
         jeq .Lsaved_fpu_idle
         jra .Lsaved_fpu_refuse
 .Lsaved_fpu_coprocessor:
