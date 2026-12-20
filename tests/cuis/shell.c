@@ -90,7 +90,9 @@ static uintptr_t wire_pointer(const PEXECVE_LAUNCH *request, ULONG address)
     ULONG offset = address - (ULONG)(uintptr_t)last_allocation;
     if (last_allocation && offset < last_allocation_size) return (uintptr_t)last_allocation+offset;
     if (address == (ULONG)(uintptr_t)mock_environment) return (uintptr_t)mock_environment;
-    return ((uintptr_t)request & ~(uintptr_t)0xffffffffUL) | address;
+    /* The remaining wire pointers refer to nearby host stack frames.
+     * ASan can place them on opposite sides of a 4 GiB boundary. */
+    return (uintptr_t)request + (int32_t)(address - (ULONG)(uintptr_t)request);
 }
 
 static void save_vector(char *buffer, size_t size, const char *const *vector)
@@ -795,6 +797,10 @@ int main(void)
     char command[AES_SHELL_PATH], tail[128], path[AES_SHELL_PATH], *value;
     AESGLOBAL global = { 0 };
     int i, before;
+#if UINTPTR_MAX > UINT32_MAX
+    VERIFY(wire_pointer((const PEXECVE_LAUNCH *)(uintptr_t)0x1fffffff0ULL,0x10) == 0x200000010ULL);
+    VERIFY(wire_pointer((const PEXECVE_LAUNCH *)(uintptr_t)0x200000010ULL,0xfffffff0UL) == 0x1fffffff0ULL);
+#endif
     aes_global = (AESGLOBAL){ .ap_version = 0x400, .ap_count = -1, .ap_id = 7 };
     {
         static AES_APP_CONTEXT context;
