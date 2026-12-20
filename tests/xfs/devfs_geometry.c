@@ -78,6 +78,14 @@ BOOL pty_live(const PTY_PAIR *pair) { (void)pair; abort(); }
 unsigned pty_number(const PTY_PAIR *pair) { (void)pair; abort(); }
 ULONG xep_node(const XEP_PROVIDER *provider) { (void)provider; abort(); }
 UWORD xep_device_number(const XEP_PROVIDER *provider) { (void)provider; abort(); }
+LONG xep_read(FILEPTR *file, VADDR address, LONG bytes)
+{ (void)file; (void)address; (void)bytes; abort(); }
+LONG xep_ready(const FILEPTR *file, UWORD events)
+{ (void)file; (void)events; abort(); }
+LONG xep_ioctl_spec(const FILEPTR *file, UWORD command, XFS_IOCTL_SPEC *spec)
+{ (void)file; (void)command; (void)spec; abort(); }
+LONG xep_ioctl(FILEPTR *file, UWORD command, void *data, ULONG bytes)
+{ (void)file; (void)command; (void)data; (void)bytes; abort(); }
 
 LONG xfs_bio_raw_access(UWORD unit, ULONG sector, UWORD count, BOOL write)
 {
