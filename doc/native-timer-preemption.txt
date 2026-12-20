@@ -410,3 +410,17 @@ with the internal FPU or without an FPU. The Amiga jobs exercise both cache
 modes. QEMU virt m68k uses its existing fastcall regression lane with the
 independent-image timer probes enabled. Release ROM size is checked
 separately from the native test builds.
+
+Local emulator record for the working tree of c3c07c679
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Hatari 23bc3060ebf0da348cc842e358c102ba88002b56 with the repository's PMOVE
+patch passed the full Falcon fastcall suite and the 512 KiB timer and
+callback runs on Falcon and TT. Amiberry
+2a622d2674c4114d3600c4cda004c857d4878bdf passed the full 68040 fastcall
+suite with the internal FPU in both cache modes and without an FPU with
+caches off. The shared Amiga ROM also passed its 68060 compatibility run.
+
+QEMU 10.0.13 passed all 30 suites and six shutdown checks on virt m68k
+fastcall, including the independent-root timer witnesses. The Atari
+and Amiga fastcall release ROMs fit in 512 KiB with 74,960 and 68,280
+bytes free, respectively. These runs were local emulator verification.
