@@ -44,6 +44,13 @@ static void test_console_access(void)
 
 static void test_device_nodes(void)
 {
+#ifdef TEST_WITH_CUIS
+    const unsigned expected_keyboards = 1;
+    const long keyboard_open_error = -36;
+#else
+    const unsigned expected_keyboards = 0;
+    const long keyboard_open_error = -33;
+#endif
     char buffer[128], path[40] = "";
     long dir, length, fd;
     unsigned chars = 0, directories = 0;
@@ -72,8 +79,9 @@ static void test_device_nodes(void)
                      "direct console node respects read-only access");
     if (fd >= 0) (void)Fclose(fd);
     test_console_access();
-    ptest_assert_msg(Fopen(KBD_PATH, 0) < 0 && Fopen(KBD_PATH, 1) < 0,
-                     "only CUIS sessions can open the read-only keyboard stream");
+    ptest_assert_msg(Fopen(KBD_PATH, 0) == keyboard_open_error &&
+                     Fopen(KBD_PATH, 1) == keyboard_open_error,
+                     "the keyboard requires a CUIS session when installed");
     ptest_assert_msg(Fopen("V:/dev/kbd", 0) == -33 && Fopen("KBD:", 0) == -33,
                      "retired keyboard paths are absent");
     ptest_assert_msg(Fcreate("V:/dev/event/stray", 0) < 0 && Dcreate("V:/dev/event/stray") < 0 &&
@@ -124,7 +132,8 @@ static void test_device_nodes(void)
                              "event provider reports a read-only character node");
             if (!strcmp(name, "kbd")) keyboards++;
         }
-        ptest_assert_msg(length == 0 && keyboards <= 1, "enumerate each installed keyboard provider once");
+        ptest_assert_msg(length == 0 && keyboards == expected_keyboards,
+                         "enumerate a keyboard provider exactly when CUIS is enabled");
         (void)Fclose(dir);
     }
     if (path[0]) {
