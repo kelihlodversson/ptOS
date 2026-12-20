@@ -2,7 +2,7 @@
 #ifndef ARM_IRQFRAME_H
 #define ARM_IRQFRAME_H
 #include "fpusave.h"
-#if CONF_WITH_PREEMPTION && TARGET_RPI1 && FPU_ALL_BYTES != 136
+#if CONF_WITH_PREEMPTION && defined(TARGET_RPI1) && FPU_ALL_BYTES != 136
 #error Raspberry Pi 1 and Zero timer preemption requires the hard-float D16 kernel frame
 #endif
 #define ARM_IRQ_BANKED FPU_ALL_BYTES
