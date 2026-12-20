@@ -838,9 +838,18 @@ jobs:
           retention-days: 14
 
   hatari-preemption:
-    name: Native 68040 timer preemption on Hatari
+    name: Native ${{ matrix.cpu }} timer preemption on Hatari (${{ matrix.abi }}, ${{ matrix.fpu }})
     runs-on: ubuntu-26.04
     timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {cpu: '68040', fpu: internal, abi: stack}
+          - {cpu: '68030', fpu: none, abi: stack}
+          - {cpu: '68030', fpu: '68881', abi: stack}
+          - {cpu: '68030', fpu: '68882', abi: stack}
+          - {cpu: '68030', fpu: '68882', abi: fastcall}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -852,16 +861,17 @@ jobs:
       - uses: ./.github/actions/apt-install
         with:
           packages: dosfstools mtools
-      - name: Install TT screen reader
-        run: python3 -m pip install pillow
-      - name: Run production timer policy on Falcon and TT 040
+      - name: Run production timer policy on Falcon and TT
+        env:
+          HATARI_TIMER_FASTCALL: ${{ matrix.abi == 'fastcall' && '1' || '0' }}
+          HATARI_TIMER_FPU: ${{ matrix.cpu == '68030' && matrix.fpu || '' }}
         run: |
           git show -s --format='source %H%nparents %P' HEAD
-          tools/ci-hatari-preemption.sh
+          tools/ci-hatari-preemption.sh "${{ matrix.cpu }}"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: hatari-preemption-logs
+          name: hatari-preemption-${{ matrix.cpu }}-${{ matrix.abi }}-${{ matrix.fpu }}-logs
           path: |
             logs/*
             obj/auto.conf
@@ -1141,16 +1151,11 @@ jobs:
       - name: Report the Hatari version
         run: hatari --version || true     # (it exits with 1)
 
-      # The TT 68030 reads the screen. The TT 68040 reads the guest's FAT log.
+      # Both TT MMU ROMs write the complete verdicts to a guest FAT log.
       - uses: actions/setup-python@v5
         with:
           python-version: '3.x'
-      - name: Install the screen reader of the TT mode
-        if: matrix.group == '030'
-        run: python3 -m pip install --disable-pip-version-check pillow
-
       - uses: ./.github/actions/apt-install
-        if: matrix.group == '040'
         with:
           packages: mtools
 

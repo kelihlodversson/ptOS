@@ -39,6 +39,10 @@ on:
       - tools/ptos-toolchain.sha256
       - Makefile
       - Kconfig.machine
+      - bdos/Kconfig
+      - bdos/arch/m68k/**
+      - bdos/interrupt_restart.*
+      - include/arch/m68k/irqframe.h
       - bios/arch/m68k/**
       - bios/amiga*
       - bios/aros*
@@ -54,8 +58,11 @@ on:
       - tools/run-amiberry-tests.py
       - tools/irq_restart_evidence.py
       - tests/pclone/irq_restart*
+      - tests/pclone/preempt*
+      - bdos/Kconfig
       - bdos/interrupt_restart.*
-      - bdos/arch/m68k/interrupt_user.c
+      - bdos/arch/m68k/**
+      - include/arch/m68k/irqframe.h
       - .github/actions/setup-amiberry/**
       - .github/workflows/amiberry.yml
   schedule:
@@ -81,10 +88,19 @@ jobs:
       - uses: ./.github/actions/setup-amiberry
 
   amiga-preemption:
-    name: Native 68040 timer preemption with FPU and caches
+    name: Native ${{ matrix.cpu }} timer preemption (${{ matrix.abi }}, FPU ${{ matrix.fpu }})
     needs: amiberry
     runs-on: ubuntu-26.04
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {cpu: '68040', config: amiga-aspace040, fpu: '68040', abi: stack}
+          - {cpu: '68030', config: amiga-aspace, fpu: '0', abi: fastcall}
+          - {cpu: '68030', config: amiga-aspace, fpu: '68881', abi: fastcall}
+          - {cpu: '68030', config: amiga-aspace, fpu: '68882', abi: fastcall}
+          - {cpu: '68030', config: amiga-aspace, fpu: '68882', abi: stack}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -95,21 +111,22 @@ jobs:
       - uses: ./.github/actions/setup-amiberry
       - name: Install disk image tools
         run: sudo apt-get install -y --no-install-recommends dosfstools mtools
-      - name: Run production timer policy on authentic 68040 IRQ returns
+      - name: Run production timer policy on authentic m68k IRQ returns
         env:
           NATIVE_THREADS: '1'
-          AMIBERRY_FPU: '68040'
-          REQUIRE_FPIAR: '1'
+          AMIBERRY_FPU: ${{ matrix.fpu }}
+          REQUIRE_FPIAR: ${{ matrix.fpu != '0' && '1' || '0' }}
+          TIMER_STACK_ABI: ${{ matrix.abi == 'stack' && '1' || '0' }}
           IRQ_COPY_PROOF: '1'
           NATIVE_PREEMPT: '1'
           AMIBERRY_SOFTFLOAT: '1'
         run: |
           git show -s --format='source %H%nparents %P' HEAD
-          sh tools/ci-amiberry.sh amiga-aspace040:68040
+          sh tools/ci-amiberry.sh "${{ matrix.config }}:${{ matrix.cpu }}"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: amiga-preemption-logs
+          name: amiga-preemption-${{ matrix.cpu }}-${{ matrix.abi }}-${{ matrix.fpu }}-logs
           path: |
             logs/*
             obj/auto.conf

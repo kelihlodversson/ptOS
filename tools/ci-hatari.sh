@@ -172,7 +172,7 @@ run_one() {
   config=${1%%:*}
   mode=${1#*:}
   local evidence=()
-  if [[ $mode == tt040a ]]; then
+  if [[ $mode == tta || $mode == tt040a ]]; then
     # This ROM writes RUNTESTS.LOG and shuts down after closing it. Use the
     # matching ROM symbols to distinguish shutdown from a panic or hang.
     local map="products/$config/emutos.map"

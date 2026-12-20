@@ -143,7 +143,9 @@ def main():
     ap.add_argument('--mode', required=True,
                     choices=['low', 'med', 'high', 'f030', 'f040', 'f030a', 'tta', 'f040a', 'tt040a'])
     ap.add_argument('--require-native-preemption', action='store_true',
-                    help='040 MMU only: require timer/FPU/wake/cancellation verdicts')
+                    help='require native timer/register/wake/cancellation verdicts')
+    ap.add_argument('--timer-fpu', choices=('none', '68881', '68882'),
+                    help='68030 timer lane FPU override (default: 68882)')
     ap.add_argument('--require-irq-restart', choices=('deferred', 'refused'),
                     help='require gated B2 delayed restart or observable ordinary-return refusal')
     ap.add_argument('--timeout', type=int, default=600)
@@ -152,14 +154,17 @@ def main():
     ap.add_argument('--panic', type=lambda value: int(value, 0),
                     help='source ROM dopanic address for guest log evidence')
     a = ap.parse_args()
-    if a.require_native_preemption and a.mode not in ('f040a', 'tt040a'):
-        ap.error('--require-native-preemption requires f040a or tt040a')
+    is_68030 = a.mode in ('f030a', 'tta')
+    if a.require_native_preemption and not (is_68030 or a.mode in ('f040a', 'tt040a')):
+        ap.error('--require-native-preemption requires a 68030 or 68040 MMU mode')
+    if a.timer_fpu and not (a.require_native_preemption and is_68030):
+        ap.error('--timer-fpu requires a 68030 native timer run')
 
     if a.require_irq_restart and (a.require_native_preemption or a.mode not in
                                   ('f030a', 'tta', 'f040a', 'tt040a')):
         ap.error('B2 requires an independent MMU shell run')
-    tt_log = a.mode == 'tt040a' and (a.require_native_preemption or
-                                     a.halt is not None or a.panic is not None)
+    tt_log = (a.mode in ('tta', 'tt040a') and
+              (a.require_native_preemption or a.halt is not None or a.panic is not None))
     file_evidence = bool(a.require_irq_restart) or tt_log
     if file_evidence and (a.halt is None or a.panic is None or
                           min(a.halt, a.panic) < 0x80000000 or a.halt == a.panic):
@@ -197,7 +202,7 @@ def main():
                '--monitor', 'mono' if a.mode == 'high' else 'rgb',
                '--acsi', disk]
     if a.require_native_preemption or a.require_irq_restart:
-        fpu = '68882' if a.mode in ('f030a', 'tta') else 'internal'
+        fpu = a.timer_fpu or ('68882' if is_68030 else 'internal')
         cmd += ['--fpu', fpu, '--fpu-softfloat', 'true']
         print(f'native IRQ emulator: {fpu} FPU, softfloat')
     cmd += ['--conout', '0' if file_evidence else '2', '--fast-forward', 'on']
@@ -309,8 +314,14 @@ def main():
               file=sys.stderr)
         return 1
     if a.require_native_preemption:
+        expected_fpu = {'none': 0, '68881': 0x40000, '68882': 0x60000, 'internal': 0x80000}[fpu]
+        if f'native m68k timer FPU cookie: 0x{expected_fpu:08x}' not in text:
+            print('run-hatari-tests: wrong or missing native timer FPU profile', file=sys.stderr)
+            return 1
+        if fpu != 'none' and 'native m68k nonzero FPIAR: PASS' not in text:
+            print('run-hatari-tests: missing native m68k nonzero FPIAR', file=sys.stderr)
+            return 1
         for marker in (
-            'native m68k nonzero FPIAR: PASS',
             'native timer CPU-bound PROCESS/THREAD progress without Syield: PASS',
             'native timer file-backed executable progress without Syield: PASS',
             'native timer busy USER and blocked sleeper wake: PASS',

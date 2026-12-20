@@ -2,6 +2,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "emutos.h"
+/* Exercise the 68030 timer variant with hosted types and assertions. */
+#undef CONF_M68K_PREEMPT_030
+#undef CONF_WITH_PREEMPTION
+#define CONF_M68K_PREEMPT_030 1
+#define CONF_WITH_PREEMPTION 1
 #include "arch/m68k/irqframe.h"
 #include "arch/m68k/userentry.h"
 #define CHECK(x) do { if (!(x)) abort(); } while (0)
@@ -61,7 +66,7 @@ int main(void)
             }
             CHECK(m68k_irq_return_controls_valid(&changed));
             c.binding=changed;
-            CHECK(!m68k_irq_same_entry_valid(&c,&f,&changed,9,3,7,0,0x80000000));
+            CHECK(m68k_irq_same_entry_valid(&c,&f,&changed,9,3,7,0,0x80000000)==(model==30));
         }
         c.binding=b;
         CHECK(!m68k_irq_same_entry_valid(&c,&f,&b,10,3,7,0,0x80000000));
@@ -89,8 +94,20 @@ int main(void)
         b.model=60; b.fpu_type=0x100000; c.fpu.frame[0]=0; c.fpu.frame[2]=0x60;
         CHECK(!m68k_irq_fpu_idle(&b,&c.fpu)); /* 060 restart not yet qualified */
         b.model=30; b.fpu_type=0x60000;
-        CHECK(!m68k_irq_fpu_idle(&b,&c.fpu)); /* 68882 restart not yet qualified */
         b.tc=0x80c07760UL; b.roots[0]=0x7fff0003UL; b.roots[1]=b.root;
+        c.binding=b;
+        c.fpu.frame[0]=0; /* 6888x NULL frame, with registers captured separately */
+        CHECK(m68k_irq_same_entry_valid(&c,&f,&b,9,3,7,0,0x80000000));
+        c.fpu.frame[0]=0x1f; c.fpu.frame[1]=0x38;
+        CHECK(!m68k_irq_same_entry_valid(&c,&f,&b,9,3,7,0,0x80000000)); /* pending BIU exception */
+        c.fpu.frame[0x38]=8;
+        CHECK(m68k_irq_same_entry_valid(&c,&f,&b,9,3,7,0,0x80000000));
+        b.fpu_type=0x40000; c.binding=b;
+        CHECK(!m68k_irq_same_entry_valid(&c,&f,&b,9,3,7,0,0x80000000)); /* wrong coprocessor length */
+        c.fpu.frame[1]=0x18; c.fpu.frame[0x18]=8;
+        CHECK(m68k_irq_same_entry_valid(&c,&f,&b,9,3,7,0,0x80000000));
+        c.fpu.frame[1]=0xb4;
+        CHECK(!m68k_irq_same_entry_valid(&c,&f,&b,9,3,7,0,0x80000000)); /* busy */
         CHECK(m68k_irq_return_controls_valid(&b));
         b.tc|=0x02000000UL; CHECK(!m68k_irq_return_controls_valid(&b)); b.tc=0x80c07760UL;
         b.roots[0]--; CHECK(!m68k_irq_return_controls_valid(&b)); b.roots[0]++;

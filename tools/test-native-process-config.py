@@ -45,7 +45,7 @@ for preset in presets:
     can_fork = on('ARCH_X86_64') or on('CPU_ARMV7') or (
         on('ARCH_M68K_CLASSIC') and not on('CONF_WITH_MFASTCALL') and
         not on('CONF_M68K_ROM_WINDOW'))
-    can_preempt = on('ARCH_X86_64') or on('CPU_ARMV7') or (
+    can_preempt = on('ARCH_X86_64') or on('CPU_ARMV7') or on('CONF_M68K_PREEMPT_030') or (
         on('ARCH_M68K_CLASSIC') and not on('CONF_WITH_MFASTCALL') and
         (on('MACHINE_VIRT_M68K') or on('CONF_M68K_ROM_WINDOW_040')))
     try:
@@ -86,6 +86,23 @@ with tempfile.TemporaryDirectory() as temp:
         assert f'#define {symbol} 1' in header
     subprocess.run(olddefconfig, check=True, capture_output=True)
     assert not any(name in old.read_text() for name in ('CONF_WITH_MULTITHREADING', 'CONF_WITH_ELF_LOADER'))
+    for path in files:
+        path.unlink()
+
+    # Old and custom production 68030 configs cannot opt out, on either ABI.
+    for preset in ('falcon-aspace', 'amiga-aspace'):
+        source = Path(f'configs/{preset}_defconfig').read_text()
+        source = '\n'.join(line for line in source.splitlines()
+                           if not line.startswith('CONF_WITH_MFASTCALL='))
+        for fastcall in ('y', 'n'):
+            old.write_text(source + f'\nCONF_WITH_MFASTCALL={fastcall}\n'
+                           '# CONF_WITH_PREEMPTION is not set\n')
+            subprocess.run(generate, check=True, capture_output=True)
+            macros = files[0].read_text().splitlines()
+            assert '#define CONF_WITH_PREEMPTION 1' in macros, (preset, fastcall)
+            assert '#define CONF_WITH_IRQ_RESTART 1' in macros, (preset, fastcall)
+            subprocess.run(olddefconfig, check=True, capture_output=True)
+            assert 'CONF_WITH_PREEMPTION=y' in old.read_text().splitlines(), (preset, fastcall)
     for path in files:
         path.unlink()
 

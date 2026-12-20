@@ -13,16 +13,16 @@ CONFIG_= python3 - <<'PYCONFIG'
 import kconfiglib
 k = kconfiglib.Kconfig()
 k.load_config()
-k.syms['CONF_WITH_PREEMPTION'].set_value(0)
 for name in ('OPTIMIZE_SIZE', 'CONF_WITH_EXIT_HANDOFF_TEST',
-             'CONF_WITH_PRIVATE_CLONE_TEST',
-             'CONF_WITH_IRQ_RESTART_TEST'):
+             'CONF_WITH_PRIVATE_CLONE_TEST'):
     k.syms[name].set_value(2)
     assert k.syms[name].str_value == 'y', name
 for name in ('CONF_WITH_MFASTCALL', 'CONF_WITH_PREEMPTION', 'CONF_WITH_FORK',
              'CONF_WITH_FORK_RETURN_TEST'):
     k.syms[name].set_value(0)
     assert k.syms[name].str_value == 'n', name
+k.syms['CONF_WITH_IRQ_RESTART_TEST'].set_value(2)
+assert k.syms['CONF_WITH_IRQ_RESTART_TEST'].str_value == 'y'
 assert k.syms['CONF_WITH_SAVED_RETURN'].str_value == 'y'
 k.write_config()
 PYCONFIG

@@ -143,9 +143,9 @@ static void preempt_image_patterns(void)
         if(!distinct)okay=0;
     }
 #if defined(__mc68000__)
-    ptest_assert_msg(report[0][2]==0x80000L && report[1][2]==0x80000L,
-                     "both 040 peers execute actual internal-FPU patterns");
-    if(report[0][2]!=0x80000L || report[1][2]!=0x80000L)okay=0;
+    ptest_assert_msg(report[0][2]==has_fpu && report[1][2]==has_fpu,
+                     "both timer peers exercise the detected FPU profile");
+    if(report[0][2]!=has_fpu || report[1][2]!=has_fpu)okay=0;
 #endif
     fd=Fcreate("PREEMPG.ON",0);
     if(fd>=0)(void)Fclose((short)fd);else okay=0;
@@ -170,6 +170,13 @@ static void preempt_image_patterns(void)
     }
     for(i=0;i<2;i++)ptest_assert_msg(Fdelete(files[i])==0,"retire root identity report");
     ptest_assert_msg(Fdelete("PREEMPG.ON")==0,"retire independent image pattern gate");
+#if defined(__mc68000__)
+    if(okay) {
+        char message[64];
+        sprintf(message,"native m68k timer FPU cookie: 0x%08lx\r\n",(unsigned long)has_fpu);
+        conws(message);
+    }
+#endif
     conws(okay?"native timer independent-image/root GPR/FPU patterns: PASS\r\n":
                "native timer independent-image/root GPR/FPU patterns: FAIL\r\n");
 }

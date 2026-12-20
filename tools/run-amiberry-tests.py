@@ -91,7 +91,7 @@ def main():
     ap.add_argument('--irq-capture-state', type=lambda value: int(value, 0),
                     help='physical debugger address of the test-only seen/error/nonzero-FPIAR ULONG array')
     ap.add_argument('--require-owned-irq-copy', action='store_true',
-                    help='040 only: require the fourth kernel counter to prove fresh owned IRQ copy-back')
+                    help='030/040: require the fourth kernel counter to prove fresh owned IRQ copy-back')
     ap.add_argument('--require-native-preemption', action='store_true',
                     help='require CPU-bound timer handoff, FPU, wake and retirement verdicts')
     ap.add_argument('--require-irq-restart', choices=('deferred', 'refused'),
@@ -104,9 +104,9 @@ def main():
                     'log to the disk image until it is stopped, so the end is seen by the CPU')
     a = ap.parse_args()
 
-    if a.require_owned_irq_copy and (a.cpu != '68040' or a.irq_capture_state is None or
+    if a.require_owned_irq_copy and (a.cpu not in ('68030', '68040') or a.irq_capture_state is None or
                                      not a.require_managed_threads):
-        ap.error('--require-owned-irq-copy needs 68040, --irq-capture-state and --require-managed-threads')
+        ap.error('--require-owned-irq-copy needs 68030/68040, --irq-capture-state and --require-managed-threads')
 
     if a.require_native_preemption and not a.require_owned_irq_copy:
         ap.error('--require-native-preemption needs --require-owned-irq-copy')
@@ -191,6 +191,12 @@ def main():
                 print('run-amiberry-tests: missing managed runtime verdict: ' + marker, file=sys.stderr)
                 return 1
     if a.require_native_preemption:
+        if a.fpu is not None:
+            expected_fpu = {'0': 0, '68881': 0x40000, '68882': 0x60000,
+                            '68040': 0x80000, '68060': 0x100000}[a.fpu]
+            if f'native m68k timer FPU cookie: 0x{expected_fpu:08x}' not in text:
+                print('run-amiberry-tests: wrong or missing native timer FPU profile', file=sys.stderr)
+                return 1
         markers = (
             'native timer CPU-bound PROCESS/THREAD progress without Syield: PASS',
             'native timer file-backed executable progress without Syield: PASS',

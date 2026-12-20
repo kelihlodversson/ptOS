@@ -20,6 +20,7 @@ with tempfile.TemporaryDirectory(prefix='ptos-amiberry-config-') as directory:
             ('amiga-aspace', True, False, False, False),
             ('amiga-aspace040', True, True, False, False),
             ('amiga-aspace', True, True, False, False),
+            ('amiga-aspace', True, True, False, True),
             ('amiga-aspace', False, False, True, False),
             ('amiga-aspace040', True, False, True, False),
             ('amiga-aspace040', False, False, True, False),
@@ -33,18 +34,23 @@ with tempfile.TemporaryDirectory(prefix='ptos-amiberry-config-') as directory:
         os.environ['NATIVE_PREEMPT'] = str(int(preempt))
         os.environ['IRQ_RESTART_TEST'] = str(int(restart))
         os.environ['IRQ_RESTART_FASTCALL'] = str(int(fastcall))
+        os.environ['TIMER_STACK_ABI'] = str(int(not fastcall))
+        os.environ['AMIBERRY_FPU'] = '68882' if preset == 'amiga-aspace' else '68040'
+        timer = preempt or (preset == 'amiga-aspace' and not restart)
         scope = {}
         try:
             exec(compile(configure, 'ci-amiberry.sh/PYCONFIG', 'exec'), scope)
         except AssertionError:
-            assert proof and preset == 'amiga-aspace', (preset, proof)
+            assert proof and preset == 'amiga-aspace' and not preempt, (preset, proof)
             continue
-        assert not (proof and preset == 'amiga-aspace'), '030 copy proof accepted'
+        assert not (proof and preset == 'amiga-aspace' and not preempt)
         configured = scope['k']
         assert configured.syms['CONF_WITH_MFASTCALL'].str_value == ('y' if fastcall else 'n')
-        assert configured.syms['CONF_WITH_SAVED_RETURN'].str_value == ('y' if proof or (restart and not fastcall) else 'n')
+        assert configured.syms['CONF_WITH_SAVED_RETURN'].str_value == ('y' if not fastcall and (timer or proof or restart) else 'n')
         assert configured.syms['CONF_WITH_FORK'].str_value == 'n'
-        assert configured.syms['CONF_WITH_PREEMPTION'].str_value == ('y' if preempt else 'n')
+        assert configured.syms['CONF_WITH_PREEMPTION'].str_value == ('y' if timer else 'n')
         assert configured.syms['CONF_WITH_IRQ_RESTART_TEST'].str_value == ('y' if restart else 'n')
         assert configured.syms['TARGET_AMIGA_ROM'].str_value == 'y'
-print('Amiberry native config: cooperative, deferred IRQ, timer and unsupported stack/FPU profiles: PASS (configuration only)')
+        if preempt and preset == 'amiga-aspace':
+            assert configured.syms['CONF_WITH_CALLBACK_FPU_TEST'].str_value == 'y'
+print('Amiberry cooperative, deferred IRQ and timer test profiles: PASS (configuration only)')
