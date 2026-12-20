@@ -16,7 +16,7 @@ int main(void)
 {
     M68K_USER_IRQ_FRAME f={0};
     M68K_IRQ_BINDING b={0};
-    UWORD format;
+    UWORD format, i;
     ULONG fpu;
     ULONG model;
     b.root=b.expected_root=0x10000; b.stack_base=0x81000000; b.stack_top=0x81004000;
@@ -96,6 +96,11 @@ int main(void)
         b.model=60; b.fpu_type=0x100000; c.binding=b; c.fpu.frame[0]=0;
         c.fpu.frame[2]=0;
         CHECK(m68k_irq_same_entry_valid(&c,&f,&b,9,3,7,0,0x80000000)); /* 060 null */
+        for (i=0;i<12;i++) {
+            c.fpu.frame[i]=1;
+            CHECK(!m68k_irq_same_entry_valid(&c,&f,&b,9,3,7,0,0x80000000));
+            c.fpu.frame[i]=0;
+        }
         c.fpu.frame[2]=0x60;
         CHECK(m68k_irq_same_entry_valid(&c,&f,&b,9,3,7,0,0x80000000)); /* 060 idle */
         c.fpu.frame[2]=0xe0;
