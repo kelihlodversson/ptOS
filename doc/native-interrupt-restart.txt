@@ -252,10 +252,10 @@ normally. Arbitrary kernel/callback/nested frames never gain restart authority.
 Dedicated B2 qualification (#1025)
 ----------------------------------
 Build runs a distinct hardware IRQ restart matrix with IRQ_RESTART_TEST=1 and
-production timer policy disabled. The QEMU lanes cover x32 FAT, Cortex-A7
-virt-arm FAT/PFS and 68040 virt-m68k FAT/PFS. Each checks the effective gates,
-records checkout and parent SHAs, and publishes the run log and configuration.
-The ordinary Phase C and feature-disabled lanes continue to run independently.
+automatic timer preemption active. The QEMU lanes cover x32 FAT, Cortex-A7
+virt-arm FAT/PFS and 68040 virt-m68k FAT/PFS. Each checks that the B2 probe
+is built, records checkout and parent SHAs, and publishes the run log and
+configuration. Ordinary timer coverage also runs independently.
 
 The start/end symbols delimit only the assembly loop where the register
 patterns are live. A return during setup or comparison cannot earn credit.

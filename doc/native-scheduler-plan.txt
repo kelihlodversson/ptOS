@@ -3,7 +3,7 @@ Native scheduler migration and interruption contract (#713)
 
 Phase C capability
 ------------------
-The independently configurable CONF_WITH_PREEMPTION gate drives the
+Timer preemption is built into every native kernel and drives the
 existing B1/B2 owners, dispatcher and authentic IRQ-return transaction from
 the 200 Hz timer. See native-timer-preemption.txt for the 20 ms quantum,
 automatic preallocated lease slots, deferred kernel/callback behavior and
@@ -82,14 +82,13 @@ CONF_WITH_USER_PAGE_FAULTS installs COW or demand-fault recovery. Eager
 allocation backs the initial mappings up front and can still split a COW
 page on a user write or kernel copyout. CONF_WITH_MMAP retains its own
 demand-paging prerequisite. Legacy non-MMU and scheduler-disabled kernels
-keep the reduced process ABI. CONF_WITH_PREEMPTION defaults to y on eligible
-x32, ARMv7 and 68040 stack-ABI profiles and can be turned off independently.
-Actual CPU, register and frame eligibility is checked at the IRQ boundary.
-CONF_WITH_IRQ_RESTART builds that return backend for preemption or the B2
-standalone test. CONF_WITH_SAVED_RETURN builds the complementary syscall
-return support. The latter is also used by fork and saved-return probes.
-The ownership and ABI audit is tracked in #1016. The boot-CPU owner protocol
-does not implement inter-CPU acquisition or SMP dispatch (#1019).
+keep the reduced process ABI. Native timer preemption uses the retained
+hardware IRQ return backend. B2 diagnostics exercise that transaction
+alongside automatic timer preemption. CPU, register and frame eligibility
+are checked at the IRQ boundary. CONF_WITH_SAVED_RETURN builds the syscall
+return support for fork and saved-return probes. The ownership and ABI
+audit is tracked in #1016. The boot-CPU owner protocol does not implement
+inter-CPU acquisition or SMP dispatch (#1019).
 
 A2c foundation and historical checkpoints
 -----------------------------------------

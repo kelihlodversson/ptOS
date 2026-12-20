@@ -97,7 +97,7 @@ static void conserve(int handoff)
                 continue;
 #endif
         }
-        printf("exec transport counter %u: %lu -> %lu cycle %u\r\n", i,
+        printf("exec transport %s counter %u: %lu -> %lu cycle %u\r\n", handoff ? "handoff" : "rollback", i,
             (unsigned long)before.value[i], (unsigned long)after.value[i], cycle);
         Pterm(92);
     }

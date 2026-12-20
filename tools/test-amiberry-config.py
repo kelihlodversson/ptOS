@@ -37,7 +37,6 @@ with tempfile.TemporaryDirectory(prefix='ptos-amiberry-config-') as directory:
         os.environ['IRQ_RESTART_FASTCALL'] = str(int(fastcall))
         os.environ['TIMER_STACK_ABI'] = str(int(not fastcall))
         os.environ['AMIBERRY_FPU'] = '68882' if preset == 'amiga-aspace' else '68040'
-        timer = preempt or (not restart and not proof and (preset == 'amiga-aspace' or fastcall))
         scope = {}
         try:
             exec(compile(configure, 'ci-amiberry.sh/PYCONFIG', 'exec'), scope)
@@ -47,11 +46,10 @@ with tempfile.TemporaryDirectory(prefix='ptos-amiberry-config-') as directory:
         assert not (proof and preset == 'amiga-aspace' and not preempt)
         configured = scope['k']
         assert configured.syms['CONF_WITH_MFASTCALL'].str_value == ('y' if fastcall else 'n')
-        assert configured.syms['CONF_WITH_SAVED_RETURN'].str_value == ('y' if not fastcall and (timer or proof or restart) else 'n')
+        assert configured.syms['CONF_WITH_SAVED_RETURN'].str_value == ('y' if not fastcall else 'n')
         assert configured.syms['CONF_WITH_FORK'].str_value == 'n'
-        assert configured.syms['CONF_WITH_PREEMPTION'].str_value == ('y' if timer else 'n')
         assert configured.syms['CONF_WITH_IRQ_RESTART_TEST'].str_value == ('y' if restart else 'n')
         assert configured.syms['TARGET_AMIGA_ROM'].str_value == 'y'
         if preempt and (preset == 'amiga-aspace' or fastcall):
             assert configured.syms['CONF_WITH_CALLBACK_FPU_TEST'].str_value == 'y'
-print('Amiberry cooperative, deferred IRQ and timer test profiles: PASS (configuration only)')
+print('Amiberry default, retained IRQ and timer proof profiles: PASS (configuration only)')

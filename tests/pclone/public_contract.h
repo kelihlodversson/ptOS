@@ -213,12 +213,6 @@ static void phase1_mapping_matrix(struct ptos_clone_args good, unsigned char *st
     phase1_mapping_wait = 1;
     result = pclone_trap(&good,32);
     ptest_assert_msg(result > 0 && result == tid,"owned RX entry admitted");
-#if !defined(TEST_WITH_PREEMPTION)
-    ptest_assert_msg(!phase1_entered,"cooperative admission does not dispatch the RX entry");
-    ptest_assert_msg(clone_test_sys6(GEMDOS_MPROT,code,4096,PROT_READ|PROT_WRITE,0,0,0) == -36L &&
-                     clone_test_sys6(GEMDOS_MUNMAP,code,4096,0,0,0,0) == -36L,
-                     "pending entry hold rejects destructive mutation");
-#endif
     /* A timer can consume the startup leases before the parent is scheduled
      * again. The stack hold must survive dispatch and the child waits to exit. */
     ptest_assert_msg(clone_test_sys6(GEMDOS_MPROT,memory,8192,PROT_READ,0,0,0) == -36L &&
@@ -361,9 +355,6 @@ static void test_public_contract(unsigned char *stack)
         result = pclone_trap(&request,size);
         ptest_assert_msg(result == tid && result > 0 && (size < 32 ? pid == -99 : pid > 0),
                          "28..31 prefix, 32 extension and unknown tail");
-#if !defined(TEST_WITH_PREEMPTION)
-        ptest_assert_msg(!phase1_entered,"cooperative publication does not dispatch a child");
-#endif
         phase1_finish(result,size < 32 ? -1 : pid);
     }
     phase1_account("prefix",baseline);

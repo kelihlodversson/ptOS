@@ -35,7 +35,7 @@ if [ "${NATIVE_PREEMPT:-0}" = 1 ] &&
 fi
 if [ "${IRQ_RESTART_TEST:-0}" = 1 ] &&
    { [ "${NATIVE_THREADS:-0}" != 1 ] || [ "${NATIVE_PREEMPT:-0}" = 1 ]; }; then
-    echo "ci-amiberry: IRQ_RESTART_TEST requires native threads and no timer policy" >&2
+    echo "ci-amiberry: IRQ_RESTART_TEST requires the native thread probes and its own test profile" >&2
     exit 2
 fi
 
@@ -75,8 +75,6 @@ if os.environ.get('IRQ_COPY_PROOF') == '1':
     assert k.syms['CONF_WITH_MFASTCALL'].str_value == ('y' if fastcall else 'n')
     if os.environ.get('NATIVE_PREEMPT') != '1' and os.environ.get('IRQ_RESTART_TEST') != '1':
         k.syms['CONF_WITH_FORK_RETURN_TEST'].set_value(2)
-        k.syms['CONF_WITH_PREEMPTION'].set_value(0)
-        assert k.syms['CONF_WITH_PREEMPTION'].str_value == 'n'
         assert k.syms['CONF_WITH_FORK_RETURN_TEST'].str_value == 'y'
         assert k.syms['CONF_WITH_SAVED_RETURN'].str_value == 'y'
 if os.environ.get('NATIVE_PREEMPT') == '1':
@@ -95,7 +93,6 @@ if os.environ.get('NATIVE_PREEMPT') == '1':
         for name in ('CONF_WITH_USER_CALLBACKS', 'CONF_WITH_CALLBACK_FPU_TEST'):
             k.syms[name].set_value(2)
             assert k.syms[name].str_value == 'y', name
-    assert k.syms['CONF_WITH_PREEMPTION'].str_value == 'y'
     # This IRQ test uses independently loaded ELF roots. Saved-return fork
     # has its own CPU and ABI requirements.
     k.syms['CONF_WITH_FORK'].set_value(0)
@@ -103,7 +100,6 @@ if os.environ.get('NATIVE_PREEMPT') == '1':
     assert k.syms['CONF_WITH_SAVED_RETURN'].str_value == ('n' if fastcall else 'y')
 if os.environ.get('IRQ_RESTART_TEST') == '1':
     k.syms['CONF_WITH_PRIVATE_CLONE_TEST'].set_value(2)
-    k.syms['CONF_WITH_PREEMPTION'].set_value(0)
     fastcall = os.environ.get('IRQ_RESTART_FASTCALL') == '1'
     k.syms['CONF_WITH_MFASTCALL'].set_value(2 if fastcall else 0)
     assert k.syms['CONF_WITH_MFASTCALL'].str_value == ('y' if fastcall else 'n')
@@ -116,7 +112,6 @@ if os.environ.get('IRQ_RESTART_TEST') == '1':
                  'CONF_WITH_IRQ_RESTART_TEST', 'CONF_WITH_ROM_DATA_TEST'):
         k.syms[name].set_value(2)
         assert k.syms[name].str_value == 'y', name
-    assert k.syms['CONF_WITH_PREEMPTION'].str_value == 'n'
     k.syms['CONF_WITH_FORK'].set_value(0)
     assert k.syms['CONF_WITH_FORK'].str_value == 'n'
     assert k.syms['CONF_WITH_FORK_RETURN_TEST'].str_value == 'n'

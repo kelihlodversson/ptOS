@@ -48,7 +48,7 @@
 /* All-register ring-3 timer IRQ pattern, no syscall/yield during observation.
  * Does not demonstrate scheduling/preemption: a bounded busy loop only. */
 #if defined(__x86_64__)
-#if defined(TEST_WITH_IRQ_RESTART) && defined(IRQ_ALTERNATE)
+#if defined(TEST_WITH_IRQ_RESTART) && defined(IRQ_ALTERNATE) && !defined(PREEMPT_PATTERN)
 #define IRQ_MMX
 #endif
         .text
@@ -373,7 +373,7 @@ clone_irq_window_end:
         .ltorg
         .globl clone_irq_registers_end
 clone_irq_registers_end:
-#if defined(TEST_WITH_IRQ_RESTART) && !defined(IRQ_ALTERNATE)
+#if defined(TEST_WITH_IRQ_RESTART) && !defined(IRQ_ALTERNATE) && !defined(PREEMPT_PATTERN)
         .syntax unified
         .globl clone_irq_thumb,clone_irq_thumb_begin,clone_irq_thumb_end
 clone_irq_thumb:

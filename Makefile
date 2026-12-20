@@ -1785,9 +1785,8 @@ TEST_CFLAGS = $(TEST_CPUFLAGS) $(CSTANDARD) $(OPTFLAGS) $(DEBUGFLAGS) \
               $(if $(filter y,$(CONF_WITH_FORK)),-DTEST_WITH_FORK) \
               $(if $(filter y,$(CONF_WITH_DEMAND_PAGING)),-DTEST_WITH_DEMAND_PAGING) \
               $(if $(and $(CONF_WITH_PRIVATE_CLONE_TEST),$(CONF_WITH_PRIVATE_CLONE)),-DTEST_WITH_PRIVATE_CLONE_TEST) \
-              $(if $(and $(CONF_WITH_PREEMPTION),$(CONF_WITH_PRIVATE_CLONE_TEST)),-DTEST_WITH_NATIVE_PREEMPT_PROBES) \
+              $(if $(CONF_WITH_PRIVATE_CLONE_TEST),-DTEST_WITH_NATIVE_PREEMPT_PROBES) \
               $(if $(filter y,$(CONF_WITH_IRQ_RESTART_TEST)),-DTEST_WITH_IRQ_RESTART) \
-              $(if $(filter y,$(CONF_WITH_PREEMPTION)),-DTEST_WITH_PREEMPTION) \
               $(if $(and $(CONF_WITH_IMAGE_POLICY_TEST),$(CONF_WITH_PRIVATE_CLONE_TEST),$(CONF_WITH_PRIVATE_CLONE)),-DTEST_WITH_IMAGE_POLICY_TEST) \
               $(if $(filter y,$(CONF_WITH_PRIVATE_SNAPSHOT_TEST)),-DTEST_WITH_PRIVATE_SNAPSHOT) \
               $(if $(filter y,$(CONF_WITH_PROCESS_FILES_TEST)),-DTEST_WITH_PROCESS_FILES) \
@@ -1853,7 +1852,6 @@ $(foreach s,$(TEST_SUITES),$(eval $(call test-suite-rule,$(s))))
 TEST_SUITE_OBJ = $(addprefix obj/,$(addsuffix .o,$(TEST_SUITES)))
 ifneq ($(filter pclone,$(TEST_SUITES)),)
 TEST_SUITE_OBJ += obj/clone_registers.o obj/clone_irq_registers.o
-ifeq ($(CONF_WITH_PREEMPTION),y)
 TEST_SUITE_OBJ += obj/preempt_file_loop.o obj/preempt_registers.o obj/preempt_registers_alt.o
 obj/preempt_file_loop.o: tests/pclone/preempt_loop.S $(AUTOCONF_H) | obj
 	$(TEST_CC) $(TEST_CFLAGS) -c -o $@ $<
@@ -1861,7 +1859,6 @@ obj/preempt_registers.o: tests/pclone/irq_registers.S $(AUTOCONF_H) | obj
 	$(TEST_CC) $(TEST_CFLAGS) -DPREEMPT_PATTERN -c -o $@ $<
 obj/preempt_registers_alt.o: tests/pclone/irq_registers.S $(AUTOCONF_H) | obj
 	$(TEST_CC) $(TEST_CFLAGS) -DPREEMPT_PATTERN -DIRQ_ALTERNATE -c -o $@ $<
-endif
 obj/clone_irq_registers.o: tests/pclone/irq_registers.S $(AUTOCONF_H) | obj
 	$(TEST_CC) $(TEST_CFLAGS) -c -o $@ $<
 ifeq ($(CONF_WITH_IRQ_RESTART_TEST),y)
@@ -1924,13 +1921,11 @@ FORKPAR.TOS: $(TEST_STARTUP) obj/fork_parent_native.o obj/testlib.o $(LIBCMINI_L
 endif
 TOCLEAN += FORKPAR.TOS
 
-ifeq ($(CONF_WITH_PREEMPTION),y)
 TEST_PREEMPT_FILES = PREEMPT.TOS
 obj/preempt_image.o: tests/pclone/preempt_image.c $(AUTOCONF_H) | obj
 	$(TEST_CC) $(TEST_CFLAGS) $(DEPFLAGS) -c $< -o $@
 PREEMPT.TOS: $(TEST_STARTUP) obj/preempt_image.o obj/preempt_registers.o obj/preempt_registers_alt.o $(LIBCMINI_LIB)
 	$(TEST_LD) $(TEST_LDFLAGS) $(TEST_STARTUP) obj/preempt_image.o obj/preempt_registers.o obj/preempt_registers_alt.o $(LIBCMINI_LIB) $(TEST_LIBS) -o $@
-endif
 TOCLEAN += PREEMPT.TOS
 
 # The small companion also exercises launch context on descriptor profiles

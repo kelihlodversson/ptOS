@@ -252,8 +252,8 @@ print('Native blocked-copyout guard: 16 feature/marker cases, missing execution 
 
 # Run the complete production Phase C shell guard. Every required marker must
 # fail independently when absent; disabled feature combinations stay optional.
-start = script.index("if grep -q '^#define CONF_WITH_PREEMPTION 1'")
-end = script.index('\nfi', start) + 3
+start = script.index('# Native timer proof (required on all kernel profiles).')
+end = script.index("if grep -q '^#define CONF_WITH_IRQ_RESTART_TEST 1'", start)
 block = script[start:end]
 timer_markers = [
     'native timer CPU-bound PROCESS/THREAD progress without Syield: PASS',
@@ -269,9 +269,9 @@ with tempfile.TemporaryDirectory(prefix='ptos-timer-guards-') as directory:
     top = Path(directory)
     (top / 'obj').mkdir()
     log = top / 'suite.log'
-    names = ['CONF_WITH_PREEMPTION', 'CONF_WITH_MMAP',
+    names = ['CONF_WITH_MMAP',
              'CONF_WITH_PRIVATE_CLONE_TEST', 'CONF_WITH_FORK']
-    for mask in range(16):
+    for mask in range(8):
         (top / 'obj/autoconf.h').write_text(''.join(
             '#define ' + name + ' 1\n' for i, name in enumerate(names) if mask & (1 << i)))
         for missing in [None] + list(range(len(timer_markers))):
@@ -279,23 +279,22 @@ with tempfile.TemporaryDirectory(prefix='ptos-timer-guards-') as directory:
             shell = 'top=$1; suite_log=$2\nrecord() { echo "$1"; }\n' + block
             result = subprocess.run(['sh', '-c', shell, 'probe', str(top), str(log)],
                                     check=True, text=True, capture_output=True)
-            required = bool(mask & 1) and missing is not None
+            required = missing is not None
             if missing == 1:
-                required = required and bool(mask & 2)
+                required = required and bool(mask & 1)
             elif missing in (2, 3, 4, 5, 6, 7):
-                required = required and bool(mask & 4)
+                required = required and bool(mask & 2)
                 if missing in (3, 4):
-                    required = required and bool(mask & 8)
+                    required = required and bool(mask & 4)
             assert bool(result.stdout) == required, (mask, missing, result.stdout)
-print('Production timer guards: 144 feature/marker cases, missing native proof fails: PASS (host shell)')
+print('Production timer guards: 72 feature/marker cases, missing native proof fails: PASS (host shell)')
 
 with tempfile.TemporaryDirectory(prefix='ptos-arm-exclusive-guards-') as directory:
     top = Path(directory)
     (top / 'obj').mkdir()
     log = top / 'suite.log'
     for mmap in (False, True):
-        (top / 'obj/autoconf.h').write_text('#define CONF_WITH_PREEMPTION 1\n' +
-                                         ('#define CONF_WITH_MMAP 1\n' if mmap else ''))
+        (top / 'obj/autoconf.h').write_text(('#define CONF_WITH_MMAP 1\n' if mmap else ''))
         for machine in ('virt-arm', 'raspi0', 'raspi1ap', 'raspi2b-aspace', 'pc-x86_64', 'virt-m68k-aspace'):
             for exclusive in (False, True):
                 for boundary in (False, True):

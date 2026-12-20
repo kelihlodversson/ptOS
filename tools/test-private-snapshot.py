@@ -14,7 +14,7 @@ with tempfile.TemporaryDirectory(prefix='ptos-private-snapshot-') as directory:
     work = Path(directory)
     config = kconfiglib.Kconfig(warn_to_stderr=False)
     config.load_config('configs/pc-x86_64_defconfig')
-    for name in ('CONF_WITH_ELF_SHARED', 'CONF_WITH_FORK', 'CONF_WITH_PREEMPTION',
+    for name in ('CONF_WITH_ELF_SHARED', 'CONF_WITH_FORK',
                  'CONF_WITH_USER_CALLBACKS'):
         config.syms[name].set_value(0)
     config.syms['CONF_WITH_PRIVATE_CLONE_TEST'].set_value(2)

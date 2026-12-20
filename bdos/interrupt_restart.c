@@ -1,7 +1,6 @@
 /* One retained outer USER-return operation per existing execution context.
  * Test preparation and automatic timer admission share the same transaction. */
 #include "emutos.h"
-#if CONF_WITH_IRQ_RESTART
 #include "interrupt_restart.h"
 #include "kthread_context.h"
 #include "kthread.h"
@@ -13,7 +12,7 @@
 #include "gemerror.h"
 #include "biosext.h"
 #include "string.h"
-#if CONF_WITH_PREEMPTION && CONF_WITH_PRIVATE_CLONE_TEST
+#if CONF_WITH_PRIVATE_CLONE_TEST
 #include "tosvars.h"
 typedef struct { ULONG start,ticks; } PREEMPT_TEST_DELAY;
 static BOOL preempt_test_ready(void *argument)
@@ -65,10 +64,17 @@ static BOOL holds_valid(const IRQ_RESTART *r)
 static void release(IRQ_RESTART *r)
 {
     KASPACE_LEASE *code=r->code,*stack=r->stack;
+#if CONF_WITH_IRQ_RESTART_TEST
+    KASPACE_LEASE *reserved_code=r->reserved_code,*reserved_stack=r->reserved_stack;
+#endif
     /* Detach before either put can run an ordinary safe-context destructor. */
     memset(r,0,sizeof(*r));
     kaspace_lease_release(&stack);
     kaspace_lease_release(&code);
+#if CONF_WITH_IRQ_RESTART_TEST
+    kaspace_lease_release(&reserved_stack);
+    kaspace_lease_release(&reserved_code);
+#endif
 }
 void interrupt_restart_detach(KTHREAD_CONTEXT *c,IRQ_RESTART *retired)
 {
@@ -86,7 +92,6 @@ void interrupt_restart_dispose(KTHREAD_CONTEXT *c)
     interrupt_restart_detach(c,&retired);
     interrupt_restart_retire(&retired);
 }
-#if CONF_WITH_PREEMPTION
 LONG interrupt_restart_reserve(IRQ_RESTART *r)
 {
     LONG error;
@@ -136,15 +141,19 @@ void interrupt_restart_reap(KTHREAD_CONTEXT *c)
     r->reap_pending=FALSE;
     kaspace_reap_deferred(r->space);
 }
-#endif
 #if CONF_WITH_IRQ_RESTART_TEST
+static BOOL probe_idle(const IRQ_RESTART *r)
+{
+    return (r->state==IRQ_RESTART_EMPTY && !r->code && !r->stack) ||
+        (r->automatic && r->state==IRQ_RESTART_ARMED);
+}
 static LONG prepare(KTHREAD_CONTEXT *c, KASPACE *space, ULONG tid,
                     const IRQ_RESTART_ARGS *a, UWORD fail)
 {
     IRQ_RESTART draft;
     KTHREAD *thread=ksched_exit_thread(run);
     LONG error;
-    if (!thread || c->irq_restart.state!=IRQ_RESTART_EMPTY ||
+    if (!thread || !probe_idle(&c->irq_restart) ||
         ksched_cancellation_pending()) return EACCDN;
     if (!a->code_bytes || !a->stack_bytes || a->code_bytes>65536 || a->stack_bytes>65536 ||
         a->code>=USER_VA_LIMIT || a->stack>=USER_VA_LIMIT ||
@@ -176,9 +185,11 @@ static LONG prepare(KTHREAD_CONTEXT *c, KASPACE *space, ULONG tid,
         if (ksched_interrupt_target(run,&current_space,&current_tid)!=c ||
             current_space!=space || current_tid!=tid || !holds_valid(&draft) ||
             kproc_live_pd(draft.process)!=run || ksched_cancellation_pending() ||
-            c->irq_restart.state!=IRQ_RESTART_EMPTY) {
+            !probe_idle(&c->irq_restart)) {
             native_sched_irq_restore(flags); error=EACCDN;goto failed;
         }
+        draft.reserved_code=c->irq_restart.code;
+        draft.reserved_stack=c->irq_restart.stack;
         c->irq_restart=draft; /* move both owned handles, never a second owner */
         memset(&draft,0,sizeof(draft));
         c->irq_restart.state=IRQ_RESTART_ARMED;
@@ -201,19 +212,33 @@ LONG interrupt_restart_test(UQUAD address, UQUAD selector)
     r=&c->irq_restart;
     if (selector==IRQ_RESTART_QUERY) {
         if (address) return EACCDN;
-        if (r->state==IRQ_RESTART_EMPTY) return !r->code && !r->stack ? IRQ_RESTART_EMPTY:EACCDN;
+        if (r->state==IRQ_RESTART_EMPTY || r->automatic)
+            return probe_idle(r) ? IRQ_RESTART_EMPTY:EACCDN;
         return owner_valid(c) ? (LONG)r->state:EACCDN;
     }
     if (selector==IRQ_RESTART_FINISH || selector==IRQ_RESTART_ABORT) {
         LONG result;
-        if (address || (r->state!=IRQ_RESTART_ARMED && r->state!=IRQ_RESTART_ACKED)) return EACCDN;
+        if (address || r->automatic || (r->state!=IRQ_RESTART_ARMED && r->state!=IRQ_RESTART_ACKED)) return EACCDN;
         if (!owner_valid(c)) return EACCDN;
         result=selector==IRQ_RESTART_ABORT || (r->state==IRQ_RESTART_ACKED && r->peer_ran) ? E_OK:EAGAIN;
         if (selector==IRQ_RESTART_FINISH && r->suppress_credit && !r->transported)
             result=r->captured ? EINVFN:EACCDN; /* refusal and no IRQ are different verdicts */
         if (selector==IRQ_RESTART_FINISH && r->capture_only && r->captured && r->state==IRQ_RESTART_ARMED)
             result=1; /* explicitly capture/ordinary return, never a B2 success */
-        release(r);
+        {
+            IRQ_RESTART retired=*r;
+            uintptr_t flags=native_sched_irq_save();
+            memset(r,0,sizeof(*r));
+            r->code=retired.reserved_code;
+            r->stack=retired.reserved_stack;
+            if (r->code) {
+                r->automatic=TRUE;
+                r->state=IRQ_RESTART_ARMED;
+            }
+            native_sched_irq_restore(flags);
+            retired.reserved_code=retired.reserved_stack=NULL;
+            release(&retired);
+        }
         return result;
     }
     if (selector==IRQ_RESTART_BEGIN || selector==IRQ_RESTART_CAPTURE_ONLY || selector==IRQ_RESTART_NO_CREDIT ||
@@ -253,20 +278,15 @@ void interrupt_restart_user_entry(void)
     ULONG tid=0;
     uintptr_t flags=native_sched_irq_save();
     KTHREAD_CONTEXT *c=ksched_interrupt_target(run,&space,&tid);
-#if CONF_WITH_PREEMPTION
     BOOL reap=FALSE;
-#endif
     if(c) ksched_irq_restart_observe_user(c->identity);
-#if CONF_WITH_PREEMPTION
     if(c && c->irq_restart.automatic && c->irq_restart.state==IRQ_RESTART_ARMED &&
        c->irq_restart.execution && !ksched_cleanup_active() && owner_valid(c)) {
         reap=kaspace_irq_park(c->irq_restart.stack);
         if(kaspace_irq_park(c->irq_restart.code))reap=TRUE;
         reap=reap || c->irq_restart.reap_pending;c->irq_restart.reap_pending=FALSE;
     }
-#endif
     native_sched_irq_restore(flags);
-#if CONF_WITH_PREEMPTION
     if(reap) {
         /* This is an authenticated ordinary USER trap with its registers
          * saved, not an IRQ. Its live launcher/THREAD retains the root and
@@ -274,7 +294,6 @@ void interrupt_restart_user_entry(void)
         KSCHED_CLEANUP_SCOPE scope={0};
         ksched_cleanup_begin(&scope);kaspace_reap_deferred(space);ksched_cleanup_end(&scope);
     }
-#endif
 }
 BOOL interrupt_restart_admit(KTHREAD_CONTEXT *c,UQUAD sequence,VADDR pc,VADDR sp)
 {
@@ -283,11 +302,9 @@ BOOL interrupt_restart_admit(KTHREAD_CONTEXT *c,UQUAD sequence,VADDR pc,VADDR sp
 #if CONF_WITH_IRQ_RESTART_TEST
     if (r->suppress_credit && r->transported) return FALSE; /* one real uncredited transport per operation */
 #endif
-#if CONF_WITH_PREEMPTION
     if (r->automatic) {
         if (!automatic_hold(c,pc,sp)) return FALSE;
     } else
-#endif
     if (ksched_cancellation_pending() || !owner_valid(c) || !holds_valid(r) ||
         pc<r->code_address || pc-r->code_address>=r->code_bytes ||
         sp<r->stack_address || sp-r->stack_address>=r->stack_bytes) return FALSE;
@@ -341,7 +358,6 @@ void interrupt_restart_ack(KTHREAD_CONTEXT *c)
 {
     if(c->irq_restart.state!=IRQ_RESTART_RETURNING || !owner_valid(c) || ksched_cleanup_active())
         panic("IRQ restart: invalid architectural return acknowledgment");
-#if CONF_WITH_PREEMPTION
     if (c->irq_restart.automatic) {
 #if CONF_WITH_PRIVATE_CLONE_TEST
         if (c->irq_restart.peer_ran) {
@@ -366,7 +382,6 @@ void interrupt_restart_ack(KTHREAD_CONTEXT *c)
         c->irq_restart.state=IRQ_RESTART_ARMED;
         return;
     }
-#endif
     c->irq_restart.state=c->irq_restart.peer_ran?IRQ_RESTART_ACKED:IRQ_RESTART_ARMED;
     /* Both mapping owners survive until the next ordinary finish/exit path. */
 }
@@ -378,4 +393,3 @@ BOOL interrupt_restart_return_valid(KTHREAD_CONTEXT *c)
         c->interrupted_user.execution==r->execution && c->interrupted_user.tid==r->tid &&
         c->interrupted_user.cpu==r->cpu;
 }
-#endif

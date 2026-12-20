@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build the native B2 suite with timer preemption off on a pinned Hatari lane.
+# Build the native B2 suite alongside timer preemption on a pinned Hatari lane.
 set -eu
 mode=${1:?expected f030a, f040a or tt040a}
 case $mode in
@@ -17,7 +17,7 @@ for name in ('TARGET_1024', 'OPTIMIZE_SIZE', 'CONF_WITH_EXIT_HANDOFF_TEST',
              'CONF_WITH_PRIVATE_CLONE_TEST', 'CONF_WITH_ROM_DATA_TEST'):
     k.syms[name].set_value(2)
     assert k.syms[name].str_value == 'y', name
-for name in ('CONF_WITH_MFASTCALL', 'CONF_WITH_PREEMPTION', 'CONF_WITH_FORK',
+for name in ('CONF_WITH_MFASTCALL', 'CONF_WITH_FORK',
              'CONF_WITH_FORK_RETURN_TEST'):
     k.syms[name].set_value(0)
     assert k.syms[name].str_value == 'n', name

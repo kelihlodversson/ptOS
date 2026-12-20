@@ -181,7 +181,7 @@ static void signal_broken_writer(void *argument)
 }
 #endif
 
-#if defined(TEST_WITH_PREEMPTION) && defined(TEST_WITH_FPOLL_TIME64)
+#if defined(TEST_WITH_FPOLL_TIME64)
 static volatile int signal_spinner_started, signal_spinner_release;
 static int signal_spinner_alarm;
 static volatile unsigned long signal_spinner_ticks;
@@ -401,7 +401,7 @@ static void test_signals(void)
 #if defined(TEST_WITH_MMAP)
     test_lazy_signal_handler(pid);
 #endif
-#if defined(TEST_WITH_PREEMPTION) && defined(TEST_WITH_FPOLL_TIME64)
+#if defined(TEST_WITH_FPOLL_TIME64)
     test_signal_spinner(0);
     test_signal_spinner(1);
     test_signal_spinner(2);

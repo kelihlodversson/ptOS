@@ -167,7 +167,6 @@ void x86_64_irq_read_controls(X86_IRQ_CONTROLS *c)
         : "=m"(c->ds), "=m"(c->es), "=m"(c->fs), "=m"(c->gs));
     c->in_syscall=percpu.syscall_gs_swapped;
 }
-#if CONF_WITH_IRQ_RESTART
 void x86_64_irq_restore_user_segments(const X86_IRQ_CONTROLS *c)
 {
     X86_IRQ_CONTROLS current;
@@ -182,7 +181,6 @@ void x86_64_irq_restore_user_segments(const X86_IRQ_CONTROLS *c)
     x86_64_wrmsr(0xc0000100UL,c->fs_base);
     x86_64_wrmsr(0xc0000101UL,0);
 }
-#endif
 
 #if CONF_WITH_SAVED_RETURN
 #include "../../../bdos/syscall_return.h"
@@ -297,11 +295,9 @@ void x86_64_trap_dispatch(x86_64_trap_frame_t *frame, int from_ring3)
         }
     }
 #endif
-#if CONF_WITH_IRQ_RESTART
     /* Frame and syscall GS ownership are installed before safe-context
      * deferred mapping cleanup. Callback/foreign owners are still refused. */
     if(from_ring3) interrupt_restart_user_entry();
-#endif
 #if CONF_WITH_X86_64_MEMTEST && CONF_WITH_USER_CALLBACKS
     if (from_ring3)
         x86_64_memtest_callback_syscall(frame->rax, frame->rsi);

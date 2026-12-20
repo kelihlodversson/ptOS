@@ -70,12 +70,11 @@ config CONF_WITH_IRQ_RESTART_TEST
     depends on CONF_WITH_PRIVATE_CLONE_TEST
     depends on CONF_WITH_MMAP
     depends on !ARCH_ARM || MACHINE_VIRT_ARM
-    depends on !CONF_WITH_PREEMPTION
     default n
     help
       Private test-only preparation arms one retained user-return operation.
       A genuine eligible device IRQ can park it at the verified outer return,
-      run another THREAD, then restore the owned architectural frame. No timer
-      quantum, public opcode or production preemption policy is enabled.
+      run another THREAD, then restore the owned architectural frame. This probe
+      runs alongside automatic timer preemption.
 
 endmenu

@@ -151,9 +151,7 @@ amiga_ciaa_end:
 
 amiga_int_2_end:
         movem.l (sp)+,d0-d2/a0-a1
-#if CONF_WITH_IRQ_RESTART || CONF_WITH_USER_CALLBACKS
         M68K_IRQ_RESTART_RETURN
-#endif
         rte
 
 /* CIA A interrupt */

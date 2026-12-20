@@ -29,7 +29,8 @@ def expect(config, **expected):
 presets = sorted((root / 'configs').glob('*_defconfig'))
 built_in = ('CONF_WITH_USER_ASPACE', 'CONF_WITH_PROCESS_FILES', 'CONF_WITH_XFS',
             'CONF_WITH_FPOLL_TIME64', 'CONF_WITH_FPIPE',
-            'CONF_WITH_MULTITHREADING', 'CONF_WITH_ELF_LOADER')
+            'CONF_WITH_MULTITHREADING', 'CONF_WITH_ELF_LOADER',
+            'CONF_WITH_PREEMPTION', 'CONF_WITH_IRQ_RESTART')
 for preset in presets:
     config = load(preset)
     on = lambda name: enabled(config, name)
@@ -45,12 +46,8 @@ for preset in presets:
     can_fork = on('ARCH_X86_64') or on('CPU_ARMV7') or (
         on('ARCH_M68K_CLASSIC') and not on('CONF_WITH_MFASTCALL') and
         not on('CONF_M68K_ROM_WINDOW'))
-    can_preempt = on('ARCH_X86_64') or on('CPU_ARMV7') or on('TARGET_RPI1') or on('CONF_M68K_PREEMPT_030') or on('CONF_M68K_PREEMPT_040_FASTCALL') or (
-        on('ARCH_M68K_CLASSIC') and not on('CONF_WITH_MFASTCALL') and
-        (on('MACHINE_VIRT_M68K') or on('CONF_M68K_ROM_WINDOW_040')))
     try:
         expect(config, EXEC_REPLACE=True, FORK=can_fork,
-               PREEMPTION=can_preempt, IRQ_RESTART=can_preempt,
                PRIVATE_CLONE=True)
     except AssertionError as error:
         raise AssertionError(preset.name, *error.args) from error
@@ -85,25 +82,18 @@ with tempfile.TemporaryDirectory() as temp:
     for symbol in ('CONF_WITH_ELF_SHARED', 'CONF_WITH_X86_64_MEMTEST', 'CONF_WITH_EXEC_REPLACE'):
         assert f'#define {symbol} 1' in header
     subprocess.run(olddefconfig, check=True, capture_output=True)
-    assert not any(name in old.read_text() for name in ('CONF_WITH_MULTITHREADING', 'CONF_WITH_ELF_LOADER'))
+    assert not any(name in old.read_text() for name in ('CONF_WITH_MULTITHREADING', 'CONF_WITH_ELF_LOADER',
+            'CONF_WITH_PREEMPTION', 'CONF_WITH_IRQ_RESTART'))
     for path in files:
         path.unlink()
 
-    # Production 68030 and 68040 fastcall ROMs ignore an old opt-out.
-    for preset, abis in (('falcon-aspace', ('y', 'n')), ('amiga-aspace', ('y', 'n')),
-                         ('falcon-aspace040', ('y',)), ('amiga-aspace040', ('y', 'n'))):
-        source = Path(f'configs/{preset}_defconfig').read_text()
-        source = '\n'.join(line for line in source.splitlines()
-                           if not line.startswith('CONF_WITH_MFASTCALL='))
-        for fastcall in abis:
-            old.write_text(source + f'\nCONF_WITH_MFASTCALL={fastcall}\n'
-                           '# CONF_WITH_PREEMPTION is not set\n')
-            subprocess.run(generate, check=True, capture_output=True)
-            macros = files[0].read_text().splitlines()
-            assert '#define CONF_WITH_PREEMPTION 1' in macros, (preset, fastcall)
-            assert '#define CONF_WITH_IRQ_RESTART 1' in macros, (preset, fastcall)
-            subprocess.run(olddefconfig, check=True, capture_output=True)
-            assert 'CONF_WITH_PREEMPTION=y' in old.read_text().splitlines(), (preset, fastcall)
+    # Old cooperative settings are discarded when a saved config is updated.
+    for preset in presets:
+        old.write_text(preset.read_text() + '\n# CONF_WITH_PREEMPTION is not set\n')
+        subprocess.run(generate, check=True, capture_output=True)
+        assert not any('CONF_WITH_PREEMPTION' in path.read_text() for path in files), preset
+        subprocess.run(olddefconfig, check=True, capture_output=True)
+        assert 'CONF_WITH_PREEMPTION' not in old.read_text(), preset
     for path in files:
         path.unlink()
 
@@ -115,8 +105,7 @@ with tempfile.TemporaryDirectory() as temp:
         assert 'MACHINE_FIREBEE=y' in old.read_text() and not any(p.exists() for p in files)
 
 config = load('configs/rpi1_defconfig')
-config.syms['CONF_WITH_PREEMPTION'].set_value(0)
-expect(config, PREEMPTION=True, IRQ_RESTART=True, FORK=False, SAVED_RETURN=False)
+expect(config, FORK=False, SAVED_RETURN=False)
 
 config = load('configs/virt-m68k-aspace_defconfig')
 assert 'CONF_WITH_PRG_LOADER' not in config.syms
@@ -124,20 +113,18 @@ expect(config, CLI=True)
 config.syms['CONF_WITH_FORK'].set_value(0)
 config.syms['CONF_WITH_PRIVATE_CLONE_TEST'].set_value(2)
 expect(config, PRIVATE_CLONE=True, FORK=False, EXEC_REPLACEMENT_TEST=False)
-config.syms['CONF_WITH_PREEMPTION'].set_value(0)
 config.syms['CONF_WITH_IRQ_RESTART_TEST'].set_value(2)
-expect(config, PREEMPTION=False, IRQ_RESTART_TEST=True, IRQ_RESTART=True)
+expect(config, IRQ_RESTART_TEST=True)
 
 config = load('configs/virt-m68k-aspace_defconfig')
 config.syms['CONF_WITH_MFASTCALL'].set_value(2)
-config.syms['CONF_WITH_PREEMPTION'].set_value(0)
-expect(config, PREEMPTION=True, IRQ_RESTART=True, FORK=False, SAVED_RETURN=False)
+expect(config, FORK=False, SAVED_RETURN=False)
 
 for preset in ('falcon-aspace040', 'amiga-aspace040'):
     config = load(f'configs/{preset}_defconfig')
     config.syms['CONF_WITH_MFASTCALL'].set_value(0)
-    expect(config, PREEMPTION=True, PRIVATE_CLONE=True, FORK=False)
+    expect(config, PRIVATE_CLONE=True, FORK=False)
     config.syms['CONF_WITH_MFASTCALL'].set_value(2)
-    expect(config, PREEMPTION=True, PRIVATE_CLONE=True, FORK=False, SAVED_RETURN=False)
+    expect(config, PRIVATE_CLONE=True, FORK=False, SAVED_RETURN=False)
 
 print(f'{len(presets)} defconfigs and native policy, loader, eager/ROM and refusal variants: PASS')

@@ -64,7 +64,7 @@ obj-$(CONF_WITH_MMAP) += fileback.o
 obj-y += kowner.o process_exec.o native_sched.o sched_lifetime.o native_sched_entry.o kthread_context.o $(if $(ARCH_X86_64),thread_startup_x32.o interrupt_user.o,thread_startup32.o interrupt_user.o) thread_return.o
 obj-$(CONF_WITH_X86_64_MEMTEST) += process_exec_request.o
 obj-$(CONF_WITH_SHARED_VM_PEXEC) += shared_vm_exec.o
-obj-$(CONF_WITH_IRQ_RESTART) += interrupt_restart.o
+obj-y += interrupt_restart.o
 
 # Native ownership assertions, using only existing memory/rollback test gates.
 ifneq ($(filter y,$(CONF_WITH_EXIT_HANDOFF_TEST) $(CONF_WITH_X86_64_MEMTEST)),)

@@ -20,9 +20,7 @@ static KTHREAD_CONTEXT execution;
 static BOOL target=TRUE,cleanup,cancelled,peer=TRUE,critical;
 static BOOL resident_code=TRUE,resident_stack=TRUE;
 static VADDR stack_first=STACK,stack_end=STACK+8192;
-#if CONF_WITH_PREEMPTION
 static BOOL owned_code=TRUE,owned_stack=TRUE;
-#endif
 static unsigned allocations,frees,destroys,fail_alloc,cancel_calls;
 #if CONF_WITH_IRQ_RESTART_TEST
 static unsigned suspended_probe,fault_calls;
@@ -58,14 +56,12 @@ BOOL aspace_logical_protection(const ASPACE *as,VADDR va,UWORD *rights)
 { return aspace_translate(as,va,NULL,rights); }
 BOOL aspace_private_range_ok(const ASPACE *as,VADDR va,VADDR bytes)
 { (void)as;return bytes && (va==CODE || (va>=STACK && va<STACK+8192)); }
-#if CONF_WITH_PREEMPTION
 BOOL aspace_irq_range_owned(const ASPACE *as,VADDR va,VADDR bytes)
 { return (va==CODE?owned_code:owned_stack) && aspace_private_range_ok(as,va,bytes); }
 BOOL aspace_retired_pin_overlap(const ASPACE *as,VADDR va,VADDR bytes)
 { (void)as;(void)va;(void)bytes;return FALSE; }
 BOOL aspace_retired_pin_next(const ASPACE *as,VADDR from,VADDR *va,VADDR *bytes)
 { (void)as;(void)from;(void)va;(void)bytes;return FALSE; }
-#endif
 BOOL aspace_release_lazy(ASPACE *as,VADDR va,VADDR bytes)
 { (void)as;(void)va;(void)bytes;return TRUE; }
 BOOL aspace_release_lazy_retired(ASPACE *as,VADDR va,VADDR bytes)
@@ -113,9 +109,7 @@ BOOL ksched_block(BOOL (*ready)(void *),void *argument)
     execution.interrupted_user.valid=FALSE;
     execution.on_cpu=FALSE;
     critical=FALSE;
-#if CONF_WITH_PREEMPTION
     interrupt_restart_reap(&execution);
-#endif
 #if CONF_WITH_IRQ_RESTART_TEST
     if (suspended_probe) {
         ASPACE *as=kaspace_backend(process.space);
@@ -164,9 +158,12 @@ void xterm(UWORD status)
 
 #if CONF_WITH_IRQ_RESTART_TEST
 static LONG operation(UQUAD selector)
-{ return interrupt_restart_test((selector==IRQ_RESTART_BEGIN || selector==IRQ_RESTART_NO_CREDIT)?0x20000000UL:0,selector); }
+{
+    UQUAD argument=(selector==IRQ_RESTART_BEGIN || selector==IRQ_RESTART_NO_CREDIT ||
+        selector==IRQ_RESTART_FAIL_STACK) ? 0x20000000UL:0;
+    return interrupt_restart_test(argument,selector);
+}
 #endif
-#if CONF_WITH_PREEMPTION
 #include "ksched_quantum.h"
 static KSCHED_QUANTUM quantum;
 static UWORD patterns;
@@ -176,7 +173,6 @@ void ksched_cleanup_begin(KSCHED_CLEANUP_SCOPE *scope)
 { assert(!critical && !cleanup);cleanup=TRUE;scope->active=TRUE; }
 void ksched_cleanup_end(KSCHED_CLEANUP_SCOPE *scope)
 { assert(!critical && cleanup && scope->active);cleanup=FALSE;scope->active=FALSE; }
-#endif
 static void capture(void)
 {
     X86_USER_IRQ_CAPTURE *c=&execution.interrupted_user;
@@ -280,6 +276,23 @@ int main(void)
     critical=TRUE;interrupt_restart_detach(&execution,&retired);critical=FALSE;
     execution.identity++;assert(allocations-frees==baseline+2);
     interrupt_restart_retire(&retired);assert(allocations-frees==baseline);
+    {
+        KASPACE_LEASE *code,*stack;
+        assert(interrupt_restart_reserve(&execution.irq_restart)==E_OK);
+        code=execution.irq_restart.code;stack=execution.irq_restart.stack;
+        assert(operation(IRQ_RESTART_QUERY)==IRQ_RESTART_EMPTY);
+        assert(operation(IRQ_RESTART_FAIL_STACK)==ENSMEM);
+        assert(execution.irq_restart.automatic && execution.irq_restart.code==code);
+        assert(operation(IRQ_RESTART_BEGIN)==E_OK);
+        assert(operation(IRQ_RESTART_ABORT)==E_OK);
+        assert(execution.irq_restart.automatic && execution.irq_restart.code==code &&
+               execution.irq_restart.stack==stack && allocations-frees==baseline+2);
+        assert(operation(IRQ_RESTART_BEGIN)==E_OK);
+        critical=TRUE;interrupt_restart_detach(&execution,&retired);critical=FALSE;
+        assert(allocations-frees==baseline+4);
+        interrupt_restart_retire(&retired);
+        assert(allocations-frees==baseline);
+    }
     assert(operation(IRQ_RESTART_BEGIN)==E_OK);
     kaspace_put(process.space);assert(!destroys); /* Leases retain the root. */
     assert(operation(IRQ_RESTART_ABORT)==E_OK);

@@ -1,4 +1,4 @@
-/* Per-execution-context state used by the cooperative scheduler. */
+/* Per-execution-context state used by the native scheduler. */
 #ifndef KTHREAD_CONTEXT_H
 #define KTHREAD_CONTEXT_H
 
@@ -31,9 +31,7 @@ typedef struct kthread_context {
     KTHREAD_STACK syscall_stack; /* transferred once to the existing launcher */
     NATIVE_SCHED_CONTEXT cpu;
     jmp_buf resume;
-#if CONF_WITH_IRQ_RESTART
     IRQ_RESTART irq_restart;
-#endif
 #if ARCH_X86_64
     X86_USER_IRQ_CAPTURE interrupted_user; /* preallocated image; pending authority is separate */
 #elif ARCH_ARM

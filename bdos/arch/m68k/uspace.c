@@ -117,11 +117,9 @@ static WORD gemdos_call(SYSCALL_M68K_FRAME *f)
     WORD pw[ARG_WORDS];
     int words;
     int required = 1;
-#if CONF_WITH_IRQ_RESTART
     /* This entry's real TRAP frame follows its saved USP/GPR prefix. This is
      * observation only, never an IRQ-frame or saved-return layout conversion. */
     if (!(f->sr & 0x2000)) interrupt_restart_user_entry();
-#endif
 
     words = user_stack_words(f->usp, pw, ARG_WORDS);
     if (!words) {

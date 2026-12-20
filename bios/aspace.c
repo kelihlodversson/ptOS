@@ -885,7 +885,6 @@ BOOL aspace_private_range_ok(const ASPACE *as, VADDR va, VADDR bytes)
     first = va & ~(VADDR)(PAGE - 1);
     return range_is_private(as, first, (va + bytes - first + PAGE - 1) / PAGE);
 }
-#if CONF_WITH_PREEMPTION
 BOOL aspace_irq_range_owned(const ASPACE *as,VADDR va,VADDR bytes)
 {
     VADDR page,last;
@@ -900,7 +899,6 @@ BOOL aspace_irq_range_owned(const ASPACE *as,VADDR va,VADDR bytes)
         if (page==last) return TRUE;
     }
 }
-#endif
 
 BOOL aspace_move_private(ASPACE *from, ASPACE *to, VADDR va, VADDR bytes, UWORD prot)
 {

@@ -62,7 +62,6 @@ import kconfiglib
 config = kconfiglib.Kconfig()
 config.load_config()
 
-assert config.syms['CONF_WITH_PREEMPTION'].str_value == 'y'
 assert config.syms['CONF_WITH_FORK'].str_value == 'n'
 for probe in ('CONF_WITH_PRIVATE_CLONE_TEST', 'CONF_WITH_EXIT_HANDOFF_TEST', 'CONF_WITH_MMAP'):
     config.syms[probe].set_value(2)
@@ -80,7 +79,6 @@ assert config.syms['CONF_WITH_MFASTCALL'].str_value == 'y'
 for name in ('CONF_WITH_PRIVATE_CLONE_TEST', 'CONF_WITH_EXIT_HANDOFF_TEST'):
     config.syms[name].set_value(2)
     assert config.syms[name].str_value == 'y', name
-assert config.syms['CONF_WITH_PREEMPTION'].str_value == 'y'
 assert config.syms['CONF_WITH_SAVED_RETURN'].str_value == 'n'
 config.write_config()
 PYCONFIG
@@ -98,13 +96,10 @@ for probe in ('CONF_WITH_PRIVATE_CLONE_TEST', 'CONF_WITH_FORK_RETURN_TEST'):
     config.syms[probe].set_value(2)
     assert config.syms[probe].str_value == 'y', probe
 if os.environ.get('IRQ_RESTART_TEST') == '1':
-    config.syms['CONF_WITH_PREEMPTION'].set_value(0)
     config.syms['CONF_WITH_MMAP'].set_value(2)
     config.syms['CONF_WITH_IRQ_RESTART_TEST'].set_value(2)
     assert config.syms['CONF_WITH_IRQ_RESTART_TEST'].str_value == 'y'
-    assert config.syms['CONF_WITH_PREEMPTION'].str_value == 'n'
 else:
-    assert config.syms['CONF_WITH_PREEMPTION'].str_value == 'y'
     assert config.syms['CONF_WITH_IRQ_RESTART_TEST'].str_value == 'n'
     if config.syms['CONF_WITH_CUIS'].str_value == 'y':
         config.syms['CONF_WITH_CUIS_WAIT_TEST'].set_value(2)
@@ -154,11 +149,7 @@ tools/check-build-warnings.sh build.log
 tools/check-kernel-apps.sh
 if [ "${IRQ_RESTART_TEST:-0}" = 1 ]; then
     grep -qx '#define CONF_WITH_IRQ_RESTART_TEST 1' obj/autoconf.h
-    if grep -qx '#define CONF_WITH_PREEMPTION 1' obj/autoconf.h; then
-        echo 'B2 validation must run with production timer preemption disabled' >&2
-        exit 2
-    fi
-    echo 'B2 effective gates: retained IRQ test enabled, production timer preemption disabled'
+    echo 'B2 retained IRQ probes enabled alongside automatic preemption'
 fi
 if [ "${SHARED_VM_PEXEC:-0}" = 1 ]; then
     for symbol in CONF_WITH_BINFMT CONF_WITH_PRIVATE_CLONE CONF_WITH_ELF_SHARED CONF_WITH_MMAP \

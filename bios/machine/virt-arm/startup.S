@@ -631,10 +631,8 @@ C_SYM(arm_dispatch_irq):
     ARM_IRQ_PUSH_CAPTURE
     ARM_IRQ_ENTER_C
     bl     C_SYM(virt_int_handler)
-#if CONF_WITH_IRQ_RESTART
     mov    r0,r4
     bl     C_SYM(arm_restart_user_irq)
-#endif
 #if CONF_WITH_USER_CALLBACKS
     mov    r0,r4
     bl     C_SYM(arm_callback_irq_return)

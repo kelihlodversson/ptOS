@@ -35,9 +35,7 @@ struct kaspace {
     UQUAD retiring_birth;
     VADDR retiring_address, retiring_bytes;
     BOOL retiring_committed;
-#if CONF_WITH_PREEMPTION
     BOOL retiring_pin; /* current job consumes existing backend pin records */
-#endif
     BOOL reaping;
     BOOL mutating;
     UQUAD mutation_actor,reap_actor;
@@ -86,9 +84,7 @@ struct kaspace_lease {
     VADDR stack_base, stack_size;
 #endif
     BOOL copying; /* temporary user-copy fence, never backing or clone authority */
-#if CONF_WITH_PREEMPTION
     BOOL irq_reserved, irq_linked;
-#endif
     UQUAD copy_actor;
     UQUAD reservation_ticket, reservation_id, owner_number;
     UQUAD attachment_ticket; /* distinct role; never an R2 hold or access grant */
@@ -533,7 +529,6 @@ BOOL kaspace_copy_hold_mapping(KASPACE_LEASE *lease)
     return held;
 }
 
-#if CONF_WITH_PREEMPTION
 LONG kaspace_irq_reserve(KASPACE_LEASE **out)
 {
     KASPACE_LEASE *lease;
@@ -622,7 +617,6 @@ void kaspace_reap_deferred(KASPACE *space)
     kowner_assert_unlocked();
     if(space)reap_retired(space);
 }
-#endif
 
 static BOOL kaspace_lease_hold_private_owned(KASPACE_LEASE *lease)
 {
@@ -732,7 +726,6 @@ void kaspace_lease_release(KASPACE_LEASE **handle)
     KASPACE *space;
     if (!handle || !*handle) return;
     lease = *handle; *handle = NULL; space = lease->space;
-#if CONF_WITH_PREEMPTION
     if (lease->irq_reserved) {
         kaspace_irq_park(lease);
         kowner_assert_unlocked();
@@ -743,7 +736,6 @@ void kaspace_lease_release(KASPACE_LEASE **handle)
         if (space) reap_retired(space);
         return;
     }
-#endif
     {
         KOWNER_GUARD guard; kowner_enter(&guard,KOWNER_MAPPING);
         for (link = &space->leases; *link && *link != lease; link = &(*link)->next) { }
@@ -784,9 +776,7 @@ static BOOL kaspace_mapping_can_change_owned(const ASPACE *backend, VADDR addres
     last = (address + bytes - 1) & ~(VADDR)(USER_PAGE_SIZE - 1);
     for (space = spaces; space && space->backend != backend; space = space->next) { }
     if (!space) return TRUE; /* backend not yet adopted */
-#if CONF_WITH_PREEMPTION
     if(aspace_retired_pin_overlap(backend,address,bytes))return FALSE;
-#endif
     if (pending_overlap(space,first,last-first+USER_PAGE_SIZE)) return FALSE;
     for (lease = space->leases; lease; lease = lease->next)
         if (lease != own_stack && (lease->copying || lease->sealed || lease->held) && first <= lease->last && lease->first <= last) return FALSE;
@@ -865,9 +855,7 @@ static BOOL independent_backing_owner(KASPACE *space, VADDR address,
          * acquisition and keeps its logical mapping stable across COW. It
          * grants no reservation or absent-page materialization authority. */
         else if (resident && lease->held && !lease->sealed && !lease->revoked &&
-#if CONF_WITH_PREEMPTION
                  !lease->irq_reserved && /* a return fence is not a backing owner */
-#endif
                  !lease->reservation_ticket && !lease->reservation_id &&
                  !lease->captured && !lease->attachment_ticket &&
                  !lease->exact_bytes && !lease->retire_bytes &&
@@ -1585,14 +1573,10 @@ BOOL kaspace_retire_borrow(KASPACE *space, VADDR address, VADDR bytes)
             return TRUE;
         }
     }
-#if CONF_WITH_PREEMPTION
     /* A resident automatic IRQ view may be the only conflicting holder.
      * Consume this exact pin's existing backend record without allocating an
      * R2 cleanup record or borrowing another PROCESS's disposal authority. */
     return aspace_defer_unborrow(space->backend,address,bytes);
-#else
-    return FALSE;
-#endif
 }
 static BOOL retirement_unblocked(KASPACE *space,VADDR address,VADDR bytes)
 {
@@ -1612,7 +1596,6 @@ BOOL kaspace_retirement_change(ASPACE *backend,VADDR address,VADDR bytes,BOOL pr
     if (!bytes || address>=USER_VA_LIMIT || bytes>USER_VA_LIMIT-address) return FALSE;
     for (space=spaces;space && space->backend!=backend;space=space->next) { }
     if (!space) return FALSE;
-#if CONF_WITH_PREEMPTION
     if(space->retiring_pin && !private && !space->retiring_committed &&
        address==space->retiring_address && bytes==space->retiring_bytes &&
        retirement_unblocked(space,address,bytes)) {
@@ -1623,7 +1606,6 @@ BOOL kaspace_retirement_change(ASPACE *backend,VADDR address,VADDR bytes,BOOL pr
                first<=lease->last && lease->first<=last)lease->revoked=TRUE;
         return TRUE;
     }
-#endif
     if (private && space->retiring_birth && !space->retiring_committed &&
         address==space->retiring_address && bytes==space->retiring_bytes) {
         KASPACE_RESERVATION_INFO info;
@@ -1705,7 +1687,6 @@ static void reap_retired(KASPACE *space)
                     }
             }
 #endif
-#if CONF_WITH_PREEMPTION
             if(!birth) {
                 VADDR from=0;
                 BOOL found=FALSE;
@@ -1723,7 +1704,6 @@ static void reap_retired(KASPACE *space)
                     continue;
                 }
             }
-#endif
             if (!birth) break;
             space->retiring_birth=birth;space->retiring_address=address;space->retiring_bytes=bytes;
             space->retiring_committed=FALSE;
