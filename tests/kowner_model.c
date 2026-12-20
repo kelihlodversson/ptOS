@@ -38,7 +38,9 @@ LONG __attribute__((weak)) interrupt_restart_reserve(IRQ_RESTART *restart)
 {
     if (restart->state!=IRQ_RESTART_EMPTY)
         abort();
+#if CONF_WITH_IRQ_RESTART_TEST
     restart->automatic=TRUE;
+#endif
     restart->state=IRQ_RESTART_ARMED;
     return E_OK;
 }

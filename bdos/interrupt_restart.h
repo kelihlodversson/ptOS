@@ -24,8 +24,11 @@ typedef struct {
     ULONG tid;
     UWORD cpu;
     IRQ_RESTART_STATE state;
-    BOOL peer_ran, capture_only, captured, suppress_credit, transported;
-    BOOL automatic, reap_pending; /* reusable timer views; safe-context cleanup */
+    BOOL peer_ran;
+#if CONF_WITH_IRQ_RESTART_TEST
+    BOOL capture_only, captured, suppress_credit, transported, automatic;
+#endif
+    BOOL reap_pending; /* reusable timer views; safe-context cleanup */
 } IRQ_RESTART;
 LONG interrupt_restart_reserve(IRQ_RESTART *);
 void interrupt_restart_reap(struct kthread_context *); /* off-CPU root only */
