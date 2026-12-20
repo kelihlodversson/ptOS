@@ -124,6 +124,11 @@ config.syms['CONF_WITH_PREEMPTION'].set_value(0)
 config.syms['CONF_WITH_IRQ_RESTART_TEST'].set_value(2)
 expect(config, PREEMPTION=False, IRQ_RESTART_TEST=True, IRQ_RESTART=True)
 
+config = load('configs/virt-m68k-aspace_defconfig')
+config.syms['CONF_WITH_MFASTCALL'].set_value(2)
+config.syms['CONF_WITH_PREEMPTION'].set_value(0)
+expect(config, PREEMPTION=True, IRQ_RESTART=True, FORK=False, SAVED_RETURN=False)
+
 for preset in ('falcon-aspace040', 'amiga-aspace040'):
     config = load(f'configs/{preset}_defconfig')
     config.syms['CONF_WITH_MFASTCALL'].set_value(0)

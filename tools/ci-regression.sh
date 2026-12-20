@@ -75,6 +75,11 @@ config = kconfiglib.Kconfig()
 config.load_config()
 config.syms['CONF_WITH_MFASTCALL'].set_value(2)
 assert config.syms['CONF_WITH_MFASTCALL'].str_value == 'y'
+for name in ('CONF_WITH_PRIVATE_CLONE_TEST', 'CONF_WITH_EXIT_HANDOFF_TEST'):
+    config.syms[name].set_value(2)
+    assert config.syms[name].str_value == 'y', name
+assert config.syms['CONF_WITH_PREEMPTION'].str_value == 'y'
+assert config.syms['CONF_WITH_SAVED_RETURN'].str_value == 'n'
 config.write_config()
 PYCONFIG
         ;;
