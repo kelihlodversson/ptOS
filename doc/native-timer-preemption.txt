@@ -471,3 +471,12 @@ D0-D15/FPSCR and integer-register restoration, guarded USER stack
 boundaries, exclusive monitor isolation, wakeup, cancellation and exact
 ownership conservation. The ARM1176 scope covers the IRQ-return ABI;
 public saved-syscall-return fork keeps its ARMv7 requirement.
+
+Local ARM1176 emulator record for the working tree of f2843dd78
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+QEMU 10.0.13 passed all 31 tests and the shutdown check on raspi0
+(Pi Zero) and raspi1ap (Pi 1 A+), using the same ARMv6K A32 hard-float
+D16 kernel and disk. Both runs reported delayed restoration after
+a peer ran in a distinct MMU root, the exclusive-monitor and guarded
+stack probes, and exact cancellation and resource retirement.
+These are local emulator results.
