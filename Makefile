@@ -262,12 +262,8 @@ MULTILIBFLAGS = $(CPUFLAGS) -fno-pic -mcmodel=large -mno-red-zone \
 # later otherwise treat as the unmapped null page (-Warray-bounds).
 TOOLCHAIN_CFLAGS = -ffreestanding --param=min-pagesize=0
 
-# See the MULTILIBFLAGS comment above. All seven objects below are kept
-# on plain -fpie; none of them do the cross-translation-unit function-
-# pointer-assignment pattern that makes the rest of the tree need the
-# -mcmodel=large fix (verified by inspection), so nothing is lost by
-# leaving them as they were. Five of the seven need to stay -fpie for a
-# separate reason -- they execute across the higher-half address change
+# See the MULTILIBFLAGS comment above. These boot objects stay on -fpie
+# because they execute across the higher-half address change
 # itself: bios/machine/pc-x86_64/startup.c's efi_main(), and everything
 # it calls before x86_64_relocate_higher_half() --
 # x86_64_build_page_tables()/x86_64_build_physmap()/x86_64_low_to_high()
@@ -285,17 +281,11 @@ TOOLCHAIN_CFLAGS = -ffreestanding --param=min-pagesize=0
 # not yet live (CR3 isn't switched until x86_64_relocate_higher_half(),
 # the very last thing efi_main() does) -- an immediate #PF on a
 # plausible-looking but entirely wrong address, caught the hard way
-# before this override was added. The remaining two are along for the
-# ride rather than independently required: earlycon.c, because
-# earlycon_puts() is called from every one of the five above and needs
-# to work correctly on both sides of the jump for that reason (even
-# though it makes no address-of-a-relocatable-symbol reference of its
-# own); and memory.c, whose pc_x86_64_memory_init() is actually
-# post-jump-only and would be safe either way, kept here too since it is
-# a small, leaf-level early-boot file in the same directory, not worth a
-# separate case.
+# before this override was added. earlycon_puts() is likewise called on
+# both sides of the jump. memory.c runs after the jump and uses the
+# normal flags so references to phystop use PE base relocations.
 X86_64_PIE_OBJS = obj/startup.o obj/pgtable.o obj/pe_reloc.o obj/pmem.o \
-                  obj/earlycon.o obj/memory.o obj/gop.o
+                  obj/earlycon.o obj/gop.o
 $(X86_64_PIE_OBJS): X86_64_PIE_OVERRIDE = -fpie -mcmodel=small
 else
 # The kernel can never assume a real FPU is present -- processor.S detects
@@ -548,6 +538,11 @@ else
 EMUDESK_PRG =
 endif
 
+ifeq ($(CONF_WITH_PT_LOGIN),y)
+image-extra += pt/login.app
+endif
+TOCLEAN += pt/login.app
+
 TOCLEAN += *.img *.map *.elf *.prg *.st *.s19 *.stc *.rom *.adf *.sym *.efi
 
 #
@@ -697,13 +692,6 @@ else
 $(EMUTOS_IMG): $(OBJECTS) obj/emutospp.ld
 	$(LD) $(CORE_OBJ) $(LIBS) $(OPTIONAL_OBJ) $(LIBS) $(LDFLAGS) \
 	  -Wl,-Map=emutos.map -o $@
-	@# .data shares the read-only ROM region with .text (emutos.ld), so it
-	@# must stay empty -- unless the image is loaded into RAM
-	@if [ "$(EMUTOS_LIVES_IN_RAM)" != y ] && \
-	    [ $$(($$(awk '/^\.data /{print $$3}' emutos.map))) -gt 0 ]; then \
-	  echo "### Warning: The DATA segment is not empty."; \
-	  echo "### Please examine emutos.map and use \"const\" where appropriate."; \
-	fi
 	@echo "# TEXT=$(call SHELL_SYMADDR,__text,emutos.map)"\
 " STKBOT=$(call SHELL_SYMADDR,_stkbot,emutos.map)"\
 " LOWSTRAM=$(call SHELL_SYMADDR,__low_stram_start,emutos.map)"\
@@ -857,7 +845,7 @@ obj/x32:
 
 ifeq ($(CONF_WITH_CLI),y)
 X32_CLI_OBJ = $(addprefix obj/x32/, cmdmain.o cmdedit.o cmdexec.o cmdint.o \
-              cmdparse.o cmdutil.o cmdgetwh.o x32rt.o x32crt.o \
+              cmdparse.o cmdutil.o cmdgetwh.o cmdpty.o x32rt.o x32crt.o \
               doprintf.o string.o version.o)
 ifeq ($(CONF_WITH_DYNAMIC_CLI),y)
 X32_CLI_OBJ := $(filter-out obj/x32/x32crt.o obj/x32/doprintf.o obj/x32/string.o,$(X32_CLI_OBJ))
@@ -1389,7 +1377,7 @@ TEST_FONT_STAGE = obj/test-fonts/GEMSYS
 TEST_FONT_FILES = $(TEST_FONT_STAGE)/FONTS/PTOSTEST.TTF $(TEST_FONT_STAGE)/FONTS/PTOSTES2.TMP $(TEST_FONT_STAGE)/FONTS/LICENSE.TXT
 TEST_HD_SIZE = 4194304            # 4 MiB, must be power of two for QEMU
 
-# pt/libc provides the C library, OS bindings (Fsfirst, Pterm, …) and
+# ptLibc provides the C library, OS bindings (Fsfirst, Pterm, …) and
 # startup code for the standalone test harness.
 #
 # Its own Makefile defaults BUILDDIR to "build" inside itself, which would
@@ -1405,14 +1393,14 @@ LIBCMINI_INC  = $(LIBCMINI_DIR)/include
 LIBCMINI_MAKE = $(MAKE) -C $(LIBCMINI_DIR) BUILDDIR=$(LIBCMINI_BUILDDIR) \
     CROSSPREFIX=$(if $(ARCH_X86_64),$(X32_CROSS_COMPILE),$(CROSS_COMPILE))
 ifdef ARCH_M68K
-# Pass only the allocator: pt/libc supplies its own CPU and ABI flags.
+# Pass only the allocator: ptLibc supplies its own CPU and ABI flags.
 LIBCMINI_MAKE += ARCH_CFLAGS="$(M68K_LRA_FLAGS)"
 endif
 ifdef ARCH_X86_64
-# pt/libc's x86-64 port is the x32 userland: built with the same compiler and
+# ptLibc's x86-64 port is the x32 userland: built with the same compiler and
 # flags as the other x32 programs (X32_CROSS_COMPILE/X32_CFLAGS), not the
 # x86_64-linux-gnux32- prefix its own Makefile assumes.  -ffreestanding is
-# left out: pt/libc's abort() must stay noreturn for -Werror.
+# left out: ptLibc's abort() must stay noreturn for -Werror.
 LIBCMINI_MAKE += ARCH_CFLAGS="-fno-pie -fcf-protection=none -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-stack-protector"
 endif
 LIBCMINI_CRT0 = $(LIBCMINI_OBJDIR)/minicrt0.o
@@ -1420,10 +1408,10 @@ LIBCMINI_LIB  = $(LIBCMINI_BUILDDIR)/./libc.a
 LIBCMINI_STAMP = $(LIBCMINI_BUILDDIR)/.ptos-config-stamp
 LIBCMINI_BUILD_ID = $(LIBCMINI_DEFCONFIG):$(if $(ARCH_X86_64),$(X32_CROSS_COMPILE),$(CROSS_COMPILE)):$(M68K_LRA_FLAGS)
 
-# Build pt/libc from the submodule.  The defconfig is arch-specific; for
+# Build ptLibc from the submodule.  The defconfig is arch-specific; for
 # m68k we use mintelf_defconfig, which produces ELF-compatible objects
 # that also work as a.out with --emit-relocs.  ABI details that are
-# specific to pTOS (e.g. the ARM float ABI) live in pt/libc's own
+# specific to pTOS (e.g. the ARM float ABI) live in ptLibc's own
 # defconfig/build, not here: this Makefile only picks which defconfig to
 # load.
 ifdef ARCH_ARM
@@ -1434,7 +1422,7 @@ else
 LIBCMINI_DEFCONFIG = mintelf_defconfig
 endif
 
-# pt/libc's build/ directory is a single flat path (build/./libc.a)
+# ptLibc's build/ directory is a single flat path (build/./libc.a)
 # that isn't parameterized by architecture or defconfig, so switching
 # between e.g. ptos_arm_defconfig and mintelf_defconfig across two builds
 # would otherwise leave a stale libc.a from the *previous* arch sitting
@@ -1485,7 +1473,7 @@ $(LIBCMINI_STAMP): FORCE | obj $(LIBCMINI_DIR)/Makefile
 	fi
 
 # Only the one library and the one startup object the test programs link are
-# requested, not pt/libc's "libs startups": those build every multilib
+# requested, not ptLibc's "libs startups": those build every multilib
 # variant the toolchain offers (68020-60, ColdFire, -mshort, ... on m68k), none
 # of which the test programs use.
 $(LIBCMINI_LIB): $(LIBCMINI_STAMP) $(wildcard $(LIBCMINI_DIR)/sources/*.c $(LIBCMINI_DIR)/sources/arch/$(ARCH)/*.S) | obj $(LIBCMINI_DIR)/Makefile
@@ -1506,7 +1494,7 @@ endif
 
 #
 # EmuCON as a program (CONF_WITH_CLI): cli/Makefile builds the standalone
-# EmuCON, against the pt/libc that is built here, and the file goes on the
+# EmuCON, against the ptLibc that is built here, and the file goes on the
 # boot drive next to the image (see the top of this file).
 #
 ifeq ($(CONF_WITH_CLI),y)
@@ -1542,6 +1530,10 @@ endif
 #
 ifeq ($(CONF_EXTERNAL_DESK),y)
 include desk/program.mk
+endif
+
+ifeq ($(CONF_WITH_PT_LOGIN),y)
+include pt/program.mk
 endif
 
 # Stage the native SDK runtime beside the ELF interpreter.
@@ -1603,7 +1595,7 @@ endif
 
 ifeq ($(ARCH_M68K)$(CONF_WITH_BINFMT)$(CONF_WITH_ELF_SHARED),yyy)
 ORTHOTOS_SOURCE = external/paratos
-ORTHOTOS_IMAGE = $(ORTHOTOS_BINDIR)/ortho.tos
+ORTHOTOS_IMAGE = $(ORTHOTOS_BINDIR)/para.tos
 ifeq ($(ORTHOTOS_FASTCALL),ON)
 ORTHOTOS_CRT = $(PTLIBC_FAST_CRT)
 ORTHOTOS_LIBC = $(PTLIBC_FAST_SHARED)
@@ -1628,7 +1620,7 @@ $(ORTHOTOS_IMAGE): obj/ldso/ld.so lib/gemlib/mt_gem.h $(ORTHOTOS_LIBC) $(ORTHOTO
 	  -DPTOS_KERNEL_DIR=$(CURDIR) -DPTOS_LIBC_BUILD_DIR=$(LIBCMINI_BUILDDIR) \
 	  -DORTHOTOS_FASTCALL=$(ORTHOTOS_FASTCALL) \
 	  -DCMAKE_RUNTIME_OUTPUT_DIRECTORY=$(abspath $(ORTHOTOS_BINDIR))
-	+cmake --build obj/orthotos-build --target orthotos
+	+cmake --build obj/orthotos-build --target paratos
 
 .PHONY: orthotos-boot-files orthotos-boot-test
 ORTHOTOS_TEST_AES = $(if $(CONF_WITH_LIBAES),$(ORTHOTOS_LIBDIR)/$(ORTHOTOS_AES_FILE))
@@ -1737,10 +1729,10 @@ tests/run_tests.c: Makefile $(wildcard tests/*/*.c) $(AUTOCONF_H) | obj
 	done
 	@echo '}' >> $@
 
-# The test harness is userland code linked against pt/libc, not the
+# The test harness is userland code linked against ptLibc, not the
 # kernel: it must NOT inherit CFILE_FLAGS, since that carries kernel-only
 # conventions (-fleading-underscore, -DELF_TOOLCHAIN, ARM's -fsigned-char)
-# that are irrelevant -- or outright ABI-incompatible with pt/libc's own
+# that are irrelevant -- or outright ABI-incompatible with ptLibc's own
 # build -- for a normal ARM/m68k userland binary.  $(CPUFLAGS) is kept so
 # generated code targets the selected machine's CPU/FPU, matching what the
 # kernel itself is built for.
@@ -1812,7 +1804,7 @@ TEST_CFLAGS = $(TEST_CPUFLAGS) $(CSTANDARD) $(OPTFLAGS) $(DEBUGFLAGS) \
               $(if $(CONF_M68K_ROM_WINDOW),-DTEST_NO_RMW_FAULTS -DTEST_NO_CROSSING) \
               $(if $(CONF_M68K_ROM_WINDOW),-DTEST_M68K_ROM_WINDOW) \
               $(if $(CONF_WITH_MMU_PROBE),-DTEST_WITH_MMU_PROBE) \
-              $(if $(or $(MACHINE_AMIGA),$(and $(filter y,$(CONF_WITH_PREEMPTION) $(CONF_WITH_IRQ_RESTART_TEST)),$(CONF_ATARI_HIGHER_HALF))),-DTEST_LOG_FILE) \
+              $(if $(or $(MACHINE_AMIGA),$(CONF_ATARI_HIGHER_HALF)),-DTEST_LOG_FILE) \
               $(if $(CONF_ATARI_HIGHER_HALF),-DTEST_MMU_IO_ADDR=0xffff8240UL -DTEST_MMU_IO_CACHE) \
               $(if $(CONF_AMIGA_HIGHER_HALF),-DTEST_MMU_IO_ADDR=0xf0dff180UL -DTEST_MMU_IO_CACHE) \
               $(if $(filter y,$(CONF_WITH_ELF_SHARED)),$(if $(or $(ARCH_ARM),$(ARCH_M68K),$(ARCH_X86_64)),-DTEST_WITH_ELF_SHARED)) \
@@ -1891,7 +1883,7 @@ endif
 # $(MULTILIBFLAGS) $(TOOLCHAIN_CFLAGS) ...): those carry kernel-only
 # conventions (-fleading-underscore, -DELF_TOOLCHAIN, ARM's -fsigned-char)
 # that are irrelevant -- or outright ABI-incompatible -- for linking a
-# normal ARM/m68k userland binary against pt/libc.
+# normal ARM/m68k userland binary against ptLibc.
 TEST_LD = $(TEST_CC) $(TEST_CPUFLAGS) -nostartfiles -nostdlib
 
 # Link the harness and ordinary helpers as native ELF, retaining relocations
@@ -2002,11 +1994,11 @@ TOCLEAN += EXEC200.TOS EXEC200B.TOS EXEC200P.TOS
 # and makes the loader allocate the intervening span for every nested child.
 ifdef ARCH_M68K
 TEST_CLONE_ABI_FILES = CLNABI.TOS
-TEST_CLONE_LIBGCC_DIR = $(shell dirname $$($(TEST_CC) $(TEST_CPUFLAGS) -print-libgcc-file-name))
+TEST_M68K_LIBGCC_DIR = $(shell dirname $$($(TEST_CC) $(TEST_CPUFLAGS) -print-libgcc-file-name))
 CLNABI.TOS: $(TEST_STARTUP) $(TEST_OBJ) $(TEST_SUITE_OBJ) $(LIBCMINI_LIB)
 	$(CROSS_COMPILE)ld --oformat=elf32-m68k -z noexecstack -q -Ttext-segment=0x10000 -Tdata=0x100000 -Tbss=0x200000 -e _start \
 	  $(TEST_STARTUP) $(TEST_OBJ) $(TEST_SUITE_OBJ) $(LIBCMINI_LIB) \
-	  -L$(TEST_CLONE_LIBGCC_DIR) -lgcc -o $@
+	  -L$(TEST_M68K_LIBGCC_DIR) -lgcc -o $@
 endif
 
 # poweroff.tos, reboot.tos, coldboot.tos and halt.tos: Shutdown() with each
@@ -2082,7 +2074,7 @@ obj/high_probe.o: tests/broad_va/high_probe.c $(AUTOCONF_H) | obj
 ifdef ARCH_M68K
 HIIMAGE.TOS: $(TEST_STARTUP) obj/high_probe.o $(LIBCMINI_LIB)
 	$(CROSS_COMPILE)ld -m m68kelf -Ttext-segment=0x41000000 -e _start \
-	  $(TEST_STARTUP) obj/high_probe.o $(LIBCMINI_LIB) -o $@
+	  $(TEST_STARTUP) obj/high_probe.o $(LIBCMINI_LIB) -L$(TEST_M68K_LIBGCC_DIR) -lgcc -o $@
 else
 HIIMAGE.TOS: $(TEST_STARTUP) obj/high_probe.o $(LIBCMINI_LIB)
 	$(TEST_LD) $(if $(ARCH_X86_64),$(X32_LDFLAGS_NOQ)) -Wl,-Ttext-segment=0x41000000,-e_start \
@@ -2092,7 +2084,7 @@ TEST_BROAD_VA_FILES = HIIMAGE.TOS
 endif
 
 # pBench, the graphics benchmark in tools/pBench (see doc/pbench.txt): a GEM
-# program built exactly like the test harness above (pt/libc, userland
+# program built exactly like the test harness above (ptLibc, userland
 # flags), but not part of it and not run by it.
 PBENCH_CFLAGS = $(TEST_CFLAGS) -Itools/pBench
 
@@ -2124,7 +2116,7 @@ obj/pie_probe.o: tests/pie_load/pie_probe.c $(AUTOCONF_H) | obj
 
 ifdef ARCH_X86_64
 # x32: the same ELF shape as the other x32 programs, but ET_DYN.  Absolute
-# 32-bit references (pt/libc is built -fno-pie) become text relocations.
+# 32-bit references (ptLibc is built -fno-pie) become text relocations.
 TEST_PIE_LDFLAGS = -Wl,-pie -Wl,--no-dynamic-linker -Wl,-z,notext \
                    -Wl,--build-id=none -Wl,-m,elf32_x86_64 \
                    -Wl,-z,max-page-size=0x1000 -Wl,-z,noseparate-code -Wl,-e_start
@@ -2134,11 +2126,10 @@ endif
 
 ifdef ARCH_M68K
 # The compiler driver's default m68k link is a PRG ("-pie not supported"):
-# ask the linker for its ELF emulation directly.  libgcc is not needed by the
-# probe.
+# ask the linker for its ELF emulation directly and link the matching libgcc.
 pieprobe.tos: $(TEST_STARTUP) obj/pie_probe.o $(LIBCMINI_LIB)
 	$(CROSS_COMPILE)ld -m m68kelf -pie --no-dynamic-linker -e _start \
-	  $(TEST_STARTUP) obj/pie_probe.o $(LIBCMINI_LIB) -o $@
+	  $(TEST_STARTUP) obj/pie_probe.o $(LIBCMINI_LIB) -L$(TEST_M68K_LIBGCC_DIR) -lgcc -o $@
 else
 pieprobe.tos: $(TEST_STARTUP) obj/pie_probe.o $(LIBCMINI_LIB)
 	$(TEST_LD) $(TEST_PIE_LDFLAGS) $(TEST_STARTUP) obj/pie_probe.o $(LIBCMINI_LIB) $(TEST_LIBS) -o $@
@@ -2196,11 +2187,8 @@ endif
 # doc/elfload.txt's own bare m68k recipe does, avoids both: verified
 # directly with this toolchain (a real libcmini-linked binary linked
 # this way, packed by ptos-elf-pack, and its 90 DIR32 relocations
-# decoded correctly).  The base is 0x10000, above the first 32 KiB: an
-# address space of its own on the m68k keeps the kernel's low memory there,
-# supervisor-only (doc/mmu-address-space.txt), and a program cannot be linked
-# into it, and the data and the bss are on pages of their own (no two segments of a
-# process share a page).
+# decoded correctly). The base is 0x10000, the normal ELF placement floor
+# (doc/mmu-address-space.txt). Data and BSS start on their own pages.
 obj/reloc_probe.o: tests/ptos_reloc_load/reloc_probe.c $(AUTOCONF_H) | obj
 	$(TEST_CC) $(TEST_CFLAGS) $(DEPFLAGS) -c $< -o $@
 
@@ -2364,6 +2352,10 @@ $(TEST_FONT_STAGE)/FONTS/LICENSE.TXT: tests/fonts/LICENSE
 	@mkdir -p $(dir $@)
 	@cp $< $@
 
+# The managed 68k regression fixtures exceed the 3 MiB FAT partition
+# in a 4 MiB disk. Use the next power of two for both suite images.
+test-hd.img test-hd-shell.img: TEST_HD_SIZE = 8388608
+
 test-hd.img: $(LIBVDI_TEST) $(ORTHOTOS_LIBS) $(ORTHOTOS_IMAGE) $(ORTHOTOS_INI) $(TEST_TPA_FILE) $(TEST_PREEMPT_FILES) $(TEST_FORK_PARENT_FILES) $(TEST_EXEC_HANDOFF_FILES) $(TEST_EXEC200_FILES) $(TEST_IMAGE_POLICY_FILES) $(TEST_CLONE_ABI_FILES) $(TEST_GLOBAL_BUILD) $(TEST_PROCESS_EXEC_FILES) $(TEST_GROUP_FILES) $(TEST_NESTED_FILES) $(LDSO_RUNTIME_FILES) $(LDSO_TEST_APP) $(LDSO_STATIC_TEST_APP) runtests.tos $(EMUCON_TOS) $(EMUDESK_PRG) $(TEST_SHUTDOWN_FILES) $(TEST_VECTOR_FILES) $(TEST_DESK_INF) $(TEST_PIE_FILES) $(TEST_SHARED_VM_FILES) $(TEST_LOAD_FAIL_FILES) $(TEST_PTOS_RELOC_FILES) $(TEST_ISO_FILES) $(TEST_BROAD_VA_FILES) $(TEST_FONT_FILES) $(shell find $(TEST_DESTDIR) -type f)
 	@echo '  MKHD   $@'
 	@./tools/mkhdisk.sh $@ $(TEST_HD_SIZE) $(TEST_HD_FILES) $(if $(TEST_GLOBAL_BUILD),obj/global-stage/AUTO) $(TEST_DESTDIR) $(TEST_FONT_STAGE)
@@ -2414,6 +2406,13 @@ ACCPROBE.ACC: $(LIBCMINI_CRT0) obj/arm_acc_probe.o $(LIBCMINI_LIB)
 .PHONY: arm-acc-probe
 arm-acc-probe: ACCPROBE.ACC
 endif
+
+
+obj/ext2_probe.o: tests/ext2/ext2_probe.c $(AUTOCONF_H) | obj
+	$(TEST_CC) $(TEST_CFLAGS) $(DEPFLAGS) -c $< -o $@
+
+obj/ext2-probe.prg: $(TEST_STARTUP) obj/ext2_probe.o $(LIBCMINI_LIB)
+	$(TEST_LD) $(TEST_LDFLAGS) $(TEST_STARTUP) obj/ext2_probe.o $(LIBCMINI_LIB) $(TEST_LIBS) -o $@
 
 else # !CONF_WITH_REGRESSION_TESTS
 

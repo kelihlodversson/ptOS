@@ -23,6 +23,9 @@
 #include "proc.h"
 #include "kproc.h"
 #include "ksignal.h"
+#if CONF_WITH_SIGNALS && CONF_WITH_VOLUMEFS
+#include "../fs/pty_xfs.h"
+#endif
 #include "process_files.h"
 #include "proc_clone.h"
 #include "process_fd.h"
@@ -479,6 +482,28 @@ long proc_exec_kernel_vectors(WORD mode, const char *path,
 
 
 #if CONF_WITH_PEXECVE
+static LONG launch_stdio(PD *child, PROCESS_FD source, UQUAD generation, BOOL controlling_tty)
+{
+    PROCESS_FILES *files = kproc_files(run);
+    PROCESS_FD fd;
+
+    if (!child) return EACCDN;
+    for (fd = 0; fd < 3; fd++) {
+        LONG result;
+        if (!process_files_binding_matches(files,source,generation)) return EIHNDL;
+        result = process_files_duplicate(run,source,child,fd,INT32_MAX);
+        if (result < 0) return result;
+    }
+    if (controlling_tty) {
+        LONG result;
+
+        if (!process_files_binding_matches(files, source, generation)) return EIHNDL;
+        result = process_files_force_console(child, source);
+        if (result < 0) return result;
+    }
+    return process_files_binding_matches(files,source,generation) ? E_OK : EIHNDL;
+}
+
 static LONG xpexecve_launch(WORD mode, UQUAD address, UQUAD bytes)
 {
     KSCHED_CLEANUP_SCOPE cleanup = {0};
@@ -489,6 +514,7 @@ static LONG xpexecve_launch(WORD mode, UQUAD address, UQUAD bytes)
     void *task = NULL;
     char *directory = NULL;
     UBYTE tail[PDCLSIZE];
+    UQUAD stdio_generation = 0;
     BOOL deferred = mode == PEXECVE_DEFER_ATTRS;
     LONG result;
 
@@ -502,11 +528,20 @@ static LONG xpexecve_launch(WORD mode, UQUAD address, UQUAD bytes)
     result = kproc_copy_from_user_checked(&request, address, sizeof(request));
     if (result)
         goto done;
-    if (request.reserved || (request.flags & ~PEXECVE_ACCESSORY) ||
+    if ((request.flags & ~(PEXECVE_ACCESSORY|PEXECVE_STDIO|PEXECVE_DETACHED|PEXECVE_CTTY)) ||
+        ((request.flags & PEXECVE_CTTY) && !(request.flags & PEXECVE_STDIO)) ||
+        (!(request.flags & PEXECVE_STDIO) && request.reserved) ||
         request.process_fd < -1 ||
-        (deferred && request.process_fd != -1)) {
+        (deferred && (request.process_fd != -1 || (request.flags & (PEXECVE_STDIO|PEXECVE_DETACHED))))) {
         result = EINVAL;
         goto done;
+    }
+    if (request.flags & PEXECVE_STDIO) {
+        stdio_generation = process_files_binding_generation(run,request.stdio_fd);
+        if (!stdio_generation) {
+            result = EIHNDL;
+            goto done;
+        }
     }
     if (request.process_fd >= 0) {
         result = process_fd_bind_begin(request.process_fd, &binding);
@@ -551,10 +586,25 @@ static LONG xpexecve_launch(WORD mode, UQUAD address, UQUAD bytes)
     }
     if (result)
         goto done;
+    if (stdio_generation) {
+        result = launch_stdio(kproc_live_pd(observer), request.stdio_fd, stdio_generation,
+                              request.flags & PEXECVE_CTTY);
+        if (result)
+            goto done;
+    }
     if (ksched_cancellation_pending()) {
         result = EACCDN;
         goto done;
     }
+    if (request.flags & PEXECVE_CTTY) {
+#if CONF_WITH_SIGNALS && CONF_WITH_VOLUMEFS
+        result = pty_launch_session(observer);
+#else
+        result = EINVFN;
+#endif
+        if (result) goto done;
+    }
+    if (request.flags & PEXECVE_DETACHED) ksched_process_detach(task);
     result = binding.file.owned ? process_fd_publish(&binding, &observer, &task) : ksched_process_commit(&task);
     if (deferred && result > 0)
         result = E_OK;
@@ -1455,8 +1505,35 @@ LONG proc_prepare_scheduled(PD *p)
     if (!kproc_unlaunched(p)) return EIMBA;
     return kproc_prepare_async(p,run,ksched_controller_pd()) ? E_OK : ENSMEM;
 }
+
+#if CONF_WITH_SIGNALS
+static BOOL proc_exit_before_entry(PD *pd, UWORD *status)
+{
+    KTHREAD *thread = ksched_exit_thread(pd);
+    KPROC *process;
+    BOOL final;
+
+    if (!thread || !kproc_group_status(kthread_process(thread), status))
+        return FALSE;
+
+    /* A signal can terminate a published child before its first dispatch.
+     * The launcher already runs outside the child's user and syscall stacks. */
+    process = kproc_retain(pd);
+    ksched_enter_exit(pd);
+    if (!process || !kproc_prepare_thread_exit_handoff(process, thread, &final, status) || !final)
+        panic("invalid exit before first user entry");
+    ksched_finish_exit(process, pd, *status, final);
+    proc_finalize_exit(process, *status, FALSE, 0);
+    kproc_release(process);
+    return TRUE;
+}
+#endif
+
 LONG proc_start_scheduled(PD *p, BOOL take_ownership)
 {
+#if CONF_WITH_SIGNALS
+    UWORD status;
+#endif
     if (ksched_sibling_launch(p)
 #if CONF_WITH_EXEC_REPLACE
         || ksched_exec_handoff_launch(p)
@@ -1473,6 +1550,10 @@ LONG proc_start_scheduled(PD *p, BOOL take_ownership)
         set_owner(p, p);
         set_owner(USERPTR_TO_PTR(p->p_env), p);
     }
+#if CONF_WITH_SIGNALS
+    if (proc_exit_before_entry(p, &status))
+        return status;
+#endif
     proc_go(p, 0);
     return run->p_dreg[0];
 }
@@ -1675,7 +1756,7 @@ void xterm(UWORD rc)
             resident_len = proc_resident_len;
         }
 #endif
-        if (proc_defer_exit(p, rc, resident, resident_len)) {
+        if (proc_defer_exit(p, &rc, resident, resident_len)) {
 #if CONF_WITH_PROCMEM
             if (resident) proc_resident_pd = NULL;
 #endif

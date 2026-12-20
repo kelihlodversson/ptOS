@@ -15,7 +15,7 @@ LONG cuis_window_info(UQUAD identifier, UQUAD output);
 LONG cuis_window_at(UQUAD x, UQUAD y);
 LONG cuis_background(UQUAD session, UQUAD action);
 LONG cuis_display_info(UQUAD output);
-LONG cuis_windows_reset(UQUAD session, UQUAD head);
+LONG cuis_windows_reset(UQUAD session, UQUAD head, UQUAD options);
 #if CONF_WITH_X86_64_MEMTEST
 BOOL cuis_button_history_test(void);
 #endif
@@ -30,8 +30,13 @@ LONG cuis_window_service(ULONG function, UQUAD a, UQUAD b, UQUAD c,
                          UQUAD d, UQUAD e);
 LONG cuis_pointer_style(UQUAD handle, UQUAD form, UQUAD hidden);
 LONG cuis_pointer_update(UQUAD handle, UQUAD operation, UQUAD form);
+LONG cuis_window_pointer_read(UQUAD window, UQUAD output);
+#if CONF_WITH_CDIS_SURFACES
+LONG cuis_tracking_preview(UQUAD session, UQUAD fd, UQUAD x, UQUAD y);
+#endif
 void cuis_pointer_sync(void);
-BOOL cuis_keyboard_event(ULONG key);
+int cuis_keyboard_physical(unsigned key, BOOL down);
+BOOL cuis_keyboard_down(unsigned key);
 BOOL cuis_pointer_packet(WORD dx, WORD dy, ULONG buttons, LONG *x, LONG *y);
 void cuis_mouse_packet(SBYTE *packet);
 void cuis_mouse_packet_wheel(SBYTE *packet, WORD wheel);
@@ -40,21 +45,19 @@ LONG cuis_endpoint_publish(UQUAD session, UQUAD address);
 LONG cuis_entry_service(ULONG function, UQUAD session, UQUAD slot, UQUAD reserved, UQUAD address, UQUAD bytes);
 LONG cuis_peer_service(ULONG function, UQUAD session, UQUAD peer, UQUAD key, UQUAD address, UQUAD reserved);
 LONG cuis_endpoint_barrier(UQUAD session, UQUAD action, UQUAD token);
-LONG cuis_stream_batch(UQUAD session, UQUAD command, UQUAD a, UQUAD b, UQUAD c, UQUAD d);
-LONG cuis_stream_service(ULONG function, UQUAD handle, UQUAD buffer, UQUAD length,
-                         UQUAD block, UQUAD sender);
+LONG cuis_shutdown_batch(UQUAD session, UQUAD command, UQUAD a, UQUAD b, UQUAD c, UQUAD d);
 #if CONF_WITH_CUIS_OBSERVER_TEST
 ULONG cuis_observer_test_leases(void); /* Prototype ownership diagnostics only. */
 #endif
-LONG cuis_state_service(UQUAD handle, UQUAD x, UQUAD y, UQUAD buttons, UQUAD modifiers);
+LONG cuis_state_service(UQUAD handle, UQUAD x, UQUAD y, UQUAD buttons, UQUAD modifiers, UQUAD options);
 void cuis_process_exit(PD *owner);
 void cuis_process_started(PD *owner);
-LONG cuis_endpoint_fd(UQUAD session, UQUAD action);
+LONG cuis_endpoint_fd(UQUAD session, UQUAD action, UQUAD output);
 void cuis_thread_exit(ULONG tid);
 #if CONF_WITH_EXEC_REPLACE
 void cuis_exec_rekey(PD *old, PD *new); /* Pexec(200) commit */
 #endif
-LONG cuis_stream_receipt(UQUAD session, UQUAD action, UQUAD address, UQUAD bytes, UQUAD packet, UQUAD packet_bytes);
+LONG cuis_child_receipt(UQUAD session, UQUAD action, UQUAD address, UQUAD bytes, UQUAD packet, UQUAD packet_bytes);
 #if CONF_WITH_X86_64_MEMTEST
 ULONG cuis_session_count(void);
 BOOL cuis_update_active(void);

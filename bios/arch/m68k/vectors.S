@@ -105,7 +105,7 @@
 /* basically initialize the 62 exception vectors. */
 C_SYM(init_exc_vec):
         lea     deflt_vec_table, a0
-        lea     8, a1
+        lea     KERNEL_VECTOR(8),a1
         move.l  #61, d0
 set_vec:
         move.l  a0, (a1)+
@@ -119,7 +119,7 @@ set_vec:
 #if CONF_WITH_USER_PAGE_FAULTS && !defined(__mcoldfire__)
         // the bus error of a process may be recoverable
         lea     buserr_user(pc), a0
-        move.l  a0, 8.w
+        move.l  a0,KERNEL_VECTOR(8)
 #endif
 // The RTS below is shared for other purposes.
 buggy_jit_save_registers_before_bus_error:
@@ -130,13 +130,18 @@ buggy_jit_save_registers_before_bus_error:
  * On a warm boot, only the first 64 vectors are reinitialized.
  * This avoids overwriting crash dumps starting at address 0x380.
  */
-#if CONF_WITH_MFASTCALL
+#if CONF_WITH_PROCESS_ASPACES
+C_SYM(init_user_vec):
+        lea     user_vec,a0
+        lea     KERNEL_VECTOR(256),a1
+        move.w  #191,d0        // the crash record is outside the vector table
+#elif CONF_WITH_MFASTCALL
 C_SYM(init_user_vec):
         // under -mfastcall, the caller passes first_boot in d0 (not on the
         // stack), and we need d0 free for the loop count below -- so decide
         // the count into d1 first, then move it into d0 for the shared loop.
         lea     user_vec, a0
-        lea     256, a1
+        lea     KERNEL_VECTOR(256),a1
         moveq   #63, d1
         tst.w   d0              // check FIRST_BOOT
         jeq     set_uvec_fc
@@ -147,7 +152,7 @@ set_uvec_fc:
 #else
 C_SYM(init_user_vec):
         lea     user_vec, a0
-        lea     256, a1
+        lea     KERNEL_VECTOR(256),a1
         moveq   #63, d0
         /*
          * first_boot is a 32-bit UWORD-promoted int (no -mshort), so its
@@ -259,24 +264,24 @@ any_vec:
         move.w  #0x2700, sr
         // dump the registers, including USP
 #ifdef __mcoldfire__
-        move.l  a0,(C_SYM(proc_dregs)+32).w
-        lea     C_SYM(proc_dregs).w,a0
+        move.l  a0,KERNEL_SYSVAR((C_SYM(proc_dregs)+32))
+        lea     KERNEL_SYSVAR(C_SYM(proc_dregs)),a0
         movem.l d0-d7,(a0)
         movem.l a1-a6,36(a0)
 #else
-        movem.l d0-d7/a0-a6,C_SYM(proc_dregs).w
+        movem.l d0-d7/a0-a6,KERNEL_SYSVAR(C_SYM(proc_dregs))
 #endif
         move.l  usp,a0
-        move.l  a0,C_SYM(proc_usp).w
+        move.l  a0,KERNEL_SYSVAR(C_SYM(proc_usp))
         // compute and dump the exception number
         move.l  (sp)+,d0
         // dump the correct value for sp
-        move.l  sp,(C_SYM(proc_aregs)+28).w
+        move.l  sp,KERNEL_SYSVAR((C_SYM(proc_aregs)+28))
         lea     deflt_vec_table(pc), a0
         sub.l   a0, d0
         lsr.l   #1, d0
         add.l   #1, d0
-        move.l  d0, C_SYM(proc_enum).w
+        move.l  d0, KERNEL_SYSVAR(C_SYM(proc_enum))
 
 #if CONF_WITH_ADVANCED_CPU && !defined(__mcoldfire__)
         // D0 is 1 if the exception number could not be computed
@@ -289,7 +294,7 @@ any_vec:
         ext.l   d0
         andi.l  #0xfff, d0
         lsr.l   #2, d0
-        move.l  d0, C_SYM(proc_enum).w
+        move.l  d0, KERNEL_SYSVAR(C_SYM(proc_enum))
 #endif /* CONF_WITH_ADVANCED_CPU && !defined(__mcoldfire__) */
 
 dump_stack:
@@ -309,15 +314,15 @@ dump_kernel_stack:
         // dump 16 words from the stack
         movem.l (sp),d0-d7
 #ifdef __mcoldfire__
-        lea     C_SYM(proc_stk).w,a0
+        lea     KERNEL_SYSVAR(C_SYM(proc_stk)),a0
         movem.l d0-d7,(a0)
         // magic value
-        lea     C_SYM(proc_lives).w, a0
+        lea     KERNEL_SYSVAR(C_SYM(proc_lives)), a0
         move.l  #0x12345678, (a0)
 #else
-        movem.l d0-d7,C_SYM(proc_stk).w
+        movem.l d0-d7,KERNEL_SYSVAR(C_SYM(proc_stk))
         // magic value
-        move.l  #0x12345678, C_SYM(proc_lives).w
+        move.l  #0x12345678, KERNEL_SYSVAR(C_SYM(proc_lives))
 #endif
         // restore a sane stack
         // this stack must be large enough for dopanic(); as of
@@ -404,15 +409,15 @@ is_ipl:
  */
 
 C_SYM(int_vbl):
-        addq.l  #1, C_SYM(frclock).w          // increase num of happened ints
+        addq.l  #1, KERNEL_SYSVAR(C_SYM(frclock))          // increase num of happened ints
 #ifdef __mcoldfire__
         move.l  d0, -(sp)               // ColdFire specific
         moveq   #0, d0
-        move.w  C_SYM(vblsem).w, d0
+        move.w  KERNEL_SYSVAR(C_SYM(vblsem)), d0
         subq.l  #1, d0
-        move.w  d0, C_SYM(vblsem).w
+        move.w  d0, KERNEL_SYSVAR(C_SYM(vblsem))
 #else
-        subq.w  #1, C_SYM(vblsem).w           // check VBL semaphore
+        subq.w  #1, KERNEL_SYSVAR(C_SYM(vblsem))           // check VBL semaphore
 #endif
         jmi     vbl_end                 // if VBL routine disabled -> end
 
@@ -422,7 +427,7 @@ C_SYM(int_vbl):
 #else
         movem.l d0-d7/a0-a6, -(sp)      // save registers
 #endif
-        addq.l  #1, C_SYM(vbclock).w          // count number of VBL interrupts
+        addq.l  #1, KERNEL_SYSVAR(C_SYM(vbclock))          // count number of VBL interrupts
 
 #if CONF_WITH_ATARI_VIDEO
 // check for monitor switching and jump to swv_vec if necessary...
@@ -441,10 +446,10 @@ C_SYM(int_vbl):
 //  address with flag set    load 16 Falcon palette registers from address
 //     0 with flag set       load 256 Falcon palette registers from
 //                             _falcon_shadow_palette
-        move.l  C_SYM(colorptr).w,d0
+        move.l  KERNEL_SYSVAR(C_SYM(colorptr)),d0
         jeq     vbl_no_palette
         // load new color palette
-        clr.l   C_SYM(colorptr).w
+        clr.l   KERNEL_SYSVAR(C_SYM(colorptr))
         lea     0xffff8240.w,a1             // ST(e) hardware palette registers
         moveq   #7,d1                       // count/2 - 1 (we move longwords)
         bclr    #0,d0                       // test & clear Falcon indicator
@@ -468,9 +473,9 @@ vbl_palette_loop:
 vbl_no_palette:
 
         // set new video address
-        move.l  C_SYM(screenpt).w,d0
+        move.l  KERNEL_SYSVAR(C_SYM(screenpt)),d0
         jeq     vbl_no_screenpt
-        move.l  d0,C_SYM(v_bas_ad).w
+        move.l  d0,KERNEL_SYSVAR(C_SYM(v_bas_ad))
         // middle & high bytes of address are valid for all shifters
 #ifdef __mcoldfire__
         lsr.l   #8,d0
@@ -498,7 +503,7 @@ vbl_no_palette:
         jra     st_shifter
 set_video_low:
         // this must be set *after* setting mid/hi bytes
-        move.l  C_SYM(screenpt).w,d0              // recover low address byte
+        move.l  KERNEL_SYSVAR(C_SYM(screenpt)),d0              // recover low address byte
         move.b  d0,0xffff820d.w
 st_shifter:
 #endif
@@ -514,14 +519,14 @@ vbl_no_screenpt:
 #ifdef __mcoldfire__
         moveq   #0,d0
 #endif
-        move.w  C_SYM(nvbls).w,d0
+        move.w  KERNEL_SYSVAR(C_SYM(nvbls)),d0
         jeq     vbl_no_queue
 #ifdef __mcoldfire__
         sub.l   #1,d0
 #else
         sub.w   #1,d0
 #endif
-        move.l  C_SYM(vblqueue).w,a0
+        move.l  KERNEL_SYSVAR(C_SYM(vblqueue)),a0
 vbl_queue_loop:
         move.l  (a0)+,a1
         cmp.l   #0,a1
@@ -541,12 +546,12 @@ vbl_queue_next:
 vbl_no_queue:
 
         // screen hardcopy
-        tst.w   C_SYM(dumpflg).w
+        tst.w   KERNEL_SYSVAR(C_SYM(dumpflg))
         jne     vbl_no_dump
-        move.l  C_SYM(dump_vec).w,a0
+        move.l  KERNEL_SYSVAR(C_SYM(dump_vec)),a0
         jsr     (a0)
         moveq  #-1,d0
-        move.w  d0,C_SYM(dumpflg).w
+        move.w  d0,KERNEL_SYSVAR(C_SYM(dumpflg))
 vbl_no_dump:
 
 #ifdef __mcoldfire__
@@ -558,12 +563,12 @@ vbl_no_dump:
 vbl_end:
 #ifdef __mcoldfire__
         moveq   #0,d0
-        move.w  C_SYM(vblsem).w,d0
+        move.w  KERNEL_SYSVAR(C_SYM(vblsem)),d0
         addq.l  #1,d0
-        move.w  d0,C_SYM(vblsem).w
+        move.w  d0,KERNEL_SYSVAR(C_SYM(vblsem))
         move.l  (sp)+,d0                // ColdFire specific
 #else
-        addq.w  #1,C_SYM(vblsem).w
+        addq.w  #1,KERNEL_SYSVAR(C_SYM(vblsem))
 #endif
 
 #if CONF_WITH_ATARI_VIDEO
@@ -583,7 +588,7 @@ C_SYM(int_timerc):
         jsr     C_SYM(ksched_preempt_tick)
         movem.l (sp)+,d0-d2/a0-a1
 #endif
-        addq.l  #1, C_SYM(hz_200).w           // increment 200 Hz counter
+        addq.l  #1, KERNEL_SYSVAR(C_SYM(hz_200))           // increment 200 Hz counter
         // The polling clock also runs with -mfastcall, where D2 is volatile.
         movem.l d0-d2/a0-a1,-(sp)
         jsr     C_SYM(fpoll_tick)
@@ -637,12 +642,12 @@ C_SYM(int_timerc):
         // other protect_*-style vector call in this tree -- a program
         // that installs its own handler here follows the documented TOS
         // convention, not this kernel's own internal compile flags.
-        move.w  C_SYM(timer_ms).w, -(sp)
-        move.l  C_SYM(etv_timer).w, a0
+        move.w  KERNEL_SYSVAR(C_SYM(timer_ms)), -(sp)
+        move.l  KERNEL_SYSVAR(C_SYM(etv_timer)), a0
         jsr     (a0)                    // jump to etv_timer routine
         addq.l  #2, sp                  // correct stack
 #if CONF_WITH_USER_CALLBACKS
-        move.w  C_SYM(timer_ms).w,d0
+        move.w  KERNEL_SYSVAR(C_SYM(timer_ms)),d0
 #if CONF_WITH_MFASTCALL
         jsr     C_SYM(user_callback_timer_tick)
 #else
@@ -986,7 +991,7 @@ C_SYM(call_etv_critic):
         move.l  d2,-(sp)
         move.l  d0,-(sp)            // error code || device to stack
         moveq.l #-1,d0              // set default return code like TOS does
-        movea.l C_SYM(etv_critic).w,a0
+        movea.l KERNEL_SYSVAR(C_SYM(etv_critic)),a0
         jsr     (a0)                // call handler
         addq.l  #4,sp               // fixup stack
         move.l  (sp)+,d2            // restore regs
@@ -1053,7 +1058,7 @@ C_SYM(int_illegal_linef):
         movem.l (sp)+,d0/a0
         andi.w  #0xf000,6(sp)           // make the frame look like a
         ori.w   #0x002c,6(sp)           // line-F exception (vector 11)
-        move.l  (0x2c).w,-(sp)          // continue in the line-F handler
+        move.l  KERNEL_VECTOR(0x2c),-(sp)          // continue in the line-F handler
         rts
 
 iil_back:
@@ -1302,9 +1307,9 @@ movep_write_byte:
         jne     mwb_exit
 mwb_sup:
         move.l  sp,d2                       // save sp in d2
-        move.l  (8).w,a2                    // old bus error vector in a2
+        move.l  KERNEL_VECTOR(8),a2                    // old bus error vector in a2
         lea     mwb_berr.w(pc),a1
-        move.l  a1,(8).w                    // update bus error vector
+        move.l  a1,KERNEL_VECTOR(8)                    // update bus error vector
         moveq   #1,d1                       // set error flag
 
         nop                                 // flush pipeline
@@ -1313,7 +1318,7 @@ mwb_sup:
 
         moveq   #0,d1                       // clear error flag
 mwb_berr:
-        move.l  a2,(8).w                    // restore saved values
+        move.l  a2,KERNEL_VECTOR(8)                    // restore saved values
         move.l  d2,sp
 mwb_exit:
         rts
@@ -1408,9 +1413,9 @@ movep_read_byte:
         jne     mrb_exit
 mrb_sup:
         move.l  sp,d2                       // save sp in d2
-        move.l  (8).w,a2                    // old bus error vector in a2
+        move.l  KERNEL_VECTOR(8),a2                    // old bus error vector in a2
         lea     mrb_berr.w(pc),a1
-        move.l  a1,(8).w                    // update bus error vector
+        move.l  a1,KERNEL_VECTOR(8)                    // update bus error vector
         moveq   #1,d1                       // set error flag
 
         nop                                 // flush pipeline
@@ -1419,7 +1424,7 @@ mrb_sup:
 
         moveq   #0,d1                       // clear error flag
 mrb_berr:
-        move.l  a2,(8).w                    // restore saved values
+        move.l  a2,KERNEL_VECTOR(8)                    // restore saved values
         move.l  d2,sp
 mrb_exit:
         rts
@@ -1507,7 +1512,7 @@ C_SYM(xbiostrap):
 // ==== Trap 13+14 handler ==================================================
 
 biosxbios:
-        move.l  C_SYM(savptr).w, a1
+        move.l  KERNEL_SYSVAR(C_SYM(savptr)), a1
 #ifdef __mcoldfire__
         move.w  (sp)+,d0        // Format/Vector Word
         andi.l  #0x3000,d0      // Keep the filler bits
@@ -1529,7 +1534,7 @@ bx_cf_nofiller:
         move.w  d0,-(a1)        // and save in save_area
         move.l  (sp)+,-(a1)     // save return address
 
-        tst.w   C_SYM(longframe).w    // Check processor type
+        tst.w   KERNEL_SYSVAR(C_SYM(longframe))    // Check processor type
         jeq     bx_nolongframe  // ...when we support CPU >=68000
         move.w  (sp)+,-(a1)
 #endif
@@ -1541,7 +1546,7 @@ bx_nolongframe:
 #else
         movem.l d3-d7/a3-a7, -(a1)      // regs, including stack pointer
 #endif
-        move.l  a1, C_SYM(savptr).w
+        move.l  a1, KERNEL_SYSVAR(C_SYM(savptr))
 
         btst    #13,d0          // were we in user mode?
         jne     bx_sp_ok        // yes, the sp already points to the arguments
@@ -1599,7 +1604,7 @@ bx_sp_ok:
 #endif
 
 bx_ret_exc:
-        move.l  C_SYM(savptr).w, a1
+        move.l  KERNEL_SYSVAR(C_SYM(savptr)), a1
 #ifdef __mcoldfire__
         movem.l (a1), d3-d7/a3-a7       // Get regs back, including sp
         lea     40(a1), a1
@@ -1612,7 +1617,7 @@ bx_ret_exc:
         move.w  (a1)+,-(sp)     // sr
         move.w  #0x40B4,-(sp)   // store a fake Format/Vector Word
 #else
-        tst.w   C_SYM(longframe).w    // Check longframe again: Is CPU >= 68000?
+        tst.w   KERNEL_SYSVAR(C_SYM(longframe))    // Check longframe again: Is CPU >= 68000?
         jeq     bx_nolong2
         move.w  (a1)+,-(sp)
 
@@ -1620,7 +1625,7 @@ bx_nolong2:
         move.l  (a1)+,-(sp)
         move.w  (a1)+,-(sp)
 #endif
-        move.l  a1, C_SYM(savptr).w
+        move.l  a1, KERNEL_SYSVAR(C_SYM(savptr))
 // The RTE below is shared for other purposes.
 C_SYM(just_rte):
         rte                     // return with return value in D0
@@ -1681,9 +1686,9 @@ C_SYM(supexec):
  */
 C_SYM(check_read_byte):
         move.l  sp,d1
-        move.l  (8).w,a1
+        move.l  KERNEL_VECTOR(8),a1
         lea     berr.w(pc),a0
-        move.l  a0,(8).w
+        move.l  a0,KERNEL_VECTOR(8)
 #if CONF_WITH_MFASTCALL
         // the single scalar argument arrives in d0, not on the stack --
         // move it to a0 before the moveq below clobbers d0
@@ -1700,7 +1705,7 @@ C_SYM(check_read_byte):
 
         moveq   #0x01,d0        // passed
 
-berr:   move.l  a1,(8).w
+berr:   move.l  a1,KERNEL_VECTOR(8)
         move.l  d1,sp
         nop
 
@@ -1741,7 +1746,7 @@ C_SYM(keyclick):
 #endif
         move.l   a2,-(sp)
         move.l   d2,-(sp)
-        move.l   C_SYM(kcl_hook).w,a0
+        move.l   KERNEL_SYSVAR(C_SYM(kcl_hook)),a0
         jsr      (a0)
         move.l   (sp)+,d2
         move.l   (sp)+,a2

@@ -1,7 +1,7 @@
 FreeMiNT XFS source compatibility
 =================================
 
-pTOS can link a FreeMiNT-shaped filesystem driver into the kernel when
+ptOS can link a FreeMiNT-shaped filesystem driver into the kernel when
 CONF_WITH_XFS is enabled. The GEMDOS namespace dispatches mounted drives
 directly through FILESYS. Open files in managed processes use dynamic
 owners. The classic table serves bootstrap and unmanaged callers. FAT
@@ -28,14 +28,14 @@ utility constants. The driver must build with the target kernel compiler
 and flags.
 
   Target              int / long / pointer     Byte order   Callback ABI
-  pTOS m68k kernel    32 / 32 / 32             big          GCC stack
-  pTOS ARMv7 kernel   32 / 32 / 32             little       AAPCS
-  pTOS x86-64 kernel  32 / 64 / 64             little       SysV AMD64
+  ptOS m68k kernel    32 / 32 / 32             big          GCC stack
+  ptOS ARMv7 kernel   32 / 32 / 32             little       AAPCS
+  ptOS x86-64 kernel  32 / 64 / 64             little       SysV AMD64
   x32 applications    32 / 32 / 32             little       x32 SysV
 
 Drivers serving x32 applications run in the 64-bit kernel. Traditional
 FreeMiNT builds may also use 16-bit int. Neither their binary layouts nor
-foreign target layouts can be linked into pTOS. In a classic m68k
+foreign target layouts can be linked into ptOS. In a classic m68k
 fastcall kernel, _cdecl selects the stack convention for driver and
 kernel service calls. fcookie.index and FILEPTR.devinfo use native long
 and can carry a native pointer on the supported data models. DOS
@@ -83,7 +83,7 @@ so access embedded pointers with memcpy or independently allocated state.
                                and the result of lseek. Final close
                                consumes the description with links=0.
   DEVDRV.ioctl/select          Present for source layout. Sized ioctl and
-  DEVDRV.unselect              nonblocking ready use pTOS extensions.
+  DEVDRV.unselect              nonblocking ready use ptOS extensions.
                                Regular files have synchronous readiness.
   FILESYS.fscntl               Present for source layout. Path-based
                                GEMDOS Dcntl dispatch belongs to #981.
@@ -174,6 +174,9 @@ or current directory holds a driver cookie. Cloning a directory opens an
 independent cursor at the saved directory slot. Media retirement detaches
 the old cookies before the next mount may acquire the device. Their
 owners can still close them. All kernels mount FAT volumes through XFS.
+
+The optional ext2 provider uses the same mounted namespace and BIO services.
+See doc/ext2.txt for supported formats, operations and native image tests.
 
 Paths and drive aliases
 -----------------------
@@ -278,13 +281,17 @@ and metadata can remain dirty even after their last close. Provider errors
 are returned to the caller and the next sync retries them. BIO then drains
 remaining dirty units.
 
-FS_KNOPARSE, FS_NO_C_CACHE, FS_OWN_MEDIACHANGE and FS_EXT_3
-require behavior supplied by FreeMiNT which this bridge does not offer.
-Mount requests for those flags fail with EINVFN. Dynamic driver loading,
-mount teardown, redirects to another filesystem, link resolution,
-FreeMiNT stat64 dispatch, and its asynchronous device protocols are
-outside this initial contract. Guest-visible filenames still use the
-established GEMDOS path and search contracts.
+FS_EXT_3 requires a FILESYS.stat64 callback returning UTC timestamps with
+fractional nanoseconds in the range [0, 1000000000),
+FreeMiNT mode bits and 512-byte block counts. A provider whose getxattr
+uses POSIX file types sets PTOS_XFS_POSIX_XATTR_MODE so the namespace
+interprets those types consistently during traversal.
+
+Mount requests for FS_KNOPARSE, FS_NO_C_CACHE and FS_OWN_MEDIACHANGE fail
+with EINVFN. Dynamic driver loading, mount teardown, redirects to another
+filesystem and FreeMiNT asynchronous device protocols are outside this
+contract. Guest-visible filenames use the established GEMDOS path and
+search contracts.
 
 Validation
 ----------
@@ -292,7 +299,7 @@ Validation
 tests/xfs/freemint-null.inc preserves the null_open, null_read,
 null_write, null_lseek and null_close implementations from FreeMiNT
 sys/dev-null.c at the reference commit. The fixture supplies UNUSED and
-maps EBADARG to the equivalent pTOS ERANGE (-64). The same callbacks run
+maps EBADARG to the equivalent ptOS ERANGE (-64). The same callbacks run
 as a real DEVDRV on a test mount. The other fixture file checks shared
 cursor and close rights with real GEMDOS Fdup and PROCESS inheritance.
 The tests also exercise Fsfirst/Fsnext and run alongside FAT, and
@@ -344,3 +351,21 @@ early BIOS reads use their normal paths before a partition is claimed.
 Drivers can obtain a synchronous error from write or l_write, or install
 DI.uniterror for the void sync callback. A failed free_di leaves dirty
 data on the old device until the next successful retry or media change.
+
+Directory attachments
+---------------------
+The namespace holds a provider directory cookie for each endpoint of an
+attachment. The source and target can have different providers. The namespace
+compares the target parent within its drive and attachment context. For
+resident cookies whose index identifies a held node, fs/dev/index is enough.
+A provider with per-open indices can supply directory_identity to return the
+stable identity in that filesystem and device, such as a 9p QID path.
+
+The optional attachment_options callback validates provider-specific mount
+options against the already acquired instance. The input is a comma-separated
+list with generic ro/rw removed. An unsupported option must return an error.
+This callback does not change shared driver or instance state, consume the
+cookie or grant write access to another alias. The namespace enforces ro for
+paths and open file descriptions independently of provider policy. Providers
+that maintain local access times honor the kernel-only FILEPTR flag XFS_NOATIME
+on reads through a read-only attachment.

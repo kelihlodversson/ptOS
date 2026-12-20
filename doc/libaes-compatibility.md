@@ -1,21 +1,20 @@
 # External libaes compatibility and cutover
 
 This is the native libaes source API inventory for #661 and the classic m68k entry added in #898.
-Native applications use GEMlib's pTOS `gem.h` backend and `libaes.so`, without
+Native applications use GEMlib's ptOS `gem.h` backend and `libaes.so`, without
 CUIS setup or a userspace AES server. The native `mt_*` interface takes
-`AESGLOBAL *`. Initialize submodules before building; pTOS builds the static
+`AESGLOBAL *`. Initialize submodules before building; ptOS builds the static
 `obj/gemlib/<arch>/libgem.a` bindings automatically. External clients link that archive
 before `-laes`. `include/gem.h` forwards to GEMlib; `include/libaes.h` declares
-only the implementation API. On pTOS, GEMlib calls userspace libaes over CUIS.
+only the implementation API. On ptOS, GEMlib calls userspace libaes over CUIS.
 
 `available` means the named classic operation is implemented, within the
 documented resource/queue limits. `partial` identifies selectors or extensions
 that are still missing. `unavailable` means there is no library entry point:
 an application using it cannot currently link; this is **not** a runtime stub
 returning GEM failure. Every available/partial operation below has an `mt_*` export in libaes
-and a classic binding in GEMlib. The public source bindings use the `mt_*`
-exports. The `aes()` and `aes_prg()` parameter-block entries serve runtime
-dispatch. `helper` rows have no `mt_*` form.
+and a classic binding in GEMlib. Native applications use GEMlib or the typed `mt_*` exports.
+ParaTOS dispatches classic PRG parameter blocks through the typed libaes interfaces. `helper` rows have no `mt_*` form.
 
 The check in `tools/check-libaes-compatibility.py` compares this inventory with
 the export map, public declarations and legacy AES opcode inventory. It also
@@ -44,14 +43,19 @@ emulator against the matching libaes when updating this integration.
 Entry points | Status | Semantics and outstanding extensions | Evidence
 --- | --- | --- | ---
 `appl_init`, `appl_exit`, `appl_yield` | available | Per-process globals and lifecycle; cooperative execution. Preemption/Pfork are #713. | `tests/cuis/application.c`, `tests/cuis/gem.c`
-`appl_find`, `appl_read`, `appl_write` | available | GEM IDs/names, MiNT ID conversion, variable-length bounded streams, blocking reads and APR_NOWAIT. | `tests/cuis/application.c`, `tests/cuis/streams.c`
-`appl_getinfo` | partial | AES_PROCESS ID conversion/appl_search/rsrc_rcfix, AES_OBJECT 3D/objc_sysvar, AES_PCGEM shell defaults, AES_MESSAGE AP_TERM/CH_EXIT and AES_INQUIRE APR_NOWAIT/shell buffers. Other queries return zero with zero outputs; AES_SHELL remains unadvertised. | `lib/aes/application.c`, `tests/cuis/gem_launch.c`
+`appl_find` | available | GEM IDs and names, including MiNT ID conversion. | `tests/cuis/application.c`
+`mt_appl_peer_endpoint` | available | Resolves a live AES ID to its non-recycled endpoint incarnation or a GEMDOS error. | `tests/cuis/application.c`
+`appl_read_16`, `appl_write_16`, `appl_broadcast_16` | available | Classic adapters provide variable-length streams, APR_NOWAIT and 16-byte broadcast. | `tests/cuis/application.c`, `tests/cuis/gem.c`
+`appl_read`, `appl_write`, `appl_broadcast` | partial | Sequenced byte payloads with authenticated AES sender IDs and nonblocking userspace fanout. Protected shutdown control still uses CUIS. | `tests/cuis/gem.c`
+`appl_getinfo` | partial | Native query 7 bits 2 and 3 for FNTS and FSLX, AES_PROCESS ID conversion/appl_search/rsrc_rcfix, AES_OBJECT 3D/objc_sysvar, AES_PCGEM shell defaults, AES_MESSAGE AP_TERM/CH_EXIT and AES_INQUIRE APR_NOWAIT/shell buffers. Other queries return zero with zero outputs; AES_SHELL remains unadvertised. | `lib/aes/application.c`, `tests/cuis/gem_launch.c`
 `mt_appl_init_68k` | available | Initializes the emulator-owned native AES context using the classic image launch record. | `tests/cuis/app_context.c`
 `appl_tplay`, `appl_trecord` | unavailable | Trusted input recording/replay needs an explicit ownership and injection policy. | `include/cuis.h`
 `appl_search` | available | Standard APP_FIRST/NEXT/DESK enumeration with eight-character names, GEM IDs and application/accessory/current-desktop types; negative-mode extended descriptions are not advertised. | `lib/aes/application.c`, `tests/cuis/application.c`
 `appl_control` | partial | APC_TOP raises a client preserving per-client window order; APC_INFO reports its menu/background. Visibility hiding, foreign menu pointers and other extended control modes return GEM failure. | `lib/aes/application.c`, `tests/cuis/application.c`
-`evnt_keybd`, `evnt_button`, `evnt_mouse`, `evnt_mesag`, `evnt_timer`, `evnt_dclick` | available | Classic input/message/time waits, click intervals and captured releases. | `tests/cuis/input.c`, `tests/cuis/gem_events.c`
-`evnt_multi` | partial | Six classic GEM masks, simultaneous results and one timer deadline. Extended wheel/rectangle masks are not implemented. | `tests/cuis/gem_events.c`, `tests/cuis/application.c`
+`evnt_keybd`, `evnt_button`, `evnt_mouse`, `evnt_timer`, `evnt_dclick` | available | Classic input/time waits, click intervals and captured releases. | `tests/cuis/input.c`, `tests/cuis/gem_events.c`
+`evnt_mesag_16`, `evnt_multi_16` | available | Classic adapters consume the eight-WORD message header and preserve simultaneous legacy event results. | `tests/cuis/gem_events.c`, `tests/cuis/application.c`
+`evnt_mesag`, `evnt_multi` | partial | Observe the exact next socket message without consuming it. Structured options combine input, timers, messages and ordinary file descriptors. | `tests/cuis/gem.c`
+`mt_evnt_key_state`, `mt_evnt_key_global` | available | Read the focused keyboard state without consuming AES events and manage exact global chords on the AES context's reader. | `tests/cuis/input.c`, `tests/cuis/application.c`
 `menu_bar`, `menu_icheck`, `menu_ienable`, `menu_tnormal`, `menu_text` | available | Owned standard menu bars, native painting, title tracking and MN_SELECTED. | `tests/cuis/menu_bar.c`, `tests/cuis/menu_items.c`
 `menu_popup` | partial | Standalone classic popup tracking and cancellation. No scrolling or attached/nested submenus. | `tests/cuis/popup_track.c`, `tests/cuis/popup_menu.c`
 `menu_register` | available | Six session-owned Desk entries, standard AC_OPEN menu IDs and REG_NEWNAME lookup labels. Accessories remain resident across ordinary application exits. Shutdown sends one AC_CLOSE per Desk entry after resetting accessory windows; complete shutdown also sends AP_TERM. | `lib/aes/application.c`, `lib/aes/menubar.c`, `tests/cuis/application.c`, `tests/cuis/session.c`
@@ -83,13 +87,25 @@ Entry points | Status | Semantics and outstanding extensions | Evidence
 `wind_create_grect`, `wind_open_grect`, `wind_calc_grect` | available | GRECT convenience forms use the corresponding bounded classic operations. | `tests/cuis/window_api.c`
 `mt_rsrc_fix_68k`, `mt_rsrc_addr_68k` | available | Validate and stage classic resource relocation and coordinate fixup, including packed colour icons with a 32-bit total length. Look up relocated guest pointers and assignable slots. | `tests/cuis/classic_rcfix.cpp`
 `rsrc_load`, `rsrc_free`, `rsrc_gaddr`, `rsrc_saddr`, `rsrc_obfix`, `rsrc_rcfix` | partial | Classic resources and version 4 files with packed colour icons. `rsrc_rcfix` fixes native classic images in caller storage. For serialized version 4 images, m68k fixes caller objects in place and retains decoded colour icons until `rsrc_free`. Other architectures publish an AES-owned native image. RSX and embedded palette extensions remain separate work. | `tests/cuis/resources.c`, `tests/cuis/gem_resources.c`
-`fsel_input`, `fsel_exinput` | available | Shared native file selector, caller DTA restoration, wildcard/path handling and extended title. No fslx selector API. | `tests/cuis/gem_selector.c`
+`mt_fnts_create`, `mt_fnts_delete`, `mt_fnts_open`, `mt_fnts_close`, `mt_fnts_do`, `mt_fnts_evnt`, `mt_fnts_update` | available | MagiC font selector lifecycle, modal and windowed, AESPB 180–187. | `tests/cuis/file_selector.c`
+`mt_fnts_get_no_styles`, `mt_fnts_get_style`, `mt_fnts_get_name`, `mt_fnts_get_info`, `mt_fnts_add`, `mt_fnts_remove` | available | VDI catalog and application fonts with 32-bit IDs. | `tests/cuis/file_selector.c`
+`mt_fnts_68k_direct`, `mt_fnts_enable_68k` | available | Classic EVNT and FNTS_ITEM views and display callbacks with per-client opt-in. | `tests/cuis/file_selector.c`, `tests/cuis/application.c`
+`mt_fslx_open`, `mt_fslx_close`, `mt_fslx_getnxtfile`, `mt_fslx_evnt`, `mt_fslx_do`, `mt_fslx_set_flags` | available | Native XFS selector, modal and windowed, AESPB 190–195. | `tests/cuis/file_selector.c`
+`mt_fslx_68k_direct`, `mt_fslx_enable_68k` | available | Live classic events and filter payloads with per-client adapter opt-in. | `tests/cuis/file_selector.c`, `tests/cuis/application.c`
+`fsel_input`, `fsel_exinput` | available | Shared native file selector, caller DTA restoration, wildcard/path handling and extended title. Long names are displayed and XFS aliases returned. | `tests/cuis/gem_selector.c`
 `shel_read`, `shel_find`, `shel_envrn`, `shel_get`, `shel_put`, `shel_rdef`, `shel_wdef` | available | Standard startup/tail, search/environment queries, persistent desktop buffers and default desktop paths. | `tests/cuis/shell.c`, `tests/cuis/shell_buffer.c`, `tests/cuis/shell_metadata.c`
 `shel_readve`, `shel_writeve` | available | Native vector launch and borrowed launch snapshots. GEMlib supplies the non-mt wrappers. | `tests/cuis/gem_argv.c`, `tests/cuis/gem_chain.c`
 `shel_write` | partial | AES4 mode 0 GEM or classic full-screen TOS/TTP launch with CH_EXIT; mode 1 explicit GEM/TOS immediate launch (SHW_IMMED), GEM/TOS parallel launch (SHW_PARALLEL), and deferred GEM SHW_CHAIN. Immediate launches send CH_EXIT; parallel launches leave child reaping to the caller and send no CH_EXIT. CL_PARSE prepares vectors, including long tails and empty arguments; SW_ENVIRON supplies a private launch environment; SW_DEFDIR selects the child directory before execution. Immediate launches default to the executable directory; parallel/deferred launches otherwise inherit caller paths. Mode 0 selects the accessory role for .ACC files. Mode 3 (SWM_LAUNCHACC) explicitly starts an ELF accessory with the mode 0 tail, directory and CH_EXIT rules. NM_APTERM consent, partial/complete shutdown, AP_TFAIL refusal and owner cancellation are supported. Live resolution changes return failure before disruption. Classification environment overrides, text-mode chain handoff, broadcast/shared environment, other extended command flags and vendor-specific execution modes are deferred in #873–#877. See the detailed shell audit. Resident EmuDesk launches children without chain loading. | `tests/cuis/gem_launch.c`, `tests/cuis/gem_argv.c`, `tests/cuis/gem_chain.c`, `tests/cuis/gem_explicit.c`, `tests/cuis/gem_lifecycle.c`, `tests/x32_desktop/run.py`
 `scrp_read`, `scrp_write` | available | Shared standard scrap-directory state; this does not imply extended clipboard ownership/data-transfer protocols. | `tests/cuis/shell_metadata.c`
 `scrp_clear` | unavailable | PC-GEM scrap clearing is not exported. | `lib/aes/desktop.c`
 `inside`, `rc_constrain`, `rc_equal`, `rc_intersect`, `rc_union` | helper | Existing caller-local rectangle helpers, declared in rectfunc.h. | `tests/cuis/program.c`
+
+The high byte of the AES keyboard word is the scan code. The x32 PS/2,
+USB HID and virtio-input keyboard drivers follow FreeMiNT and Eiffel by
+mapping PC F11 to Atari Help (0x62) and PC F12 to Atari Undo (0x61).
+Shift+F4 and Shift+F5 keep the Atari codes 0x57 and 0x58. The same drivers
+follow Hatari by mapping Page Up and Page Down to the Atari keypad
+parentheses (0x63 and 0x64). AES reports the Shift state separately.
 
 With `CONF_WITH_AES_OPAQUE_MOVES`, dragging a title bar previews the move using
 the retained CDIS window image at 70% opacity. The option defaults to enabled
@@ -255,14 +271,15 @@ and put zero in unused slots. R0 and D0 return a signed LONG.
 Native ELF clients use the mt_* library exports. A classic PRG
 running in OrthoTOS selects TRAP #2 opcode 200 with an AESPB in D1.
 OrthoTOS registers the process-local handler through Psetunimpl.
-It resolves aes_prg() from libaes.so or libaesf.so for its own C ABI.
+It uses the same classic AES dispatcher as ParaTOS on ARM and x32,
+and resolves the typed entry points from libaes.so or libaesf.so for its C ABI.
 The same handler routes opcode 115 to the matching libvdi. The
 AESPB and GEM structures have their classic 68k layout, including
 the 30-byte AES global array and C stack convention for USERDEF.
 Classic accessories receive their basepage in A0. They retain the
 accessory role in the native ELF interpreter and in the CUIS endpoint.
 The per-image trap binding supplies the PRG's command, tail, environment and
-entry role to aes_prg(). AES captures them at appl_init, including for a
+entry role to mt_appl_init_68k(). AES captures them at appl_init, including for a
 staged PRG sharing its parent's address space. The dispatcher checks the
 parameter arrays and executes the operation in the process. GEM function
 results are returned in intout/addrout and the trap returns status in D0.

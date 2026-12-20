@@ -27,7 +27,12 @@
 #include "emutos.h"
 #if CONF_WITH_CUIS
 #include "../aes/cuis.h"
+#include "kbd.h"
+#endif
 #include "gemerror.h"
+#if CONF_WITH_PT_LOGIN && CONF_WITH_IKBD_CLOCK
+#include "../bdos/bdosstub.h"
+#include "../bdos/kproc.h"
 #endif
 #include "ksched.h"
 #include "country.h"
@@ -43,6 +48,9 @@
 #include "amiga.h"
 #include "lisa.h"
 
+#if ARCH_M68K && CONF_WITH_PROCESS_ASPACES
+UBYTE shifty;
+#endif
 
 /* forward declarations */
 static WORD convert_scancode(UBYTE *scancodeptr);
@@ -59,7 +67,6 @@ static WORD convert_scancode(UBYTE *scancodeptr);
 #define KEY_ESCAPE  0x01        /* invariant keys, unaffected by modifiers */
 #define KEY_BACKSPACE 0x0e
 #define KEY_TAB     0x0f
-#define KEY_UNDO    0x61
 
 #define KEY_RETURN  0x1c        /* semi-invariant, ctrl changes ascii to newline */
 #define KEY_ENTER   0x72
@@ -80,43 +87,12 @@ static WORD convert_scancode(UBYTE *scancodeptr);
 /* standard ascii */
 #define LF          0x0a
 
-/*
- * support for mouse emulation:
- *  alt-insert, alt-home => mouse buttons (standard, but Amiga differs, see below)
- *  alt-arrowkeys: mouse movement
- */
-#define KEY_HELP    0x62
 #define KEY_DELETE  0x53
-#define KEY_INSERT  0X52
-#define KEY_HOME    0X47
-#define KEY_UPARROW 0x48
+#define KEY_INSERT  0x52
+#define KEY_HOME    0x47
 #define KEY_LTARROW 0x4b
 #define KEY_RTARROW 0x4d
-#define KEY_DNARROW 0x50
-#ifdef MACHINE_AMIGA
-#define KEY_EMULATE_LEFT_BUTTON     KEY_DELETE
-#define KEY_EMULATE_RIGHT_BUTTON    KEY_HELP
-#else
-#define KEY_EMULATE_LEFT_BUTTON     KEY_INSERT
-#define KEY_EMULATE_RIGHT_BUTTON    KEY_HOME
-#endif
 
-#define MOUSE_REL_POS_REPORT    0xf8    /* values for mouse_packet[0] */
-#define RIGHT_BUTTON_DOWN       0x01    /* these values are OR'ed in */
-#define LEFT_BUTTON_DOWN        0x02
-
-/*
- * the following stores the packet that is passed to mousevec();
- * a non-zero value in mouse_packet[0] indicates we are currently
- * in mouse emulation mode.
- */
-SBYTE mouse_packet[3];                  /* passed to mousevec() */
-
-/*
- * the following is a count of the number of arrow keys currently down;
- * it is used in mouse emulation mode.
- */
-static WORD kb_arrowkeys;
 
 /*=== Keymaps handling (xbios) =======================================*/
 
@@ -131,8 +107,25 @@ WORD keyboard_shifted(WORD scancode)
 LONG keyboard_map_lookup(UQUAD scancode, UQUAD table)
 {
     const UBYTE *map;
-    if (scancode >= 128 || table > 2) return EINVAL;
-    map = table == 0 ? current_keytbl.norm : table == 1 ? current_keytbl.shft : current_keytbl.caps;
+    if (table == 6) return current_keytbl.features;
+    if (table >= 7 && table <= 13 && scancode <= 255) {
+        map = current_keytbl.dead ? current_keytbl.dead[table - 7] : NULL;
+        while (map && *map && *map != scancode) map += 2;
+        return map && *map ? map[1] : scancode;
+    }
+    if (scancode >= 128 || table > 5) return EINVAL;
+    switch (table) {
+    case 0: map = current_keytbl.norm; break;
+    case 1: map = current_keytbl.shft; break;
+    case 2: map = current_keytbl.caps; break;
+    case 3: map = current_keytbl.altnorm; break;
+    case 4: map = current_keytbl.altshft; break;
+    default: map = current_keytbl.altcaps; break;
+    }
+    if (table >= 3 && !(current_keytbl.features & DUAL_KEYBOARD)) {
+        while (map && *map && *map != scancode) map += 2;
+        return map && *map ? map[1] : EINVFN;
+    }
     return map ? map[scancode] : EINVFN;
 }
 #endif
@@ -150,6 +143,21 @@ void bioskeys(void)
     current_keytbl = *get_keytbl();
 }
 
+
+void keyboard_caps_transition(BOOL down)
+{
+#ifdef MACHINE_AMIGA
+    if (down) shifty |= MODE_CAPS;
+    else shifty &= ~MODE_CAPS;
+#else
+    if (down) shifty ^= MODE_CAPS;
+#endif
+}
+
+BOOL keyboard_caps_state(void)
+{
+    return (shifty & MODE_CAPS) != 0;
+}
 
 /*=== kbshift (bios) =====================================================*/
 
@@ -169,9 +177,6 @@ static void push_ikbdiorec(ULONG value)
 {
     short tail;
 
-#if CONF_WITH_CUIS
-    if (cuis_keyboard_event(value)) return;
-#endif
     KDEBUG(("KBD iorec: Pushing value 0x%08lx\n", value));
 
     tail = ikbdiorec.tail + 4;
@@ -305,115 +310,6 @@ LONG bconin2(void)
     return value;
 }
 
-/*
- * emulated mouse support (alt-arrowkey support)
- */
-
-/*
- * check if we should switch into or out of mouse emulation mode
- * if so, send the relevant mouse packet
- *
- * returns TRUE iff we're in mouse mode on exit
- */
-static BOOL handle_mouse_mode(WORD newkey)
-{
-    SBYTE distance;
-    BOOL button = FALSE;
-
-    /*
-     * check if we should be in emulation mode or not
-     */
-    if ((shifty&MODE_ALT) && (kb_arrowkeys > 0))
-    {
-        /* we should be, so ensure that mouse_packet is valid */
-        if (!mouse_packet[0])
-        {
-            KDEBUG(("Entering mouse emulation mode\n"));
-            mouse_packet[0] = MOUSE_REL_POS_REPORT;
-        }
-    } else {
-        if (mouse_packet[0])    /* emulating, need to clean up */
-        {
-            /* we send a packet with all buttons up & no movement */
-            mouse_packet[0] = MOUSE_REL_POS_REPORT;
-            mouse_packet[1] = mouse_packet[2] = 0;
-            KDEBUG(("Sending mouse packet %02x%02x%02x\n",
-                    (UBYTE)mouse_packet[0],(UBYTE)mouse_packet[1],(UBYTE)mouse_packet[2]));
-            call_mousevec(mouse_packet);
-            KDEBUG(("Exiting mouse emulation mode\n"));
-            mouse_packet[0] = 0;
-        }
-        return FALSE;
-    }
-
-    /*
-     * set movement distance according to the Shift key
-     */
-    if (shifty&MODE_SHIFT)
-        distance = 1;
-    else distance = 8;
-
-    switch(newkey) {
-    case KEY_EMULATE_LEFT_BUTTON:
-        mouse_packet[0] |= LEFT_BUTTON_DOWN;
-        button = TRUE;
-        break;
-    case KEY_EMULATE_LEFT_BUTTON | KEY_RELEASED:
-        mouse_packet[0] &= ~LEFT_BUTTON_DOWN;
-        break;
-    case KEY_EMULATE_RIGHT_BUTTON:
-        mouse_packet[0] |= RIGHT_BUTTON_DOWN;
-        button = TRUE;
-        break;
-    case KEY_EMULATE_RIGHT_BUTTON | KEY_RELEASED:
-        mouse_packet[0] &= ~RIGHT_BUTTON_DOWN;
-        break;
-    case KEY_UPARROW:
-        distance = -distance;
-        FALLTHROUGH;
-    case KEY_DNARROW:
-        mouse_packet[1] = 0;        /* Atari TOS only allows one direction at a time */
-        mouse_packet[2] = distance;
-        break;
-    case KEY_LTARROW:
-        distance = -distance;
-        FALLTHROUGH;
-    case KEY_RTARROW:
-        mouse_packet[1] = distance;
-        mouse_packet[2] = 0;        /* Atari TOS only allows one direction at a time */
-        break;
-    default:        /* user pressed a modifier: update distances */
-        if (mouse_packet[1] < 0)
-            mouse_packet[1] = -distance;
-        else if (mouse_packet[1])
-            mouse_packet[1] = distance;
-        if (mouse_packet[2] < 0)
-            mouse_packet[2] = -distance;
-        else if (mouse_packet[2])
-            mouse_packet[2] = distance;
-    }
-
-    /*
-     * if the packet is for an emulated mouse button press,
-     * reset the x,y distance variables
-     */
-    if (button)
-        mouse_packet[1] = mouse_packet[2] = 0;
-
-    /*
-     * for compatibility with Atari TOS, the mouse does not move while Control
-     * is pressed, although the keyboard remains in mouse emulation mode
-     */
-    if (!(shifty&MODE_CTRL))
-    {
-        KDEBUG(("Sending mouse packet %02x%02x%02x\n",
-                (UBYTE)mouse_packet[0],(UBYTE)mouse_packet[1],(UBYTE)mouse_packet[2]));
-        call_mousevec(mouse_packet);
-    }
-
-    return TRUE;
-}
-
 /*=== kbrate (xbios) =====================================================*/
 
 /*
@@ -484,6 +380,18 @@ WORD kbrate(WORD initial, WORD repeat)
     return ret;
 }
 
+void keyboard_stop_console_repeat(void)
+{
+    kb_ticks = 0;
+}
+
+#if CONF_WITH_CUIS
+LONG keyboard_repeat_config(void)
+{
+    return (conterm & 2) ? (UWORD)kbrate(-1, -1) : 0;
+}
+#endif
+
 static void do_key_repeat(void)
 {
     if (kb_ticks > 0 && kbdvecs.ikbdsys != kb_last_ikbdsys)
@@ -543,21 +451,7 @@ static void do_key_repeat(void)
         kb_last_ikbdsys = kbdvecs.ikbdsys;
     }
 
-    /*
-     * Simulate a key press or a mouse action
-     *
-     * for compatibility with Atari TOS, the mouse does not move while Control
-     * is pressed, although the keyboard remains in mouse emulation mode
-     */
-    if (mouse_packet[0])
-    {
-        if (!(shifty&MODE_CTRL))
-        {
-            KDEBUG(("Repeating mouse packet %02x%02x%02x\n",
-                    (UBYTE)mouse_packet[0],(UBYTE)mouse_packet[1],(UBYTE)mouse_packet[2]));
-            call_mousevec(mouse_packet);
-        }
-    } else push_ikbdiorec(kb_last_key());
+    push_ikbdiorec(kb_last_key());
 
     /* The key will repeat again until some key up */
     kb_ticks = kb_repeat;
@@ -612,23 +506,16 @@ static WORD convert_scancode(UBYTE *scancodeptr)
     case KEY_ESCAPE:
     case KEY_BACKSPACE:
     case KEY_TAB:
-    case KEY_UNDO:
+    case IKBD_KEY_UNDO:
         return current_keytbl.norm[scancode];
     }
 
     /*
-     * do special processing for alt-arrow, alt-help, alt-keypad,
+     * do special processing for alt-help, alt-keypad,
      * alt-number & shift-function keys, then return
      */
     if (shifty & MODE_ALT) {
-        /*
-         * the alt key is down: check if the user has pressed an arrow key
-         * and, if so, send the appropriate mouse packet
-         */
-        if (handle_mouse_mode(scancode))    /* we sent a packet, */
-            return 0;                       /* so we're done     */
-
-        if (scancode == KEY_HELP) {
+        if (scancode == IKBD_KEY_HELP) {
             dumpflg++;      /* tell VBL to call scrdmp() function */
             return 0;
         }
@@ -760,9 +647,15 @@ static WORD convert_scancode(UBYTE *scancodeptr)
 
 void kbd_int(UBYTE scancode)
 {
+    kbd_int_key(scancode & ~KEY_RELEASED, !(scancode & KEY_RELEASED), scancode & ~KEY_RELEASED);
+}
+
+void kbd_int_key(unsigned key, BOOL down, UBYTE scancode_only)
+{
     WORD ascii = 0;
-    UBYTE scancode_only = scancode & ~KEY_RELEASED;  /* get rid of release bits */
-    BOOL modifier, arrowkey = FALSE;
+    UBYTE scancode = scancode_only | (down ? 0 : KEY_RELEASED);
+    BOOL modifier;
+    int routed = 0;
 
     KDEBUG(("================\n"));
     KDEBUG(("Key-scancode: 0x%02x, key-shift bits: 0x%02x\n", scancode, shifty));
@@ -796,19 +689,18 @@ void kbd_int(UBYTE scancode)
     }
 #endif
 
-    /*
-     * check for possible mouse emulation key
-     */
-    switch(scancode_only) {
-    case KEY_UPARROW:
-    case KEY_DNARROW:
-    case KEY_LTARROW:
-    case KEY_RTARROW:
-    case KEY_EMULATE_LEFT_BUTTON:
-    case KEY_EMULATE_RIGHT_BUTTON:
-        arrowkey = TRUE;
-        break;
-    }
+#if CONF_WITH_CUIS
+    routed = cuis_keyboard_physical(key, down);
+    if (routed < 0) return; /* Hardware duplicate make or break. */
+    /* The BIOS still has one Ctrl bit and one Alt bit. */
+    if ((scancode_only == KEY_CTRL &&
+         cuis_keyboard_down(key == KEY_CTRL ? KBD_RIGHT_CONTROL : KEY_CTRL)) ||
+        (scancode_only == KEY_ALT &&
+         cuis_keyboard_down(key == KEY_ALT ? KBD_RIGHT_ALT : KEY_ALT))) return;
+#else
+    (void)key;
+#endif
+    if (!scancode_only) return;
 
     if (scancode & KEY_RELEASED) {
         switch (scancode_only) {
@@ -823,9 +715,7 @@ void kbd_int(UBYTE scancode)
             break;
         case KEY_ALT:
             shifty &= ~MODE_ALT;        /* clear bit */
-            if (mouse_packet[0])
-                kb_ticks = 0;           /* stop key repeat */
-            if (kb_altnum >= 0) {
+            if (!routed && kb_altnum >= 0) {
                 ascii = LOBYTE(kb_altnum);
                 kb_altnum = -1;
                 kb_ticks = 0;           /* stop key repeat */
@@ -837,7 +727,9 @@ void kbd_int(UBYTE scancode)
             if (conterm & 1) {
                 keyclick(KEY_CAPS);
             }
-            shifty &= ~MODE_CAPS;       /* clear bit */
+#if !CONF_WITH_CUIS
+            keyboard_caps_transition(FALSE);
+#endif
             break;
 #endif
         case KEY_HOME:
@@ -852,17 +744,12 @@ void kbd_int(UBYTE scancode)
             if (scancode_only == kb_last_actual)    /* key-up matches last key-down: */
                 kb_ticks = 0;                       /*  stop key repeat */
         }
-        if (arrowkey && (kb_arrowkeys > 0))
-            kb_arrowkeys--;
-        handle_mouse_mode(scancode);    /* exit mouse mode if appropriate */
         return;
     }
 
     /*
      * a key has been pressed
      */
-    if (arrowkey)
-        kb_arrowkeys++;
     modifier = TRUE;
     switch (scancode) {
     case KEY_RSHIFT:
@@ -881,10 +768,8 @@ void kbd_int(UBYTE scancode)
         if (conterm & 1) {
             keyclick(KEY_CAPS);
         }
-#ifdef MACHINE_AMIGA
-        shifty |= MODE_CAPS;    /* set bit */
-#else
-        shifty ^= MODE_CAPS;    /* toggle bit */
+#if !CONF_WITH_CUIS
+        keyboard_caps_transition(TRUE);
 #endif
         break;
     default:
@@ -898,10 +783,13 @@ void kbd_int(UBYTE scancode)
         if (current_keytbl.features&DUAL_KEYBOARD)
             if ((shifty&MODE_SCA) == HOTSWITCH_MODE)
                 kb_switched ^= 0x01;
-        /*
-         * check if an arrow key was already down and, if so, send the appropriate mouse packet
-         */
-        handle_mouse_mode(scancode);
+        return;
+    }
+
+    if (routed) {
+        kb_ticks = 0;
+        kb_altnum = -1;
+        kb_dead = -1;
         return;
     }
 
@@ -938,11 +826,7 @@ void kbd_int(UBYTE scancode)
     kb_last.ascii = ascii;
     kb_last_ikbdsys = kbdvecs.ikbdsys;
 
-    /*
-     * if we're not sending mouse packets, send a real key
-     */
-    if (!mouse_packet[0])
-        push_ikbdiorec(kb_last_key());
+    push_ikbdiorec(kb_last_key());
 }
 
 
@@ -968,6 +852,10 @@ LONG bcostat4(void)
 /* send a byte to the IKBD */
 LONG bconout4(WORD dev, WORD c)
 {
+#if CONF_WITH_PT_LOGIN && CONF_WITH_IKBD_CLOCK
+    if (kproc_effective_uid(run))
+        return EACCDN;
+#endif
     ikbd_writeb((UBYTE)c);
     return 1L;
 }
@@ -987,6 +875,17 @@ void ikbdws(WORD cnt, const UBYTE *ptr)
     {
         ikbd_writeb(*ptr++);
     } while (cnt--);
+}
+
+LONG ikbdws_user(WORD cnt, const UBYTE *ptr)
+{
+#if CONF_WITH_PT_LOGIN && CONF_WITH_IKBD_CLOCK
+    /* A raw IKBD command can set the clock used for account expiry. */
+    if (kproc_effective_uid(run))
+        return EACCDN;
+#endif
+    ikbdws(cnt, ptr);
+    return E_OK;
 }
 
 /* send a byte to the IKBD - for general use */
@@ -1141,7 +1040,6 @@ void kbd_init(void)
     kb_initial = KB_INITIAL;
     kb_repeat = KB_REPEAT;
 
-    kb_arrowkeys = 0;  /* no arrow keys pressed initially */
     kb_dead = -1;      /* not in a dead key sequence */
     kb_altnum = -1;    /* not in an alt-numeric sequence */
     kb_switched = 0;   /* not switched initially */
@@ -1149,8 +1047,6 @@ void kbd_init(void)
     conterm = 7;       /* keyclick, key repeat & system bell on by default */
 
     shifty = 0;        /* initial state of modifiers */
-
-    mouse_packet[0] = 0;    /* not doing mouse emulation */
 
     bioskeys();
 }

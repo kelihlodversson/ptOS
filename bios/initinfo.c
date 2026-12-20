@@ -31,6 +31,8 @@
 #include "blkdev.h"     /* for BLKDEVNUM */
 #include "font.h"
 #include "tosvars.h"
+#include "rootfs.h"
+#include "volumefs.h"
 #include "machine.h"
 #include "processor.h"
 #include "xbiosbind.h"
@@ -50,11 +52,13 @@
 
 #if FULL_INITINFO
 
+#include "boot_logo.h"
+
 #define ESC_ASCII   0x1b
 #define DEL_ASCII   0x7f
 
 #define INFO_LENGTH 40      /* width of info lines (must fit in low-rez) */
-#define LOGO_LENGTH 23      /* must equal length of strings in pTOS logo */
+#define COMPACT_LOGO_ROWS 6 /* console rows reserved for the compact logo */
 
 /*
  * number of lines printed by initinfo() apart from the logo, used to centre
@@ -72,15 +76,6 @@
 #if CONF_WITH_ALT_RAM
 extern LONG total_alt_ram(void); /* in bdos/umem.c */
 #endif
-
-#define LOGO_HEIGHT 6
-static char const logo[LOGO_HEIGHT][LOGO_LENGTH+1] =
-    { "77777777777  777   7777",
-      "        7   7   7 7    ",
-      "1111    7   7   7  777 ",
-      "1   1   7   7   7     7",
-      "1111    7    777  7777 ",
-      "1                      " };
 
 /* Print n spaces */
 static void print_spaces(WORD n)
@@ -103,28 +98,6 @@ static void set_margin(void)
     print_spaces(left_margin);
 }
 
-/* print a line in which each char stands for the background color */
-static void print_art(const char *s)
-{
-    int old = -1;
-    int color;
-
-    set_margin();
-    while(*s) {
-        color = (*s++) & 15;
-        if(color != old) {
-            cprintf("\033c%c", color + 32);
-            old = color;
-        }
-        cprintf(" ");
-    }
-    if(old != 0) {
-        cprintf("\033c ");
-    }
-    cprintf("\r\n");
-}
-
-
 /*
  * display a separator line
  */
@@ -142,6 +115,7 @@ static void set_line(void)
 }
 
 
+#if !CONF_WITH_PT_LOGIN
 /*
  * display a message followed by cr/lf
  */
@@ -151,6 +125,7 @@ static void display_message(const char *s)
     cprintf("%s", s);
     cprintf("\r\n");
 }
+#endif
 
 
 /*
@@ -240,19 +215,24 @@ static void cprint_asctime(void)
 }
 
 /*
- * display the available devices, with the 'dev' device highlighted
+ * Display the selectable system volumes, with the override highlighted.
  */
+static BOOL root_choice(int drive)
+{
+    return drive >= 0 && drive < BLKDEVNUM && drive != ROOTFS_DRIVE &&
+           drive != VOLUMEFS_DRIVE && blkdev_avail(drive);
+}
+
 static void cprint_devices(WORD dev)
 {
     int i;
-    LONG mask;
 
     cprintf("\033k\033j");  /* restore, then resave, current cursor posn */
 
     pair_start(_("GEMDOS drives"));
 
-    for (i = 0, mask = 1L; i < BLKDEVNUM; i++, mask <<= 1) {
-        if (drvbits & mask) {
+    for (i = 0; i < BLKDEVNUM; i++) {
+        if (root_choice(i)) {
             if (i == dev)
                 cprintf("\033p");
             cprintf("%c",'A'+i);
@@ -287,7 +267,7 @@ static void cprintf_bytesize(ULONG bytes)
 /*
  * initinfo - Show initial configuration at startup
  *
- * returns the selected boot device
+ * Returns a system root override, or -1 to use the boot configuration.
  */
 WORD initinfo(ULONG *pshiftbits)
 {
@@ -297,20 +277,27 @@ WORD initinfo(ULONG *pshiftbits)
      * lines each, six 'pair' lines, two messages, a blank line, and the
      * final inverse line.  Define ENABLE_KDEBUG to check the total.
      */
-    int initinfo_height = LOGO_HEIGHT + INITINFO_BASE_HEIGHT;
+    int initinfo_height = INITINFO_BASE_HEIGHT;
+    int logo_rows = COMPACT_LOGO_ROWS;
+    const UBYTE *logo = compact_boot_logo;
+    UWORD logo_width = COMPACT_BOOT_LOGO_WIDTH_BYTES;
+    UWORD logo_height = COMPACT_BOOT_LOGO_HEIGHT;
     int top_margin;
+    UWORD logo_row;
 #ifdef ENABLE_KDEBUG
     int actual_initinfo_height;
 #endif
     int i;
-    WORD olddev, dev = bootdev;
+    WORD olddev, dev = -1;
 #if !defined(MACHINE_PC_X86_64) && !CONF_WITH_PROCESS_ASPACES
     long stramsize = (long)phystop;
 #endif
 #if CONF_WITH_ALT_RAM
     long altramsize = total_alt_ram();
 #endif
+#if !CONF_WITH_PT_LOGIN
     LONG hdd_available = blkdev_avail(HARDDISK_BOOTDEV);
+#endif
     ULONG shiftbits;
 
     /* clear startup message */
@@ -320,15 +307,33 @@ WORD initinfo(ULONG *pshiftbits)
      * If additional info lines are going to be printed in specific cases,
      * then initinfo_height must be adjusted in the same way here.
      */
-#if CONF_WITH_CLI
+#if CONF_WITH_CLI && !CONF_WITH_PT_LOGIN
     initinfo_height += 1;
 #endif
 #if CONF_WITH_ALT_RAM
     if (altramsize > 0)
         initinfo_height += 1;
 #endif
+#if CONF_WITH_PT_LOGIN
+    initinfo_height -= 2;
+#else
     if (hdd_available)
         initinfo_height += 1;
+#endif
+
+    /* Keep the proportional logo full-size when the boot text also fits. */
+    if (v_bas_ad && bios_console.cell_height && SCREEN_WIDTH >= BOOT_LOGO_WIDTH_BYTES) {
+        int full_logo_rows = (BOOT_LOGO_HEIGHT + bios_console.cell_height - 1) /
+                            bios_console.cell_height;
+
+        if (full_logo_rows + initinfo_height <= screen_height) {
+            logo = boot_logo;
+            logo_width = BOOT_LOGO_WIDTH_BYTES;
+            logo_height = BOOT_LOGO_HEIGHT;
+            logo_rows = full_logo_rows;
+        }
+    }
+    initinfo_height += logo_rows;
 
     /* Center the initinfo screen vertically */
     top_margin = (screen_height - initinfo_height) / 2;
@@ -337,12 +342,12 @@ WORD initinfo(ULONG *pshiftbits)
     for (i = 0; i < top_margin; i++)
         cprintf("\r\n");
 
-    /* Centre the logo horizontally */
-    left_margin = (SCREEN_WIDTH-LOGO_LENGTH) / 2;
-
-    /* Now print the pTOS Logo */
-    for (i = 0; i < ARRAY_SIZE(logo); i++)
-        print_art(logo[i]);
+    /* Advance both consoles with blank lines, then paint only the screen. */
+    logo_row = bios_console.row;
+    for (i = 0; i < logo_rows; i++)
+        cprintf("\n");
+    if (bios_console.row == logo_row + logo_rows)
+        console_draw_bitmap(logo, logo_width, logo_height, logo_row, logo_rows);
 
     /* adjust margins for remaining messages to allow more space for translations */
     left_margin = (SCREEN_WIDTH-INFO_LENGTH) / 2;
@@ -350,7 +355,7 @@ WORD initinfo(ULONG *pshiftbits)
     /* Print separator followed by blank line */
     set_line();
 
-    pair_start(_("pTOS Version")); cprintf("%s", version); pair_end();
+    pair_start(_("ptOS Version")); cprintf("%s", version); pair_end();
 
     pair_start(_("CPU type"));
 #ifdef __mcoldfire__
@@ -396,13 +401,15 @@ WORD initinfo(ULONG *pshiftbits)
     /* Print separator followed by blank line */
     set_line();
 
+#if !CONF_WITH_PT_LOGIN
     display_message(_("Hold <Control> to skip AUTO/ACC"));
     if (hdd_available) {
         display_message(_("Hold <Alternate> to skip HDD boot"));
     }
-    display_message(_("Press key 'X' to boot from X:"));
+    display_message(_("Press key 'X' to use X: as root"));
 #if CONF_WITH_CLI
     display_message(_("Press <Esc> to run an early console"));
+#endif
 #endif
     cprintf("\r\n");
 
@@ -422,7 +429,7 @@ WORD initinfo(ULONG *pshiftbits)
     /*
      * pause for a short while, or longer if:
      *  . a Shift key is held down, or
-     *  . the user selects an alternate boot drive
+     *  . the user selects an alternate system root
      *
      * if the user reboots using Ctrl+Alt+Shift+Delete,
      * and keeps the keys pressed for too long, we might see a
@@ -461,6 +468,9 @@ WORD initinfo(ULONG *pshiftbits)
 
         /* if a non-modifier key was pressed, examine it */
         if (bconstat2()) {
+#if CONF_WITH_PT_LOGIN
+            (void)bconin2();
+#else
             int c = LOBYTE(bconin2());
 
             c = toupper(c);
@@ -471,15 +481,17 @@ WORD initinfo(ULONG *pshiftbits)
 #endif
             {
                 c -= 'A';
-                if ((c >= 0) && (c < BLKDEVNUM))
-                    if (blkdev_avail(c))
-                        dev = c;
+                if (c == ROOTFS_DRIVE || c == VOLUMEFS_DRIVE)
+                    continue;
+                if (root_choice(c))
+                    dev = c;
             }
+#endif
         }
         if (dev == olddev)
             break;
         /*
-         * user has changed boot device, so we display it and go round again
+         * The user has changed the root override. Highlight it before exiting.
          */
         cprint_devices(dev);
     }
@@ -508,7 +520,7 @@ WORD initinfo(ULONG *pshiftbits)
     /* we already displayed a startup message */
 
     *pshiftbits = kbshift(-1);
-    return bootdev;
+    return -1;
 }
 
 
@@ -517,5 +529,5 @@ WORD initinfo(ULONG *pshiftbits)
 
 void display_startup_msg(void)
 {
-    cprintf("pTOS Version %s\r\n", version);
+    cprintf("ptOS Version %s\r\n", version);
 }

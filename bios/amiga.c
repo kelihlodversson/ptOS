@@ -596,7 +596,17 @@ UWORD amiga_screen_width;
 UWORD amiga_screen_width_in_bytes;
 UWORD amiga_screen_height;
 const UBYTE *amiga_screenbase;
+ULONG amiga_screenbase_phys;            /* video DMA address used by the VBL handler */
 UWORD *copper_list;
+
+static ULONG amiga_dma_address(const void *addr)
+{
+#if CONF_AMIGA_HIGHER_HALF
+    return addr ? virt_to_phys(addr) : 0;
+#else
+    return (ULONG)(uintptr_t)addr;
+#endif
+}
 
 ULONG amiga_initial_vram_size(void)
 {
@@ -693,8 +703,8 @@ void amiga_screen_init(void)
 {
     amiga_set_videomode(640, 400);
 
-    /* The VBL will update the Copper list below with any new value
-     * of amiga_screenbase, eventually adjusted for interlace.
+    /* The VBL will update the Copper list below with any new physical
+     * screen address, adjusted for interlace.
      * It is *mandatory* to reset BPL1PTH/BPL1PTL on each VBL.
      * It could have been done manually in the VBL interrupt handler, but in
      * that case the display would be wrong when interrupts are turned off.
@@ -708,19 +718,19 @@ void amiga_screen_init(void)
      * handler enough time to update it.
      */
 
-    /* Set up the Copper list (must be in ST-RAM) */
+    /* Set up the Copper list in Chip RAM. */
     copper_list = (UWORD *)balloc_stram(sizeof(UWORD) * 8, FALSE);
     copper_list[0] = 0x0a01; /* Wait line 10 to give time to the VBL routine */
     copper_list[1] = 0xff00; /* Vertical wait only */
     copper_list[2] = 0x0e0; /* BPL1PTH */
-    copper_list[3] = HIWORD(amiga_screenbase);
+    copper_list[3] = HIWORD(amiga_screenbase_phys);
     copper_list[4] = 0x0e2; /* BPL1PTL */
-    copper_list[5] = LOWORD(amiga_screenbase);
+    copper_list[5] = LOWORD(amiga_screenbase_phys);
     copper_list[6] = 0xffff; /* End of      */
     copper_list[7] = 0xfffe; /* Copper list */
 
     /* Initialize the Copper */
-    COP1LCH = copper_list;
+    COP1LCH = (UWORD *)(uintptr_t)amiga_dma_address(copper_list);
     COPJMP1 = 0;
 
     /* Enable VBL interrupt */
@@ -735,6 +745,7 @@ void amiga_setphys(const UBYTE *addr)
 {
     KDEBUG(("amiga_setphys(%p)\n", addr));
     amiga_screenbase = addr;
+    amiga_screenbase_phys = amiga_dma_address(addr);
 }
 
 const UBYTE *amiga_physbase(void)
@@ -1828,14 +1839,7 @@ static WORD amiga_floppy_read_raw_track(void)
 
     KDEBUG(("DMA start...\n"));
 
-    /* Set DMA address */
-#if CONF_AMIGA_HIGHER_HALF
-    /* the buffer is in the kernel image, in the window: the disk DMA takes
-     * the physical address */
-    DSKPTH = (void *)(uintptr_t)virt_to_phys(mfm_track);
-#else
-    DSKPTH = mfm_track;
-#endif
+    DSKPTH = (void *)(uintptr_t)amiga_dma_address(mfm_track);
 
     /* Start DMA read */
     dsklen = DK_DMAEN | (MFM_TRACK_SIZE / 2); /* Read + size in words */

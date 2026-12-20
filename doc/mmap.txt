@@ -31,7 +31,7 @@ Opcodes and native calling convention
 
 FreeMiNT's sys/syscalls.master reserves 0x17e for mmap and 0x17f for munmap,
 without implementing or specifying their arguments. 0x17c is currently
-unassigned there: Mprot at that number is a pTOS extension, not a claim of
+unassigned there: Mprot at that number is a ptOS extension, not a claim of
 an existing FreeMiNT ABI. Maccess retains its existing read/write-access
 query semantics; it never changes permissions.
 
@@ -73,12 +73,14 @@ request outside the bounds returns EIMBA; an unaligned one returns EINVAL.
 
 length must be nonzero and is rounded up to whole pages (4096 initially;
 query Sysconf(SC_PAGE_SIZE)). Arithmetic is bounded before rounding. Mappings
-may use [0x00010000, USER_ALLOC_LIMIT), where USER_ALLOC_LIMIT is the guard
-below the default stack (0x7efff000 with demand paging, 0x7ffbf000 without).
-On m68k, an explicit MAP_FIXED_NOREPLACE request can also use pages from
-0x6000 through 0xffff. The vectors, system variables and kernel stack below
-0x6000 remain supervisor-only. A hint in this interval uses automatic
-placement. Ordinary ELF and Malloc placement still use their usual ranges.
+may use [0, USER_ALLOC_LIMIT) with MAP_FIXED_NOREPLACE on m68k, ARM and
+x32. USER_ALLOC_LIMIT is the guard below the default stack (0x7efff000 with
+demand paging, 0x7ffbf000 without). Address zero requires MAP_PRIVATE and
+MAP_ANONYMOUS. An invalid flag combination at that address returns EINVAL.
+An ordinary hint below 0x10000 uses automatic placement. ELF and Malloc use
+their usual ranges. Fork follows the existing private/COW policy, a shared
+clone shares the existing address space, and exec installs a new address
+space with the null guard.
 The system window [0x08000000, 0x10000000) is reserved, as are the whole
 program image including segment gaps and startup area, pending PE_LOAD
 images, Malloc blocks and the process's current stack and guard. Collision
@@ -86,12 +88,16 @@ with any such reservation returns EACCDN for a fixed request. Checks include
 lazy reservations which have no physical page yet. Ordinary placement first
 tries [0x01000000, 0x0f000000), skipping the system window, then the broader
 range. A high-linked emulator can map private guest RAM at
-0x00010000..0x00ffffff and a native image can occupy 0x41000000. Every process
+0x00000000..0x00ffffff and a native image can occupy 0x41000000. Every process
 owns its reservations and private views. Clean file pages may share physical
-backing; private writes are never visible through a peer's mapping. All returned addresses are positive
-signed GEMDOS longs. Out-of-bounds/oversized ranges return EIMBA, zero length
-EINVAL; exhausted address space, reservation metadata or process limits
-return ENSMEM.
+backing; private writes are never visible through a peer's mapping. A
+successful call returns a nonnegative GEMDOS long, including zero for an exact
+mapping at zero. Callers must check for a negative error. Page zero allows
+direct memory access by compatibility runtimes. Fread and Fwrite require a
+nonzero buffer address for a nonempty transfer and return EIMBA for a buffer
+at address zero, even when the page is mapped. Out-of-bounds or
+oversized ranges return EIMBA. A zero length returns EINVAL. Exhausted
+address space, reservation metadata or process limits return ENSMEM.
 
 Anonymous mappings are lazy, private and zero-filled. Mmap reserves virtual
 address space and kernel metadata, without allocating backing pages or page

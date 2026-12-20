@@ -6,12 +6,17 @@ LONG cdis_service(ULONG operation, ULONG buffer, ULONG bytes, ULONG fd);
 #if CONF_WITH_CDIS_SURFACES
 typedef struct cdis_image CDIS_IMAGE;
 LONG cdis_image_acquire(ULONG fd, CDIS_IMAGE **result);
+struct xfs_file;
+BOOL cdis_image_sample_mapping(const struct xfs_file *file);
 /* Called while the compositor has IRQs masked and owns a bound image. */
 void cdis_image_pin(CDIS_IMAGE *image);
 void cdis_image_unpin(CDIS_IMAGE *image);
 /* Retire bindings deferred by in-progress frames, in task context. */
 void cdis_reap_images(void);
 void cdis_image_release(CDIS_IMAGE *image);
+/* Transfer one reference to task-context cleanup from an IRQ producer. */
+void cdis_image_retire(CDIS_IMAGE *image);
+void cdis_image_size(const CDIS_IMAGE *image, ULONG *width, ULONG *height);
 ULONG cdis_image_revision(CDIS_IMAGE *image);
 BOOL cdis_image_covers(const CDIS_IMAGE *image, ULONG width, ULONG height);
 BOOL cdis_image_is_opaque(const CDIS_IMAGE *image);

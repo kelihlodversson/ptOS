@@ -1,5 +1,6 @@
 /* A GEMDOS directory of mounted volumes. GPL-2.0-or-later. */
 #include "emutos.h"
+#include "rootfs.h"
 #include "fs.h"
 #include "gemerror.h"
 #include "mint_fat.h"
@@ -41,6 +42,13 @@ static const VOLUMEFS_REGISTRATION *registered_name(const char *name)
     return NULL;
 }
 
+const struct ptos_xfs_mount *volumefs_named_mount(const char *name)
+{
+    const VOLUMEFS_REGISTRATION *entry = registered_name(name);
+
+    return entry ? entry->mount : NULL;
+}
+
 static const VOLUMEFS_REGISTRATION *registered_volume(UWORD volume)
 {
     const VOLUMEFS_REGISTRATION *entry;
@@ -66,7 +74,7 @@ LONG volumefs_open_mount(UWORD volume, ULONG generation, XFS_DIRREF *dir)
     if (!volumefs_mount_live(volume,generation)) return E_CHNG;
 #if XFS_BIO_PARTITION_SLOTS
     if (volume <= XFS_BIO_DEVICE_COUNT) {
-        LONG rc = xfs_root(mint_fat_mount(),volume - 1,dir);
+        LONG rc = xfs_root(xfs_block_mount(volume - 1),volume - 1,dir);
 
         if (!rc && !volumefs_mount_live(volume,generation)) {
             xfs_release_directory(dir);
@@ -188,7 +196,7 @@ static void volume_label(WORD device, VOLUME_ENTRY *entry)
 
         entry->generation = xfs_bio_partition_generation(device);
         if (!entry->generation) return;
-        rc = xfs_mount_label(mint_fat_mount(),device,raw,sizeof(raw),&mounted);
+        rc = xfs_mount_label(xfs_block_mount(device),device,raw,sizeof(raw),&mounted);
         if (!mounted || !volumefs_mount_live(device + 1,entry->generation)) return;
 #else
         return;
@@ -200,7 +208,7 @@ static void volume_label(WORD device, VOLUME_ENTRY *entry)
 
 static VOLUME_CATALOG *build_catalog(void)
 {
-    ULONG visible = drvbits & ~(1UL << VOLUMEFS_DRIVE);
+    ULONG visible = drvbits & ~((1UL << VOLUMEFS_DRIVE) | (1UL << ROOTFS_DRIVE));
 #if XFS_BIO_PARTITION_SLOTS
     WORD devices = xfs_bio_device_limit();
 #else
@@ -269,7 +277,8 @@ LONG volumefs_find(const char *name, char *canonical, UWORD *volume, ULONG *gene
         return E_OK;
     }
     if (alias) {
-        if (alias == VOLUMEFS_DRIVE + 1 || !(drvbits & (1UL << (alias - 1)))) return EFILNF;
+        if (alias == VOLUMEFS_DRIVE + 1 || alias == ROOTFS_DRIVE + 1 ||
+            !(drvbits & (1UL << (alias - 1)))) return EFILNF;
         if (!canonical) {
             if (xfs_drive_label(alias - 1,NULL,0,generation)) return EFILNF;
             *volume = alias;
@@ -434,10 +443,16 @@ static long _cdecl volume_free(fcookie *dir, long *geometry)
     return E_OK;
 }
 
+static long _cdecl volume_readlabel(fcookie *dir, char *name, int size)
+{
+    (void)dir;
+    return strlcpy(name,"Volumes",size) < (size_t)size ? E_OK : ERANGE;
+}
+
 static const FILESYS volume_filesys_template = {
     .root = volume_root, .lookup = volume_lookup, .getdev = volume_getdev, .getxattr = volume_stat,
     .opendir = volume_opendir, .readdir = volume_readdir, .rewinddir = volume_rewind,
-    .closedir = volume_closedir, .dfree = volume_free
+    .closedir = volume_closedir, .dfree = volume_free, .readlabel = volume_readlabel
 };
 
 static const struct ptos_xfs_extensions volume_extensions = {

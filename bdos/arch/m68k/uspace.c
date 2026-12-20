@@ -24,10 +24,12 @@
 #include "bdosdefs.h"
 #include "tosvars.h"
 #include "gemerror.h"
+#include "ssystem.h"
 #include "bdosstub.h"
 #include "setjmp.h"
 #include "fs_error.h"
 #include "kproc.h"
+#include "kthread.h"
 #include "kprint.h"
 #include "biosext.h"
 #include "procmem.h"
@@ -52,6 +54,8 @@
 #endif
 #include "psetunimpl.h"
 #include "native_fd_abi.h"
+#include "hosted_runtime.h"
+#include "job_control.h"
 #include "../../../lib/pt-libc/include/mint/dreadents.h"
 #include "fpoll_abi.h"
 #include "unix_socket_abi.h"
@@ -125,13 +129,34 @@ static WORD gemdos_call(SYSCALL_M68K_FRAME *f)
         return 0;
     }
     switch (pw[0]) {
+    case SUPER: required = 3; break;
 #define FILE_WORDS(op, legacy, shape, words) case op: required = words; break;
         GEMDOS_NATIVE_FILE_OPS(FILE_WORDS)
 #undef FILE_WORDS
-    case GEMDOS_FPIPE32: required = 3; break;
+    case GEMDOS_FPIPE32:
+    case GEMDOS_PSETTHREADPTR:
+    case GEMDOS_PGETTHREADPTR: required = 3; break;
+    case GEMDOS_FREADLINK:
+    case GEMDOS_FSTAT64: required = 6; break;
+    case GEMDOS_FFSTAT64:
+    case GEMDOS_PJOBCONTROL:
+    case GEMDOS_TCLOCK_GETTIME64: required = 4; break;
+    case GEMDOS_PSETPGRP: required = 3; break;
+    case GEMDOS_FLINK:
+    case GEMDOS_FSYMLINK:
+    case GEMDOS_FFSTAT64_32:
+    case GEMDOS_TGETTIMEOFDAY:
+    case GEMDOS_TSETTIMEOFDAY:
+    case GEMDOS_PWAKEWORD: required = 5; break;
+    case GEMDOS_PWAITWORD: required = 8; break;
     case GEMDOS_DREADENTS: required = 9; break;
     case GEMDOS_FPOLL: required = 7; break;
     case GEMDOS_FSELECT: required = 8; break;
+#if CONF_WITH_SIGNALS
+    case GEMDOS_TALARM:
+    case GEMDOS_TMALARM: required = 3; break;
+    case GEMDOS_TSETITIMER: required = 10; break;
+#endif
     }
     if (pw[0] >= GEMDOS_FSOCKET32 && pw[0] <= GEMDOS_FSHUTDOWN32)
         required = 1 + 2 * gemdos_socket_arg_count(pw[0] - GEMDOS_FSOCKET32 + GEMDOS_FSOCKET);
@@ -177,6 +202,7 @@ static WORD gemdos_call(SYSCALL_M68K_FRAME *f)
                 saved.user.fpu[1]) { f->d[0] = EINVFN; return pw[0]; }
         }
         saved.mappings.entry = saved.user.frame.pc;
+        saved.mappings.thread_pointer = kthread_user_pointer(ksched_exit_thread(run));
         /* The checked resident window is the least the continuation needs:
          * the 16 bytes ending exactly after the trap's argument words (the
          * function word for Pfork/Pvfork, five words for the Pclone probe),
@@ -208,10 +234,22 @@ static WORD gemdos_call(SYSCALL_M68K_FRAME *f)
     } else if (pw[0] == SUPER) {
         LONG arg = ((LONG)(UWORD)pw[1] << 16) | (UWORD)pw[2];
 
-        f->d[0] = (ULONG)(arg == 1 ? 0L : EACCDN);
+        if (!m68k_virtual_super_trap(f, 1))
+            f->d[0] = (ULONG)(arg == 1 ? 0L : EACCDN);
     } else {
         BOOL missing = FALSE;
-        LONG result = m68k_osif(pw, &missing);
+        LONG result;
+
+        if (pw[0] == GEMDOS_SSYSTEM) {
+            UWORD mode = (UWORD)pw[1];
+
+            if (mode == (UWORD)S_INQUIRE)
+                mode = (UWORD)pw[3];
+            if ((mode == S_GETCOOKIE || mode == S_SETCOOKIE || mode == S_DELCOOKIE) &&
+                m68k_virtual_super_trap(f, 1))
+                return pw[0];
+        }
+        result = m68k_osif(pw, &missing);
         if (missing)
             m68k_trap_miss(f, 1, result);
         else
@@ -233,13 +271,15 @@ static void signal_syscall_return(SYSCALL_M68K_FRAME *frame, BOOL returning)
     VADDR handler, stack, bridge;
     ULONG signal;
 
-    if (!ksignal_backend_ready() || frame->format != 0x84 || (frame->sr & 0x2000))
+    if (!ksignal_backend_ready() || (frame->format != 0x84 && frame->format != 0xb4) ||
+        (frame->sr & 0x2000))
         return;
     if (returning && frame->d[0] == E_OK && ksignal_restore(frame->pc, &image)) {
         memcpy(frame, &image.frame, sizeof(*frame));
         if (fputype)
             m68k_fpu_restore_complete(image.fpu);
     }
+    ksched_job_checkpoint();
     if (!ksignal_pending(ksched_exit_thread(run)))
         return;
     memcpy(&image.frame, frame, sizeof(*frame));
@@ -275,7 +315,8 @@ static LONG deliver_unimpl(SYSCALL_M68K_FRAME *f, UWORD trap_class, ULONG contin
         continuation < 2 || continuation >= USER_VA_LIMIT)
         return EIMBA;
     stack = f->usp - sizeof(continuation);
-    reserved_end = continuation + (trap_class >= PTOS_LINE_F_FIRST ? M68K_MAX_INSN_BYTES : 2);
+    reserved_end = continuation +
+        (trap_class >= PTOS_LINE_F_FIRST && trap_class <= PTOS_LINE_F_LAST ? M68K_MAX_INSN_BYTES : 2);
     /* A legacy writable code page can coincide with the proposed stack.
      * Leave room for all native extension words and the next instruction
      * word for Line-F, whose length is intentionally decoded in userspace. */
@@ -311,6 +352,16 @@ void m68k_trap_miss(SYSCALL_M68K_FRAME *f, UWORD trap, LONG ordinary)
 
     if (error)
         f->d[0] = error == EINVFN ? ordinary : error;
+}
+
+BOOL m68k_virtual_super_trap(SYSCALL_M68K_FRAME *f, UWORD trap)
+{
+    LONG error = deliver_unimpl(f, PTOS_TRAP_VIRTUAL_SUPER, f->pc, 0x4e40 + trap);
+    if (error == EINVFN)
+        return FALSE;
+    if (error)
+        f->d[0] = error;
+    return TRUE;
 }
 
 static BOOL user_instruction_word(ULONG pc, UWORD *instruction)
@@ -370,6 +421,10 @@ BOOL m68k_user_trap(SYSCALL_M68K_FRAME *f)
     trap = vector / 4 - 32;
     if (trap == 13 || trap == 14) {
         m68k_user_biosxbios(f, trap);
+#if CONF_WITH_SIGNALS
+        if (trap == 13)
+            signal_syscall_return(f, FALSE);
+#endif
     } else if (trap == 1) {
         WORD fn = gemdos_call(f);
 #if CONF_WITH_USER_CALLBACKS
@@ -509,7 +564,7 @@ BOOL proc_defer_observer(PD *pd, KPROC *observer)
     return TRUE;
 }
 
-BOOL proc_defer_exit(PD *pd, UWORD status, BOOL resident, ULONG resident_len)
+BOOL proc_defer_exit(PD *pd, UWORD *status, BOOL resident, ULONG resident_len)
 {
     struct uspace_launch *launch = get_uspace_launch();
     KPROC *process;
@@ -534,12 +589,12 @@ BOOL proc_defer_exit(PD *pd, UWORD status, BOOL resident, ULONG resident_len)
     }
 #endif
     thread = ksched_exit_thread(pd);
-    if (!kproc_prepare_thread_exit_handoff(process, thread, &final)) {
+    if (!kproc_prepare_thread_exit_handoff(process, thread, &final, status)) {
         kproc_release(process);
         return FALSE;
     }
     launch->exit_final = final;
-    launch->exit_status = status;
+    launch->exit_status = *status;
     launch->exit_resident = resident;
     launch->exit_resident_len = resident_len;
     launch->exit_process = process;

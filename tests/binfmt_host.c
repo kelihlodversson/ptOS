@@ -243,9 +243,74 @@ static void chained_arguments(void)
     assert(binfmt_arguments(env, input_tail, redirects, BINFMT_DEPTH + 1, storage, tail) == EINVAL);
 }
 
+static void filesystem_defaults(void)
+{
+    parse("[fat]\nUID=1201\ngid=1202\nfile_mode=0750\ndir_mode=1771\nuid=1\n"
+          "[ramfs]\nuid=1230\ngid=1231\nfile_mode=0754\ndir_mode=0750\nroot_mode=1777\n"
+          "[fat]\nroot_mode=777\n[ramfs]\nfile_mode=0890\n");
+    assert(registry.fat.present == (FS_DEFAULT_UID | FS_DEFAULT_GID | FS_DEFAULT_FILE_MODE | FS_DEFAULT_DIR_MODE));
+    assert(registry.fat.uid == 1201 && registry.fat.gid == 1202 &&
+           registry.fat.file_mode == 0750 && registry.fat.dir_mode == 01771);
+    assert(registry.ramfs.present == (registry.fat.present | FS_DEFAULT_ROOT_MODE));
+    assert(registry.ramfs.uid == 1230 && registry.ramfs.gid == 1231 &&
+           registry.ramfs.file_mode == 0754 && registry.ramfs.dir_mode == 0750 && registry.ramfs.root_mode == 01777);
+    assert(!registry.count && reports == 3);
+    parse("[fat]\nuid=65536\nfile_mode=1780\ndir_mode=2777\n[ramfs]\nroot_mode=4777\n");
+    assert(!registry.fat.present && !registry.ramfs.present && reports == 4);
+}
+
+static void system_root_settings(void)
+{
+    static const UBYTE uuid[16] = {0x55,0x0e,0x84,0x00,0xe2,0x9b,0x41,0xd4,
+                                   0xa7,0x16,0x44,0x66,0x55,0x44,0x00,0x00};
+
+    parse("[filesystem]\nFSROOT = UUID:550E8400-E29B-41D4-A716-446655440000\nroot_fallback=boot\n");
+    assert(!reports && registry.root.specified && registry.root.fallback && !registry.root.invalid);
+    assert(!memcmp(registry.root.uuid,uuid,sizeof(uuid)));
+    parse("[filesystem]\nroot_fallback=none\nroot_fallback=boot\n");
+    assert(reports == 1 && registry.root.invalid);
+    parse("[filesystem]\nfsroot=uuid:00000000-0000-0000-0000-000000000000\n");
+    assert(reports == 1 && registry.root.invalid && !registry.root.specified);
+    parse("[filesystem]\nfsroot=uuid:550e8400_e29b-41d4-a716-446655440000\n");
+    assert(reports == 1 && registry.root.invalid && !registry.root.specified);
+    parse("[filesystem]\nfsrot=uuid:550e8400-e29b-41d4-a716-446655440000\n");
+    assert(reports == 1 && registry.root.invalid && !registry.root.specified);
+    parse("[filesystem\nfsroot=uuid:550e8400-e29b-41d4-a716-446655440000\n");
+    assert(reports == 2 && registry.root.invalid && !registry.root.specified);
+    parse("[filesystem] extra\n");
+    assert(reports == 1 && registry.root.invalid);
+}
+
+static void mounts(void)
+{
+    const PTOS_MOUNT_CONFIG *mount = &registry.mounts[0];
+
+    parse("[mount:ram-disk]\r\nsource=V:\\ram\ntype=ramfs\n"
+          "target=u:/TMP\\./Data/\noptions=ro, cache=fixed\nrequired=no\n"
+          "[mount:dev]\ntype=devfs\ntarget=U:/dev\n");
+    assert(!reports && registry.mount_count == 2 && !mount->invalid);
+    assert(!strcmp(mount->target, "U:/TMP/Data") && !strcmp(mount->source, "V:/ram"));
+    assert(mount->type == XFS_JUNCTION_RAMFS && mount->readonly && !mount->required);
+    assert(!strcmp(mount->options, "cache=fixed") && registry.mounts[1].required);
+    parse("[mount:data]\nsource=uuid:550e8400-e29b-41d4-a716-446655440000\ntarget=U:/Data\n");
+    assert(!reports && mount->by_uuid && mount->uuid[0] == 0x55);
+    parse("[mount:x]\nsource=ROOT\ntarget=U:/x\noptions=ro,rw\nrequired=no\n");
+    assert(reports && mount->invalid && !mount->required);
+    parse("[mount:x]\nsource=BOOT\ntarget=U:/x\noptions=noexec\n");
+    assert(reports && mount->invalid);
+    parse("[mount:x]\nsource=V:/ram\ntarget=C:/tmp\n");
+    assert(reports && mount->invalid);
+    parse("[mount:x]\nsource=U:/../bad\ntarget=U:/tmp\n");
+    assert(reports && mount->invalid);
+    parse("[mount:x]\nsource=ROOT\ntarget=U:/x\n[mount:X]\nsource=ROOT\ntarget=U:/y\n");
+    assert(reports && registry.mounts_invalid && registry.mount_count == 1);
+}
+
 int main(void)
 {
-    rules(); shebangs(); arguments(); chained_arguments();
-    puts("binfmt parser and arguments: PASS");
+    rules(); shebangs(); arguments(); chained_arguments(); filesystem_defaults();
+    system_root_settings();
+    mounts();
+    puts("PTOS.INI parser, system root, mounts, filesystem defaults and interpreter arguments: PASS");
     return 0;
 }

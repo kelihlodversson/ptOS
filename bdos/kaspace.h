@@ -12,6 +12,9 @@ typedef struct kaspace_lease KASPACE_LEASE;
  * materialize through the ordinary owner and validate resident rights. */
 LONG kaspace_copy_begin(KASPACE *,VADDR,VADDR,BOOL,KASPACE_LEASE **);
 BOOL kaspace_copy_valid(const KASPACE_LEASE *);
+/* Keep the address mapped after a checked read, while allowing another
+ * thread to split its COW backing. The lease is no longer a copy permit. */
+BOOL kaspace_copy_hold_mapping(KASPACE_LEASE *);
 #if CONF_WITH_PREEMPTION
 /* Reserve ordinary lease storage before publication. Activation/parking only
  * link/unlink this same ledger record, with no allocation, destruction or user
@@ -210,6 +213,10 @@ LONG kaspace_mmap_insert_image(KASPACE *space, VADDR address, VADDR bytes,
                                UWORD prot, FILE_BACKING *backing, ULONG offset);
 /* Return the logical protection of a reservation without faulting it in. */
 BOOL kaspace_mmap_protection(KASPACE *space, UQUAD address, UWORD *protection);
+#if ARCH_M68K
+/* Identify an unbound mmap range starting in region, with the space held. */
+UQUAD kaspace_unbound_mmap_identity(KASPACE *space, const MMAP_REGION *region, VADDR end);
+#endif
 /* Shutdown drops file mappings from every live space, including spaces with
  * no remaining process. The registry itself holds no ownership references. */
 void kaspace_shutdown_file_mappings(void);

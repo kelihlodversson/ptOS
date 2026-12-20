@@ -24,11 +24,39 @@
 #define MAP_ANONYMOUS       0x20
 
 #define MM_PAGE             4096L
+#define MM_LOW_WORD         0x174UL
 
 #if defined(__mc68000__) || defined(__arm__) || defined(__x86_64__)
 
 #define MM_UNUSED __attribute__((unused))
 #define MM_NOINLINE __attribute__((noinline))
+
+/* Test a word inside page zero. The m68k case also verifies legacy
+ * absolute-short addressing. */
+static MM_UNUSED unsigned short mm_read_low_word(void)
+{
+#ifdef __m68k__
+    unsigned short value;
+
+    __asm__ volatile ("move.w 0x174.w,%0" : "=d" (value) : : "cc", "memory");
+    return value;
+#else
+    volatile unsigned long address = MM_LOW_WORD;
+
+    return *(volatile unsigned short *)address;
+#endif
+}
+
+static MM_UNUSED void mm_write_low_word(unsigned short value)
+{
+#ifdef __m68k__
+    __asm__ volatile ("move.w %0,0x174.w" : : "d" (value) : "cc", "memory");
+#else
+    volatile unsigned long address = MM_LOW_WORD;
+
+    *(volatile unsigned short *)address = value;
+#endif
+}
 
 static MM_NOINLINE MM_UNUSED long sys6(long fn, long a1, long a2, long a3, long a4, long a5, long a6)
 {

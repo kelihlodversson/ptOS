@@ -23,12 +23,14 @@
 #include "biosext.h"
 #include "bios.h"
 #include "shells.h"
+#include "rootfs.h"
 #include "../bdos/bdosstub.h"
 #if CONF_WITH_PEXECVE
 #include "../lib/ldso/startup.h"
 #endif
 #if CONF_WITH_BINFMT
 #include "../bdos/binfmt.h"
+#include "../fs/mint_fat.h"
 #endif
 #include "bdosbind.h"
 #include "directory.h"
@@ -36,9 +38,16 @@
 #include "ram_xfs.h"
 #endif
 #if CONF_WITH_VOLUMEFS
+#include "devfs.h"
+#include "procfs.h"
 #include "volumefs.h"
 #endif
 #include "ksched.h"
+#if CONF_WITH_PT_LOGIN
+#include "../bdos/kproc.h"
+#include "../fs/xfs.h"
+#include "shutdown.h"
+#endif
 #if CONF_WITH_REGRESSION_TESTS
 #include "../tests/first_anchor/contract.h"
 #if CONF_WITH_X86_64_MEMTEST || CONF_WITH_EXIT_HANDOFF_TEST || CONF_WITH_PRIVATE_CLONE_TEST
@@ -115,7 +124,7 @@ extern void x86_64_memtest_run(void);
 #define ENABLE_RESET_RESIDENT 0 /* enable to run "reset-resident" code (see below) */
 
 #define ENV_SIZE    24          /* sufficient for PATH=^X:\^LANG=xx^^ (^=nul byte) */
-#define DEF_PATH    "A:\\"      /* default value for path */
+#define DEF_PATH    "U:\\"      /* default value for path */
 
 static char default_env[ENV_SIZE];  /* default environment area */
 #if CONF_WITH_PEXECVE
@@ -321,7 +330,7 @@ extern PFVOID vbl_list[8]; /* Default array for vblqueue */
 #if CONF_WITH_CLI || (CONF_WITH_CUIS && CONF_EXTERNAL_DESK)
 /*
  * The shell of an image without the AES is a program, loaded from the root
- * directory of the boot drive like any other: EmuCON (cli/Makefile), or the
+ * directory of the system drive like any other: EmuCON (cli/Makefile), or the
  * first of the others that shells.h lists that is there.  It is no part of
  * this image.  It returns here when the user leaves it.
  */
@@ -339,14 +348,13 @@ static LONG try_shell(const char *path, void *env)
 #if CONF_WITH_CLI
 static void start_external_cli(char *env)
 {
-    char path[SHELL_PATH_SIZE], drives[12];
+    char path[SHELL_PATH_SIZE];
     const char *const *n;
     LONG rc = shell_start(shell_names_cli, try_shell, env, path);
 
     if (rc == EFILNF || rc == EPTHNF)
     {
-        shell_drives(drives);
-        kcprintf("EmuCON: no shell found in the root directory of %s. Tried:\n", drives);
+        kcprintf("EmuCON: no shell found in U:\\. Tried:\n");
         for (n = shell_names_cli; *n; n++)
             kcprintf("  %s\n", *n);
     }
@@ -773,6 +781,8 @@ static void bios_init(void)
     ram_xfs_init();
 #endif
 #if CONF_WITH_VOLUMEFS
+    procfs_init();
+    devfs_init();
     volumefs_init();
 #if CONF_WITH_XFS_BIO_TEST
     xfs_volume_test_init();
@@ -783,16 +793,18 @@ static void bios_init(void)
     swv_vec = os_header.reseth; /* reset system on monitor change & jump to _main */
     vblsem = 1;
 
-#if CONF_WITH_CARTRIDGE
+#if CONF_WITH_CARTRIDGE && !CONF_WITH_PT_LOGIN
     /* Type 3 cartridge applications run before the boot disk. */
     KDEBUG(("run_cartridge_applications(3)\n"));
     run_cartridge_applications(3);
     KDEBUG(("after run_cartridge_applications()\n"));
 #endif
 
+#if !CONF_WITH_PT_LOGIN
     /* Boot hard disks */
     KDEBUG(("disk_try_dmaboot()\n"));
     disk_try_dmaboot();
+#endif
 
     KDEBUG(("bios_init() end\n"));
 }
@@ -834,7 +846,6 @@ static void init_default_environment(void)
     strcpy(p,PATH_ENV);
     p += sizeof(PATH_ENV);              /* point to first byte of path string */
     strcpy(p,DEF_PATH);
-    *p += bootdev;                      /* fix up drive letter */
 #if CONF_WITH_PEXECVE
     strcpy(boot_path, PATH_ENV);
     strcpy(boot_path + sizeof(PATH_ENV) - 1, p);
@@ -1025,10 +1036,10 @@ static void autoexec(void)
     if (bootflags & BOOTFLAG_SKIP_AUTO_ACC)
         return;
 
-    if(!blkdev_avail(bootdev))          /* check, if bootdev available */
+    if (!xfs_system_root_present())
         return;
 
-    directory_visit_files("\\AUTO", run_auto_program);
+    directory_visit_files("U:\\AUTO", run_auto_program);
 }
 
 #if CONF_WITH_SHUTDOWN
@@ -1070,6 +1081,24 @@ BOOL can_shutdown(void)
 
 #endif /* CONF_WITH_SHUTDOWN */
 
+#if CONF_WITH_ROM_DATA_TEST
+static volatile ULONG rom_data_probe = 0x1820a55aUL;
+
+static void rom_data_test(void)
+{
+    if (rom_data_probe != 0x1820a55aUL)
+        panic("ROM data initializer missing");
+    if (FIRST_BOOT) {
+        rom_data_probe = ~0x1820a55aUL;
+        if (rom_data_probe != (ULONG)~0x1820a55aUL)
+            panic("ROM data is not writable");
+        kcprintf("ROM data cold boot: PASS, restarting\n");
+        warm_reset();
+    }
+    kcprintf("ROM data warm reset: PASS\n");
+}
+#endif
+
 /*
  * biosmain - c part of the bios init code
  *
@@ -1081,6 +1110,9 @@ void biosmain(void)
 {
     BOOL show_initinfo;         /* TRUE if welcome screen must be displayed */
     ULONG shiftbits;
+    WORD root_override = -1;
+    WORD firmware_boot;
+    LONG root_status;
 
     bios_init();                /* Initialize the BIOS */
 
@@ -1089,14 +1121,23 @@ void biosmain(void)
      * File steem/code/emulator.cpp, function intercept_bios(). */
     Drvmap();
 
-    /*
-     * if it's not the first boot, we use the existing bootdev.
-     * this allows a boot device that was selected via the welcome
-     * screen to persist across warm boots.
-     */
+#if CONF_WITH_PT_LOGIN
+    /* Boot the administrator's system disk on both cold and warm starts. */
+    bootdev = default_bootdev = DEFAULT_BOOTDEV;
+#else
     default_bootdev = blkdev_avail(DEFAULT_BOOTDEV) ? DEFAULT_BOOTDEV : FLOPPY_BOOTDEV;
     if (FIRST_BOOT)
         bootdev = default_bootdev;
+#endif
+    firmware_boot = boot_firmware_device();
+    if (firmware_boot >= 0 && firmware_boot < BLKDEVNUM)
+        bootdev = firmware_boot;
+    if (firmware_boot < 0 && firmware_boot != EDRIVE)
+        kcprintf("BOOT: cannot identify the firmware partition (%d)\n",firmware_boot);
+
+#if CONF_WITH_ROM_DATA_TEST
+    rom_data_test();
+#endif
 
 #if INITINFO_DURATION == 0
     show_initinfo = FALSE;
@@ -1107,31 +1148,84 @@ void biosmain(void)
 #endif
 
     if (show_initinfo)
-        bootdev = initinfo(&shiftbits); /* show the welcome screen */
+        root_override = initinfo(&shiftbits);
     else
         shiftbits = kbshift(-1);
 
     KDEBUG(("bootdev = %d\n", bootdev));
 
-    if (shiftbits & MODE_ALT)
+    if (shiftbits & MODE_ALT) {
         bootflags |= BOOTFLAG_SKIP_HDD_BOOT;
+#if !CONF_WITH_PT_LOGIN
+        root_override = FLOPPY_BOOTDEV;
+#endif
+    }
 
     if (shiftbits & MODE_CTRL)
         bootflags |= BOOTFLAG_SKIP_AUTO_ACC;
 
     KDEBUG(("bootflags = 0x%02x\n", bootflags));
 
-#if CONF_WITH_BOOT_SECTOR
+#if CONF_WITH_BOOT_SECTOR && !CONF_WITH_PT_LOGIN
     /* boot eventually from a block device (floppy or harddisk) */
     blkdev_boot();
 #endif
 
-    Dsetdrv(bootdev);           /* Set boot drive */
-    init_default_environment(); /* Build default environment string */
 #if CONF_WITH_BINFMT
-    binfmt_boot_init();         /* before early CLI, AUTO or any user program */
+    {
+        WORD boot_volume = firmware_boot == EDRIVE ? bootdev : firmware_boot;
+
+#if CONF_WITH_PT_LOGIN
+        mint_fat_protect_boot_volume(boot_volume);
+#endif
+        binfmt_boot_init(boot_volume,firmware_boot != EDRIVE || CONF_WITH_PT_LOGIN);
+    }
+    mint_fat_configure(binfmt_fs_defaults(FALSE));
+#if CONF_WITH_RAMFS
+    ram_xfs_configure(binfmt_fs_defaults(TRUE));
+#endif
+    root_status = binfmt_bind_system_root(root_override,CONF_WITH_PT_LOGIN);
+#else
+    if (root_override >= 0)
+        root_status = xfs_bind_root_alias(root_override,FALSE);
+    else if (firmware_boot < 0 && firmware_boot != EDRIVE)
+        root_status = firmware_boot;
+    else if (firmware_boot >= BLKDEVNUM &&
+             (bootdev < 0 || bootdev >= BLKDEVNUM || !blkdev_avail(bootdev)))
+        root_status = xfs_bind_system_root(firmware_boot,FALSE,NULL);
+    else
+        root_status = xfs_bind_root_alias(bootdev,FALSE);
+#endif
+    if (root_status < 0) {
+        kcprintf("System root: cannot mount U: (%ld)\n",(long)root_status);
+        goto halt_system;
+    }
+    Dsetdrv(ROOTFS_DRIVE);
+    init_default_environment();
+#if CONF_WITH_PT_LOGIN
+    {
+        GEMDOS_STAT64 info;
+        LONG result = xfs_do_stat64("U:\\",FALSE,&info);
+
+        if (result < 0) {
+            kcprintf("pt/login: cannot mount the ext2 system drive (%ld)\n", (long)result);
+            goto halt_system;
+        }
+        if (info.uid || (info.mode & 0022)) {
+            kcprintf("pt/login: the system root must be owned by root and protected from other writers\n");
+            goto halt_system;
+        }
+    }
 #endif
 
+
+#if CONF_WITH_BINFMT
+    root_status = binfmt_mount_system_directories();
+    if (root_status < 0) {
+        kcprintf("System root: cannot configure mounts on U: (%ld)\n", (long)root_status);
+        goto halt_system;
+    }
+#endif
 
 #if CONF_WITH_CDIS_SURFACES
     cdis_console_start();
@@ -1143,6 +1237,15 @@ void biosmain(void)
 
 #if ENABLE_RESET_RESIDENT
     run_reset_resident();       /* see comments above */
+#endif
+
+#if CONF_WITH_PT_LOGIN
+    {
+        LONG result = boot_exec_vectors(PE_LOADGO, "U:\\LOGIN.APP", 0, TRUE);
+
+        kcprintf("pt/login: session ended (%ld)\n", (long)result);
+    }
+    goto halt_system;
 #endif
 
 #if CONF_WITH_CLI
@@ -1161,7 +1264,7 @@ void biosmain(void)
          * Pexec a program called COMMAND.PRG
          * like Atari TOS, it inherits an empty environment
          */
-        boot_exec(PE_LOADGO, "COMMAND.PRG", 0);
+        boot_exec(PE_LOADGO, "U:\\COMMAND.PRG", 0);
     }
 #if CONF_EXTERNAL_DESK || CONF_WITH_CLI
     else {
@@ -1177,6 +1280,10 @@ void biosmain(void)
     }
 #endif
 
+halt_system:
+#if CONF_WITH_PT_LOGIN
+    xshutdown(SHUT_POWER);
+#endif
 #if CONF_WITH_SHUTDOWN
     /* try to shutdown the machine / close the emulator */
     shutdown();
@@ -1245,12 +1352,23 @@ LONG bconstat(WORD handle)        /* GEMBIOS character_input_status */
     return 0L;
 }
 
-#if DBGBIOS
+static BOOL redirected_console(BIOS_CONSOLE_OPERATION operation, WORD *device, WORD data, LONG *result)
+{
+    if (!gemdos_bios_console(operation, device, data, result))
+        return FALSE;
+    /* The transfer has released its pins and restored the disk-error target. */
+    ksched_cancel_point();
+    return TRUE;
+}
+
 static LONG bios_1(WORD handle)
 {
+    LONG result;
+
+    if (redirected_console(BIOS_CON_INPUT_STATUS, &handle, 0, &result))
+        return result;
     return bconstat(handle);
 }
-#endif
 
 /**
  * bconin  - Get character from device
@@ -1289,12 +1407,14 @@ LONG bconin(WORD handle)
     return 0L;
 }
 
-#if DBGBIOS
 static LONG bios_2(WORD handle)
 {
+    LONG result;
+
+    if (redirected_console(BIOS_CON_INPUT, &handle, 0, &result))
+        return result;
     return bconin(handle);
 }
-#endif
 
 /**
  * bconout  - Print character to output device
@@ -1322,12 +1442,14 @@ LONG bconout(WORD handle, WORD what)
     return 0L;
 }
 
-#if DBGBIOS
 static LONG bios_3(WORD handle, WORD what)
 {
+    LONG result;
+
+    if (redirected_console(BIOS_CON_OUTPUT, &handle, what, &result))
+        return result;
     return bconout(handle, what);
 }
-#endif
 
 #if CONF_SERIAL_CONSOLE_ANSI
 /* Output a string via bconout() */
@@ -1354,8 +1476,19 @@ void bconout_str(WORD handle, const char* str)
  * drive = drive #: 0 = A:, 1 = B:, etc
  */
 
+#if CONF_WITH_PT_LOGIN
+BOOL bios_raw_disk_allowed(void)
+{
+    return kproc_effective_uid(run) == 0;
+}
+#endif
+
 LONG lrwabs(WORD r_w, UBYTE *adr, WORD numb, WORD first, WORD drive, LONG lfirst)
 {
+#if CONF_WITH_PT_LOGIN
+    if (!bios_raw_disk_allowed())
+        return EACCDN;
+#endif
 #if CONF_WITH_NATIVE_ABI
     /*
      * (long)adr, not (LONG)adr: on ARM/x86-64, protect_wlwwwl()'s matching
@@ -1412,7 +1545,7 @@ static LONG bios_4(WORD r_w, UBYTE *adr, WORD numb, WORD first, WORD drive, LONG
  * are genuine C function pointers (real 64-bit ones on x86-64's LP64),
  * and num values 0x100-0x102 round-trip a caller's vector through them
  * directly (see that path's own comment below) rather than through the
- * fixed-32-bit-per-slot low-memory table the num=0x21/0x22 (etc.) path
+ * fixed-32-bit-per-slot table the num=0x21/0x22 (etc.) path
  * below still uses -- a LONG parameter/return here silently truncated
  * any higher-half caller (e.g. bdosmain.c's own
  * Setexc(0x21, (long)enter)) before it ever reached etv_timer's own
@@ -1420,7 +1553,7 @@ static LONG bios_4(WORD r_w, UBYTE *adr, WORD numb, WORD first, WORD drive, LONG
  * width.
  *
  * The `addr = (LONG *)(4L * num)` path below is NOT similarly widened,
- * deliberately: that low-memory table is fundamentally 32-bit-per-slot
+ * deliberately: the compatibility table is fundamentally 32-bit-per-slot
  * by historical (m68k) ABI convention, unrelated to this arch's own
  * pointer width, and widening the slot itself would be a much larger
  * change than this function's own parameter type. See kelihlodversson/
@@ -1430,7 +1563,11 @@ static LONG bios_4(WORD r_w, UBYTE *adr, WORD numb, WORD first, WORD drive, LONG
 long setexc(WORD num, long vector)
 {
     long oldvector;
-    LONG *addr;
+#if ARCH_M68K && CONF_WITH_PROCESS_ASPACES
+    volatile PFVOID *addr;
+#else
+    volatile LONG *addr;
+#endif
 
     /*
      * vecnum 0x100-0x102 (etv_timer/etv_critic/etv_term) are not raw CPU
@@ -1465,18 +1602,31 @@ long setexc(WORD num, long vector)
         return oldvector;
     }
 
-#ifdef __arm__
+#if ARCH_M68K && CONF_WITH_PROCESS_ASPACES
+    if ((UWORD)num >= ARRAY_SIZE(m68k_vectors))
+        return EINVAL;
+    addr = &m68k_vectors[num];
+    oldvector = (long)*addr;
+    if (vector != -1)
+        *addr = (PFVOID)vector;
+#else
+# if ARCH_X86_64
+    if ((UWORD)num >= ARRAY_SIZE(x86_64_tos_vectors))
+        return EINVAL;
+    addr = &x86_64_tos_vectors[num];
+# elif defined(__arm__)
     /* the emulated vector table is not at address 0 everywhere
      * (CONF_WITH_HIGHER_HALF) */
-    addr = (LONG *) vector_address(4L * num);
-#else
+    addr = (volatile LONG *) vector_address(4L * num);
+# else
     addr = (LONG *) (4L * num);
-#endif
+# endif
     oldvector = *addr;
 
     if(vector != -1) {
         *addr = (LONG)vector;
     }
+#endif
     return oldvector;
 }
 
@@ -1563,12 +1713,14 @@ LONG bcostat(WORD handle)       /* GEMBIOS character_output_status */
     return 0L;
 }
 
-#if DBGBIOS
 static LONG bios_8(WORD handle)
 {
+    LONG result;
+
+    if (redirected_console(BIOS_CON_OUTPUT_STATUS, &handle, 0, &result))
+        return result;
     return bcostat(handle);
 }
-#endif
 
 
 
@@ -1662,9 +1814,9 @@ static LONG wrap_getmpb(WORD *pw)
     getmpb((MPB *)PWLONG(pw, 0));
     return 0;
 }
-static LONG wrap_bconstat(WORD *pw) { return bconstat(pw[0]); }
-static LONG wrap_bconin(WORD *pw) { return bconin(pw[0]); }
-static LONG wrap_bconout(WORD *pw) { return bconout(pw[0], pw[1]); }
+static LONG wrap_bios_1(WORD *pw) { return bios_1(pw[0]); }
+static LONG wrap_bios_2(WORD *pw) { return bios_2(pw[0]); }
+static LONG wrap_bios_3(WORD *pw) { return bios_3(pw[0], pw[1]); }
 static LONG wrap_lrwabs(WORD *pw)
 {
     return lrwabs(pw[0], (UBYTE *)PWLONG(pw, 1), pw[3], pw[4], pw[5],
@@ -1672,7 +1824,7 @@ static LONG wrap_lrwabs(WORD *pw)
 }
 static LONG wrap_setexc(WORD *pw) { return setexc(pw[0], PWLONG(pw, 1)); }
 static LONG wrap_getbpb(WORD *pw) { return getbpb(pw[0]); }
-static LONG wrap_bcostat(WORD *pw) { return bcostat(pw[0]); }
+static LONG wrap_bios_8(WORD *pw) { return bios_8(pw[0]); }
 static LONG wrap_mediach(WORD *pw) { return mediach(pw[0]); }
 static LONG wrap_kbshift(WORD *pw) { return kbshift(pw[0]); }
 /* tickcal() and drvmap() take no arguments, so need no shim, but are
@@ -1693,9 +1845,6 @@ static LONG wrap_drvmap(WORD *pw) { UNUSED(pw); return drvmap(); }
  * expect -- so give them the same pw[]-decoding treatment here.
  */
 static LONG wrap_bios_0(WORD *pw) { bios_0((MPB *)PWLONG(pw, 0)); return 0; }
-static LONG wrap_bios_1(WORD *pw) { return bios_1(pw[0]); }
-static LONG wrap_bios_2(WORD *pw) { return bios_2(pw[0]); }
-static LONG wrap_bios_3(WORD *pw) { return bios_3(pw[0], pw[1]); }
 static LONG wrap_bios_4(WORD *pw)
 {
     return bios_4(pw[0], (UBYTE *)PWLONG(pw, 1), pw[3], pw[4], pw[5],
@@ -1704,7 +1853,6 @@ static LONG wrap_bios_4(WORD *pw)
 static LONG wrap_bios_5(WORD *pw) { return bios_5(pw[0], PWLONG(pw, 1)); }
 static LONG wrap_bios_6(WORD *pw) { UNUSED(pw); return bios_6(); }
 static LONG wrap_bios_7(WORD *pw) { return bios_7(pw[0]); }
-static LONG wrap_bios_8(WORD *pw) { return bios_8(pw[0]); }
 static LONG wrap_bios_9(WORD *pw) { return bios_9(pw[0]); }
 static LONG wrap_bios_a(WORD *pw) { UNUSED(pw); return bios_a(); }
 static LONG wrap_bios_b(WORD *pw) { return bios_b(pw[0]); }
@@ -1727,9 +1875,9 @@ static LONG wrap_bios_b(WORD *pw) { return bios_b(pw[0]); }
 
 const PFLONG bios_vecs[] = {
     VEC(bios_0, getmpb),
-    VEC(bios_1, bconstat),
-    VEC(bios_2, bconin),
-    VEC(bios_3, bconout),
+    VEC(bios_1, bios_1),
+    VEC(bios_2, bios_2),
+    VEC(bios_3, bios_3),
 #if CONF_WITH_NATIVE_ABI
     (PFLONG) bios_4_arm,
 #else
@@ -1738,7 +1886,7 @@ const PFLONG bios_vecs[] = {
     VEC(bios_5, setexc),
     VEC(bios_6, tickcal),
     VEC(bios_7, getbpb),
-    VEC(bios_8, bcostat),
+    VEC(bios_8, bios_8),
     VEC(bios_9, mediach),
     VEC(bios_a, drvmap),
     VEC(bios_b, kbshift),

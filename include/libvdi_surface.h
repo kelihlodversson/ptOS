@@ -4,6 +4,7 @@
 #define PTOS_LIBVDI_SURFACE_H
 
 #include <stdint.h>
+#include <stdbool.h>
 #include <mt_gem.h>
 
 typedef struct vdi_surface VDI_SURFACE;
@@ -15,6 +16,7 @@ extern "C" {
 /* Map a CDIS surface owned by the caller. The mapping holds the backing
  * after the descriptor closes. The origin is in logical screen pixels. */
 int32_t vdi_surface_map(int fd, int16_t x, int16_t y, VDI_SURFACE **result);
+void vdi_surface_retain(VDI_SURFACE *surface);
 void vdi_surface_unmap(VDI_SURFACE *surface);
 /* Preserve the overlap when a viewport moves within a window. The
  * displacement is the new backing's origin relative to the old one. */
@@ -41,6 +43,12 @@ void vdi_open_context(VDIPB *pb, VDI_RENDER_CONTEXT *context);
 int32_t vdi_context_begin(VDI_RENDER_CONTEXT *context, VDI_SURFACE *surface,
                           int16_t x, int16_t y, const int16_t clip[4]);
 int32_t vdi_context_end(VDI_RENDER_CONTEXT *context, int32_t token);
+/* An unpublished paint can run without the display grant. Its binding
+ * survives resets of a previous display owner's legacy selections. */
+int32_t vdi_context_begin_paint(VDI_RENDER_CONTEXT *context, VDI_SURFACE *surface,
+                                int16_t x, int16_t y, const int16_t clip[4]);
+int32_t vdi_context_current_paint(VDI_RENDER_CONTEXT *context);
+void vdi_context_discard_thread(VDI_RENDER_CONTEXT *context, uint32_t tid, bool legacy_only);
 /* Invalidate redraws that refer to detached or repositioned backing.
  * Their tokens still end in stack order. */
 void vdi_context_revoke_surface(VDI_RENDER_CONTEXT *context, VDI_SURFACE *surface);
@@ -55,6 +63,8 @@ void vdi_dispatch(VDIPB *pb);
  * surface through the call. The target does not become workstation state. */
 int32_t vdi_draw_surface(VDIPB *pb, const VDI_SURFACE *surface,
                          const int16_t clip[4]);
+/* Draw with the supplied workstation into the current context scope. */
+int32_t vdi_draw_context(VDIPB *pb, VDI_RENDER_CONTEXT *context, const int16_t bounds[4]);
 #ifdef __cplusplus
 }
 #endif

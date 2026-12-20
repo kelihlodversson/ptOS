@@ -99,8 +99,13 @@ if os.environ.get('IRQ_RESTART_TEST') == '1':
     fastcall = os.environ.get('IRQ_RESTART_FASTCALL') == '1'
     k.syms['CONF_WITH_MFASTCALL'].set_value(2 if fastcall else 0)
     assert k.syms['CONF_WITH_MFASTCALL'].str_value == ('y' if fastcall else 'n')
+    if not fastcall and k.syms['CONF_AMIGA_HIGHER_HALF_68040'].str_value == 'y':
+        # Keep the stack ABI and all the probes within the 512 KiB ROM limit.
+        k.syms['BUILD_LTO'].set_value(2)
+        assert k.syms['BUILD_LTO'].str_value == 'y'
     for name in ('CONF_WITH_MMAP', 'CONF_WITH_USER_CALLBACKS',
-                 'CONF_WITH_CALLBACK_FPU_TEST', 'CONF_WITH_PRIVATE_CLONE_TEST', 'CONF_WITH_IRQ_RESTART_TEST'):
+                 'CONF_WITH_CALLBACK_FPU_TEST', 'CONF_WITH_PRIVATE_CLONE_TEST',
+                 'CONF_WITH_IRQ_RESTART_TEST', 'CONF_WITH_ROM_DATA_TEST'):
         k.syms[name].set_value(2)
         assert k.syms[name].str_value == 'y', name
     assert k.syms['CONF_WITH_PREEMPTION'].str_value == 'n'

@@ -54,6 +54,11 @@
         .extern C_SYM(sysvars_end)   // end of system variables
         .extern __bss         // start of BSS segment
         .extern __ebss        // end of BSS segment
+#if !EMUTOS_LIVES_IN_RAM
+        .extern __rom_data
+        .extern __data
+        .extern __edata
+#endif
 
 // ===========================================================================
 // ==== meminit - Reuse or detect RAM settings, then initialize RAM areas ====
@@ -74,7 +79,7 @@ meminit:
 #if CONF_WITH_FALCON_MMU
         /* detect if this is a Falcon by reading $ff8282 register */
         lea     not_a_falcon(pc), a0
-        move.l  a0, 0x08.w
+        move.l  a0,KERNEL_VECTOR(8)
         tst.b   0xffff8282.w
         bset    #MEMINIT_BIT_FALCON_MMU, d7
 
@@ -96,7 +101,7 @@ not_a_falcon:
 #if CONF_WITH_TT_MMU
         /* Detect if this is a TT.
          * Assume we have a TT MMU if we have a TT Shifter */
-        move.l  #not_a_tt,0x08          // bus error vector
+        move.l  #not_a_tt,KERNEL_VECTOR(8)          // bus error vector
         tst.b   0xffff8400.w            // try to access the tt palette registers
         bset    #MEMINIT_BIT_TT_MMU, d7
 not_a_tt:
@@ -121,35 +126,35 @@ memchk:
         // EmuTOS lives in ROM, we must check if the RAM is valid
 #ifdef __mcoldfire__
         move.l  #0x752019f3, d1
-        cmp.l   C_SYM(memvalid).w, d1          // magic in memvalid ?
+        cmp.l   KERNEL_SYSVAR(C_SYM(memvalid)), d1          // magic in memvalid ?
         jne     memconf                 // no -> config memory
         move.l  #0x237698aa, d1
-        cmp.l   C_SYM(memval2).w, d1           // magic in memval2 ?
+        cmp.l   KERNEL_SYSVAR(C_SYM(memval2)), d1           // magic in memval2 ?
         jne     memconf                 // no -> config memory
         move.l  #0x5555aaaa, d1
-        cmp.l   C_SYM(memval3).w, d1           // magic in memval3 ?
+        cmp.l   KERNEL_SYSVAR(C_SYM(memval3)), d1           // magic in memval3 ?
         jne     memconf                 // no -> config memory
 #else
-        cmp.l   #0x752019f3, C_SYM(memvalid).w // magic in memvalid ?
+        cmp.l   #0x752019f3, KERNEL_SYSVAR(C_SYM(memvalid)) // magic in memvalid ?
         jne     memconf                 // no -> config memory
-        cmp.l   #0x237698aa, C_SYM(memval2).w  // magic in memval2 ?
+        cmp.l   #0x237698aa, KERNEL_SYSVAR(C_SYM(memval2))  // magic in memval2 ?
         jne     memconf                 // no -> config memory
-        cmp.l   #0x5555aaaa, C_SYM(memval3).w  // magic in memval3 ? (TOS >= 1.2)
+        cmp.l   #0x5555aaaa, KERNEL_SYSVAR(C_SYM(memval3))  // magic in memval3 ? (TOS >= 1.2)
         jne     memconf                 // no -> config memory
 #endif // __mcoldfire__
 #endif // !EMUTOS_LIVES_IN_RAM
 
         // The old RAM settings are valid, load them into registers.
         // They will stay in safe place in case we clear the sysvars.
-        move.b  C_SYM(memctrl).w, d6
-        move.l  C_SYM(phystop).w, d5
+        move.b  KERNEL_SYSVAR(C_SYM(memctrl)), d6
+        move.l  KERNEL_SYSVAR(C_SYM(phystop)), d5
 #if CONF_WITH_PROCESS_ASPACES
         sub.l   #0x80000000, d5         // (an address of the window, below: see biosmem.c)
 #endif
 
 #if CONF_WITH_TTRAM
-        move.l  C_SYM(ramvalid).w, d3
-        move.l  C_SYM(ramtop).w, a3
+        move.l  KERNEL_SYSVAR(C_SYM(ramvalid)), d3
+        move.l  KERNEL_SYSVAR(C_SYM(ramtop)), a3
 #endif
 
 // ===========================================================================
@@ -174,7 +179,7 @@ memchk:
 memory_reused:
 #if CONF_DETECT_FIRST_BOOT_WITHOUT_MEMCONF
         // If warm_magic == WARM_MAGIC, this is explicitly not a first boot
-        lea     C_SYM(warm_magic).w, a0
+        lea     KERNEL_SYSVAR(C_SYM(warm_magic)), a0
         move.l  #0x5741524D, d1         // WARM_MAGIC
         cmp.l   (a0), d1
         jeq     .warm_magic_done        // Indeed, this is not a first boot
@@ -266,7 +271,7 @@ set_2MB:
  * correctly.  An invalid value (or a bus error when we try to access a
  * memory location) causes us to stop and size the memory accordingly.
  */
-        move.l  #tt_stramsize_done,0x08 // bus error means end of ram
+        move.l  #tt_stramsize_done,KERNEL_VECTOR(8) // bus error means end of ram
         move.w  #0xf769,d4          // d4.w = difference between adjacent stored values
         move.l  #0x20000,d7         // d7 = address of first memory test zone
                                     //  & gap between memory test zones
@@ -310,7 +315,7 @@ tt_stramsize_done:                  // bus error or bad ram
         // regarding to this very specific refresh rate function. Even if TT
         // computers are supposed to be equipped with 68030 which is not subject
         // to this 68000-specific oddity, we stay on the safe side.
-        move.l  #refresh_done,0x08      // bus error vector
+        move.l  #refresh_done,KERNEL_VECTOR(8)      // bus error vector
         move.w  #0,0xffd000e0           // Set TT-RAM refresh rate
 refresh_done:
 
@@ -576,34 +581,34 @@ stram_detected:
         jbsr    call_bzero_a0_a1
 
         /* Store the ST-RAM parameters in the ST-RAM itself */
-        move.b  d6, C_SYM(memctrl).w           // set copy of hw memory config
+        move.b  d6, KERNEL_SYSVAR(C_SYM(memctrl))           // set copy of hw memory config
 #if CONF_WITH_PROCESS_ASPACES
         // the RAM of the kernel and of the programs is reached through the window
         // (bios/biosmem.c): phystop is an address of it, as on the other
         // machines with an address space for every process
         add.l   #0x80000000, d5
 #endif
-        move.l  d5, C_SYM(phystop).w          // highest address as phystop
+        move.l  d5, KERNEL_SYSVAR(C_SYM(phystop))          // highest address as phystop
 #if CONF_WITH_PROCESS_ASPACES
         sub.l   #0x80000000, d5
 #endif
 
         /* Make ST-RAM configuration valid */
 #ifdef __mcoldfire__
-        lea     C_SYM(memvalid).w, a0
+        lea     KERNEL_SYSVAR(C_SYM(memvalid)), a0
         move.l  #0x752019f3, (a0)       // set memvalid to ok
-        lea     C_SYM(memval2).w, a0
+        lea     KERNEL_SYSVAR(C_SYM(memval2)), a0
         move.l  #0x237698aa, (a0)       // set memval2 to ok
-        lea     C_SYM(memval3).w, a0
+        lea     KERNEL_SYSVAR(C_SYM(memval3)), a0
         move.l  #0x5555aaaa, (a0)       // set memval3 to ok
 #else
-        move.l  #0x752019f3, C_SYM(memvalid).w // set memvalid to ok
-        move.l  #0x237698aa, C_SYM(memval2).w  // set memval2 to ok
-        move.l  #0x5555aaaa, C_SYM(memval3).w  // set memval3 to ok
+        move.l  #0x752019f3, KERNEL_SYSVAR(C_SYM(memvalid)) // set memvalid to ok
+        move.l  #0x237698aa, KERNEL_SYSVAR(C_SYM(memval2))  // set memval2 to ok
+        move.l  #0x5555aaaa, KERNEL_SYSVAR(C_SYM(memval3))  // set memval3 to ok
 #endif
 
 #if CONF_DETECT_FIRST_BOOT_WITHOUT_MEMCONF
-        lea     C_SYM(warm_magic).w, a0
+        lea     KERNEL_SYSVAR(C_SYM(warm_magic)), a0
         move.l  #0x5741524D, d1         // WARM_MAGIC
         move.l  d1, (a0)                // Next boot will not be a first boot
 #endif
@@ -611,8 +616,8 @@ stram_detected:
 #if CONF_WITH_TTRAM
         // After clearing sysvars, restore old TT-RAM settings.
         // They will be used later for TT-RAM initialization.
-        move.l  a3, C_SYM(ramtop).w           // set ramtop to size of found memory
-        move.l  d3, C_SYM(ramvalid).w
+        move.l  a3, KERNEL_SYSVAR(C_SYM(ramtop))           // set ramtop to size of found memory
+        move.l  d3, KERNEL_SYSVAR(C_SYM(ramvalid))
 #endif
 
 // ===========================================================================
@@ -631,6 +636,18 @@ any_boot:
         move.l  #__low_stram_end, a1
         jbsr    call_bzero_a0_a1
 
+#if !EMUTOS_LIVES_IN_RAM
+        // Restore the writable data on both cold boot and warm reset.
+        lea     __rom_data, a0
+        lea     __data, a1
+        lea     __edata, a2
+copy_data:
+        cmpa.l  a2, a1
+        jhs     data_ready
+        move.b  (a0)+, (a1)+
+        jra     copy_data
+data_ready:
+#endif
         // Save the meminit_flags into BSS
         move.b  d7, C_SYM(meminit_flags)
 
@@ -664,7 +681,7 @@ call_bzero_a0_a1:
 C_SYM(detect_32bit_address_bus):
         movem.l d2/a2-a4,-(sp)          // Save registers
         move.l  sp,a2                   // Save sp before exception
-        move.l  #bus_detected,0x08      // Bus Error will just return
+        move.l  #bus_detected,KERNEL_VECTOR(8)      // Bus Error will just return
 
         lea     0x0000000c.w,a3         // Test address is Address Error vector
         lea     0x0100000c,a4           // 32-bit mirror address

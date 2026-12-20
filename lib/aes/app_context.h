@@ -13,18 +13,25 @@
 #include "shell_state.h"
 #include "threadcalls.h"
 #include "transport.h"
+#include "gemerror.h"
+#include "mintsignal.h"
 #include "classic_painter.h"
+#include "../kbd_input.h"
 #define CLASSIC_CONTEXT_TAG 0x41455343L
 typedef struct {
     BOOL accessory, coordinator, reset_wait_display;
-    ULONG stale_window_bytes;
+    UQUAD stale_window_serial, reset_head;
     WORD capabilities;
     LONG reset_token, request_token, owner_token;
 } AES_LIFECYCLE_STATE;
 typedef struct aes_app_context {
     LONG session, search_after;
-    LONG wait_fd, redraw_payload_native;
-    BOOL prg_message_redraw, classic_stream_be;
+    LONG wait_fd, message_fd, redraw_payload_native;
+    UQUAD message_binding, announced_message;
+    KBD_INPUT keyboard;
+    UBYTE *legacy_messages;
+    ULONG legacy_offset, legacy_bytes, legacy_control_first, legacy_controls, legacy_stale_bytes;
+    BOOL prg_message_redraw, classic_be_words;
     WORD redraw_payload_bytes, redraw_payload_header[8];
     AES_LIFECYCLE_STATE lifecycle;
     AES_GRAPHICS_STATE graphics;
@@ -33,9 +40,13 @@ typedef struct aes_app_context {
     AES_RESOURCE_STATE resources;
     AES_MENU_STATE menu;
     AES_SHELL_STATE shell;
-#if !defined(__m68k__)
+    struct _fslx_dialog *selectors;
+    struct _fnt_dialog *font_selectors;
+    BOOL classic_fnts;
+    ULONG selector_serial;
+    WORD selector_busy;
+    BOOL classic_fslx;
     AES_CLASSIC_TREES classic_trees;
-#endif
 } AES_APP_CONTEXT;
 
 void aes_shell_init(AES_APP_CONTEXT *context);
@@ -51,13 +62,8 @@ static __inline__ AES_APP_CONTEXT *aes_app_context(AESGLOBAL *global)
 
 static __inline__ BOOL aes_event_interrupted(AESGLOBAL *global)
 {
-#if !defined(__m68k__)
     return global && global->ap_4resv == CLASSIC_CONTEXT_TAG && aes_app_context(global) &&
            aes_app_context(global)->classic_trees.interrupted;
-#else
-    (void)global;
-    return FALSE;
-#endif
 }
 
 static __inline__ ULONG aes_redraw_tid(void)
@@ -66,11 +72,31 @@ static __inline__ ULONG aes_redraw_tid(void)
     return tid > 0 ? (ULONG)tid : 0;
 }
 
+static __inline__ BOOL aes_redraw_thread_alive(ULONG tid)
+{
+    return tid && aes_gemdos_call(GEMDOS_PINFO,PINFO_THREAD_ALIVE,tid,0) != 0;
+}
+
+/* A signal handler can exit the current thread at a syscall return. Defer
+ * handlers while acquiring or releasing references. Group exit still tears
+ * down the entire process. Never run a painter under this mask. */
+static __inline__ ULONG aes_redraw_block_signals(void)
+{
+    return (ULONG)aes_gemdos_call(GEMDOS_PSIGBLOCK,UINT32_MAX,0,0);
+}
+
+static __inline__ void aes_redraw_restore_signals(ULONG mask)
+{
+    if (mask != (ULONG)EINVFN)
+        (void)aes_gemdos_call(GEMDOS_PSIGSETMASK,mask,0,0);
+}
+
 static __inline__ void aes_discard_redraws(AES_APP_CONTEXT *app)
 {
     AES_WINDOW_STATE *windows = &app->windows;
-    vdi_context_reset(app->graphics.render_context);
+    vdi_context_discard_thread(app->graphics.render_context,windows->redraw_owner_tid,true);
     windows->redraw_owner_tid = windows->update_depth = windows->redraw_scopes = windows->native_overlays = 0;
+    __atomic_store_n(&windows->classic_target,0,__ATOMIC_RELEASE);
     windows->legacy_redraw = FALSE;
     windows->frame_dialogs = windows->frame_overlays = 0;
     __builtin_memset(windows->redraw_tokens,0,sizeof(windows->redraw_tokens));
@@ -87,7 +113,8 @@ static __inline__ void aes_claim_redraws(AES_APP_CONTEXT *app)
     ULONG tid;
     tid = aes_redraw_tid();
     if (app->windows.redraw_owner_tid != tid &&
-        (app->windows.redraw_scopes || app->windows.update_depth || app->windows.frame_dialogs))
+        (__atomic_load_n(&app->windows.classic_target,__ATOMIC_ACQUIRE) || app->windows.redraw_scopes ||
+         app->windows.update_depth || app->windows.frame_dialogs))
         aes_discard_redraws(app);
     app->windows.redraw_owner_tid = tid;
 }

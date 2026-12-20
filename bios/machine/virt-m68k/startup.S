@@ -121,24 +121,32 @@ C_SYM(main):
         jmp     (a0)
 main_low:
 
-        // Clear low memory: the exception vectors, the system variables, the
-        // BIOS stack and the low ST-RAM section, everything from address 0 to
-        // the end of .low_stram.  The ELF has no data for them (they are NOBITS),
-        // so QEMU's loader leaves them as the machine's RAM starts out, zeroed,
-        // and the code has always relied on that.  After a reset of the machine
-        // (Shutdown(SHUT_BOOT), the monitor's system_reset) the RAM is as the last
-        // run left it, vectors and variables included, and the boot went wrong
-        // at the first illegal instruction of the FPU probe.  The classic Atari
-        // boot clears this memory in meminit; here nothing did.  (No stack yet:
-        // it is in the memory being cleared.)
-        sub.l   a0,a0
-        lea     __low_stram_end,a1
+        // Clear the physical bootstrap RAM without changing the reset words.
+        // On warm boot the crash record and the selected boot drive survive.
+        moveq   #8,d0
+        move.l  d0,a0
+#if CONF_DETECT_FIRST_BOOT_WITHOUT_MEMCONF
+        move.l  PHYS(C_SYM(warm_magic)),d5
+        move.w  PHYS(C_SYM(bootdev)),d4
+        cmp.l   #0x5741524D,d5
+        jne     cold_clear
+        lea     PHYS(C_SYM(sysvars_start)),a0
+cold_clear:
+#endif
+        lea     PHYS(__low_stram_end),a1
 clear_low:
         clr.l   (a0)+
         cmp.l   a1,a0
         jlo     clear_low
+#if CONF_DETECT_FIRST_BOOT_WITHOUT_MEMCONF
+        cmp.l   #0x5741524D,d5
+        jne     setup_stack
+        move.l  d5,PHYS(C_SYM(warm_magic))
+        move.w  d4,PHYS(C_SYM(bootdev))
+setup_stack:
+#endif
 
-        lea     C_SYM(stktop),sp              // initial supervisor stack (.stack section, tosvars.ld)
+        lea     PHYS(C_SYM(stktop)),sp        // bootstrap stack before the MMU is on
 #if CONF_REQUIRE_PMMU
         // An image that needs the PMMU (#564): before anything can depend
         // on it, make sure there is one, and if not, say so on the goldfish
@@ -240,6 +248,9 @@ bi_done:
         move.l  d0,PHYS(C_SYM(boot_root))       // the tree the MMU was switched on with: a reset needs it back
         jmp     (high_start).l
 high_start:
+        lea     C_SYM(stktop),sp
+        move.l  #C_SYM(m68k_vectors),d0
+        MOVEC_D0_VBR
 
         // Clear .bss: unlike the classic Atari boot, there is no meminit
         // pass to do this for us here (that routine tests and clears
@@ -266,10 +277,10 @@ clear_bss_done:
         // (no welcome screen, kept bootdev, ...).
 #if CONF_DETECT_FIRST_BOOT_WITHOUT_MEMCONF
         move.l  #0x5741524D,d0          // WARM_MAGIC
-        cmp.l   C_SYM(warm_magic).w,d0
+        cmp.l   KERNEL_SYSVAR(C_SYM(warm_magic)),d0
         jeq     not_first_boot
         move.b  #MEMINIT_FIRST_BOOT,C_SYM(meminit_flags)
-        move.l  d0,C_SYM(warm_magic).w  // next boot will not be a first boot
+        move.l  d0,KERNEL_SYSVAR(C_SYM(warm_magic))  // next boot will not be a first boot
 not_first_boot:
 #else
         // No warm_magic to tell the boots apart: every boot is a first boot

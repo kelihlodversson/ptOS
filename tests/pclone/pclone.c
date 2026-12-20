@@ -1013,6 +1013,50 @@ static void join_revoke_output(void *argument)
     if (Mfree(joins.output)) joins.error = 1;
     Pterm(41);
 }
+
+static void credential_clone(void *argument)
+{
+    unsigned short group;
+
+    (void)argument;
+    if (Pgetuid() || Pgeteuid() != 480 || Pgetgid() || Pgetegid() != 481 ||
+        Pgetgroups(1, &group) != 1 || group != 482 || Pseteuid(0) || Psetgroups(0, 0) ||
+        Psetuid(483) != 483)
+        Pterm(84);
+    Pterm(83);
+}
+
+static void credential_sibling(void *argument)
+{
+    unsigned short group = 484;
+
+    (void)argument;
+    if (Pgeteuid() != 480 || Pgetegid() != 481 || Pseteuid(0) || Psetgroups(1, &group) != 1 ||
+        Psetegid(485) != 485 || Pseteuid(486) != 486)
+        Pterm(84);
+    Pterm(83);
+}
+
+static void test_clone_credentials(void)
+{
+    int32_t pid, tid, status;
+    long result;
+    unsigned short group = 482, actual = 0;
+
+    ptest_assert_msg(Psetgroups(1, &group) == 1 && Psetegid(481) == 481 && Pseteuid(480) == 480,
+                     "prepare credentials before creating another execution");
+    result = launch_entry(credential_clone, CLONE_VM, runnable_stacks[0], &pid, &tid);
+    ptest_assert_msg(result > 0 && (Pwaitpid(pid, 0, 0) & 65535) == 83 &&
+                     Pgeteuid() == 480 && Pgetegid() == 481 && Pgetgroups(1, &actual) == 1 && actual == group,
+                     "a new Pclone PROCESS inherits independent credentials even with CLONE_VM");
+    result = launch_entry(credential_sibling, CLONE_VM | CLONE_SAME_PROCESS, runnable_stacks[0], &pid, &tid);
+    ptest_assert_msg(result > 0 && join_tid(tid, &status) == 0 && status == 83 &&
+                     Pgeteuid() == 486 && Pgetegid() == 485 && Pgetgroups(1, &actual) == 1 && actual == 484,
+                     "all THREADs in one PROCESS observe the same credential updates");
+    ptest_assert_msg(Pseteuid(0) == 0 && Psetegid(0) == 0 && Psetgroups(0, 0) == 0,
+                     "restore credentials after Pclone tests");
+}
+
 static void test_joins(void)
 {
     int32_t pid, tid, status;
@@ -1027,6 +1071,7 @@ static void test_joins(void)
     ptest_assert_msg(clone_test_sys6(GEMDOS_MPROT,readonly_output,4096,PROT_READ,0,0,0) == 0,
                      "join output fixture explicitly made read-only");
 #endif
+    test_clone_credentials();
     ptest_assert_msg(join_tid(0,0) == -20L && join_tid(-1,0) == -20L &&
                      join_tid(0x7fffffffL,0) == -20L,"invalid/dead TIDs return ESRCH");
     for (cycle = 0; cycle < 3; cycle++) for (mode = 0; mode < 4; mode++) {
@@ -1268,7 +1313,7 @@ static long launch_observed_input_child(long session, const char *role, long *al
     const char *const argv[] = { path, role, 0 };
     const char *const environment[] = { 0 };
     PEXECVE_LAUNCH request = {0};
-    long fd = cuis_native_call(CUIS_STREAM_RECEIPT, session, CUIS_RECEIPT_RESERVE_FD,
+    long fd = cuis_native_call(CUIS_CHILD_RECEIPT, session, CUIS_RECEIPT_RESERVE_FD,
                            CUIS_RECEIPT_OBSERVE, 0, 0, 0);
     long pid;
 
@@ -1279,7 +1324,7 @@ static long launch_observed_input_child(long session, const char *role, long *al
     request.process_fd = fd;
     pid = trap_1_wwlll(GEMDOS_PEXECVE, PEXECVE_START_ATTRS, (long)&request, sizeof(request), 0);
     if (alias && pid > 0) *alias = fd;
-    else (void)cuis_native_call(CUIS_STREAM_RECEIPT, session, CUIS_RECEIPT_FINISH_LAUNCH, fd, 0, 0, 0);
+    else (void)cuis_native_call(CUIS_CHILD_RECEIPT, session, CUIS_RECEIPT_FINISH_LAUNCH, fd, 0, 0, 0);
     return pid;
 }
 
@@ -1325,7 +1370,7 @@ static void test_native_receipt_close(void)
         result = Pwaitpid((short)child, 0, 0);
         ptest_assert_msg((result >> 16) == child && (result & 65535) == 19,
                          "independent public wait reaps the released child");
-        ptest_assert_msg(cuis_native_call(CUIS_STREAM_RECEIPT, session, CUIS_RECEIPT_NEXT_COMPLETION,
+        ptest_assert_msg(cuis_native_call(CUIS_CHILD_RECEIPT, session, CUIS_RECEIPT_NEXT_COMPLETION,
                          (uintptr_t)&receipt, sizeof(receipt), 0, 0) == 1 &&
                          receipt.completion.pid == child && receipt.completion.status == 19,
                          "endpoint owns completion even after close and public reaping");
@@ -1345,7 +1390,7 @@ static void exit_receipt_publisher(void *argument)
     if (receipt_publisher.start)
         receipt_publisher.child = launch_observed_input_child(receipt_publisher.session, "R", &receipt_publisher.alias);
     else
-        receipt_publisher.alias = cuis_native_call(CUIS_STREAM_RECEIPT, receipt_publisher.session,
+        receipt_publisher.alias = cuis_native_call(CUIS_CHILD_RECEIPT, receipt_publisher.session,
                                                CUIS_RECEIPT_RESERVE_FD, CUIS_RECEIPT_OBSERVE, 0, 0, 0);
 }
 
@@ -1377,7 +1422,7 @@ static void test_native_receipt_publisher_exit(void)
             ptest_assert_msg((result >> 16) == receipt_publisher.child && (result & 65535) == 19,
                              "publisher retirement leaves the admitted child waitable");
         }
-        result = cuis_native_call(CUIS_STREAM_RECEIPT, session, CUIS_RECEIPT_NEXT_COMPLETION,
+        result = cuis_native_call(CUIS_CHILD_RECEIPT, session, CUIS_RECEIPT_NEXT_COMPLETION,
                               (uintptr_t)&record, sizeof(record), 0, 0);
         ptest_assert_msg(start ? result == 1 && receipt_publisher.child > 0 &&
                          record.completion.pid == receipt_publisher.child && record.completion.status == 19 : result == 0,
@@ -1437,249 +1482,6 @@ static void native_resume_peer(void *argument)
     } while (!(buttons&1));
     native_resume.second_tick=Ssystem(S_GETLVAL,0x4baL,0L);
     conws("CUIS resume second: READY\r\n");
-}
-static struct {
-    volatile long mode, ready, go, error, replacement, requested, returned;
-    long session, peer_session, parent_pid, parent_client, peer_client, writer;
-    unsigned char *data, *output, *late;
-} native_stream;
-static const unsigned char stream_group_packet[16]={0x61,0x72,0x34,0x85};
-
-#if defined(TEST_WITH_CUIS_WAIT_TEST)
-enum { RAW_WAIT_ADMITTED=1, RAW_WAIT_GROUP_EXIT };
-
-static int stream_wait_admitted(long tid,int expected)
-{
-    ULONG start=(ULONG)Ssystem(S_GETLVAL,0x4baL,0L);
-    do {
-        long state=pclone_trap((void *)(uintptr_t)tid,KSCHED_TEST_RAW_WAIT_ADMISSION);
-        if (state==expected) return 1;
-        if (state<0 || native_stream.error) return 0;
-        (void)Syield();
-    } while ((ULONG)Ssystem(S_GETLVAL,0x4baL,0L)-start<1000UL);
-    return 0;
-}
-#endif
-
-static long stream_call(unsigned fn,long session,void *data,long length,long block,long *sender)
-{
-    return cuis_native_call(fn,(unsigned long)session,(unsigned long)data,(unsigned long)length,
-                        (unsigned long)block,(unsigned long)sender,0);
-}
-static long stream_snapshot(long session, void *data, long length, long *sender)
-{
-    CUIS_STREAM_STATE state;
-    CUIS_STREAM_REQUEST request = { 0,(uintptr_t)data,(uintptr_t)&state,length,
-                                    (ULONG)session+1,CUIS_STREAM_SNAPSHOT,0 };
-    long fd = native_cuis(CUIS_ENDPOINT_FD,session,CUIS_FD_ACQUIRE), result;
-
-    if (fd < 0) return fd;
-    result = Fcntl(fd,(long)(uintptr_t)&request,CUIS_FD_STREAM);
-    if (native_cuis(CUIS_ENDPOINT_FD,session,CUIS_FD_RELEASE) < 0) return -36L;
-    if (result < 0) return result;
-    if (sender) *sender = state.sender;
-    return length ? result : (long)state.queued;
-}
-static long stream_client_id(long session)
-{
-    CUIS_PEER_STATE state;
-    if (cuis_native_call(CUIS_PEER_QUERY,session,session,CUIS_PEER_BY_ENDPOINT,(uintptr_t)&state,0,0)) return -1;
-    return (long)state.client_id;
-}
-static void stream_native_peer(void *argument)
-{
-    long sender=-1,rc;
-    (void)argument;
-    if (native_stream.mode==0) {
-        if (stream_call(30,native_stream.session,native_stream.data,1,0,0)!=-36L ||
-            stream_call(31,native_stream.session,native_stream.output,16,0,&sender)!=16 ||
-            sender!=native_stream.parent_client || native_stream.output[0]!=0x35) native_stream.error=1;
-        native_stream.data[0]=99;
-    } else if (native_stream.mode==1) {
-        long own=native_cuis(0,0,0);
-        native_stream.peer_client=stream_client_id(own);
-        if (own<0 || native_stream.peer_client<=0 || stream_call(30,native_stream.session,native_stream.data,16,0,0)!=16) native_stream.error=1;
-    } else if (native_stream.mode==2 || native_stream.mode==3 || native_stream.mode==6) {
-        native_stream.peer_session=native_cuis(0,0,0);
-        if (native_stream.peer_session<0) native_stream.error=1;
-        native_stream.ready=1;
-        while (!native_stream.go) (void)Syield();
-        if (native_stream.mode==6) return; /* PROCESS exit retires the retained receiver. */
-        if (native_stream.mode==3) {
-            if (native_cuis(2,native_stream.peer_session,0)) native_stream.error=1;
-            native_stream.replacement=native_cuis(0,0,0);
-            if (native_stream.replacement<=native_stream.peer_session ||
-                stream_snapshot(native_stream.replacement,0,0,0)!=0) native_stream.error=1;
-            native_stream.ready=2;
-        }
-        while (native_stream.go!=2) (void)Syield();
-        rc=stream_snapshot(native_stream.mode==3?native_stream.replacement:native_stream.peer_session,0,0,0);
-        if (rc!=(native_stream.mode==3?0:65536L)) native_stream.error=1;
-        if (native_stream.mode==2 &&
-            (stream_call(31,native_stream.peer_session,native_stream.output,4,0,&sender)!=4 ||
-             sender!=native_stream.parent_client)) native_stream.error=1;
-    } else if (native_stream.mode==4) {
-        if (stream_call(31,native_stream.session,native_stream.output,1,0,0)!=-36L ||
-            stream_snapshot(native_stream.session,native_stream.output,1,0)!=-36L) native_stream.error=1;
-        if (native_cuis(2,native_stream.session,0)) native_stream.error=1;
-        native_stream.replacement=native_cuis(0,0,0);
-        if (native_stream.replacement<=native_stream.session ||
-            stream_snapshot(native_stream.replacement,0,0,0)!=0) native_stream.error=1;
-    } else if (native_stream.mode==5) {
-        if (stream_call(31,native_stream.session,native_stream.output,1,0,0)!=-36L ||
-            Mfree(native_stream.late)!=0) native_stream.error=1;
-        native_stream.late=0;
-        if (stream_call(30,native_stream.session,native_stream.data,16,0,0)!=16) native_stream.error=1;
-    }
-}
-static void stream_native_retire_writer(void *argument)
-{
-    (void)argument;
-    if (stream_call(30,native_stream.peer_session,native_stream.data,1,0,0)!=-36L ||
-        native_cuis(2,native_stream.session,0)) native_stream.error=1;
-    native_stream.replacement=native_cuis(0,0,0);
-    if (native_stream.replacement<=native_stream.session) native_stream.error=1;
-}
-static void stream_native_killer(void *argument)
-{
-    (void)argument;
-#if defined(TEST_WITH_CUIS_WAIT_TEST)
-    if (!stream_wait_admitted(native_stream.writer,RAW_WAIT_ADMITTED)) native_stream.error=1;
-#endif
-    native_stream.requested=1;
-    (void)term_group(73);
-    native_stream.error=1;
-}
-static void stream_native_group(void *argument)
-{
-    int32_t pid,tid;
-    long own=native_cuis(0,0,0);
-    native_stream.peer_client=stream_client_id(own);
-    (void)argument;
-#if defined(TEST_WITH_CUIS_WAIT_TEST)
-    native_stream.writer=wait_admission(0);
-#endif
-    if (own<0 || stream_call(30,native_stream.session,native_stream.data,32767,0,0)!=32767 ||
-        stream_call(30,native_stream.session,native_stream.data,32767,0,0)!=32767 ||
-        stream_call(30,native_stream.session,native_stream.data,2,0,0)!=2 ||
-        launch_entry(stream_native_killer,CLONE_VM|CLONE_SAME_PROCESS,runnable_stacks[2],&pid,&tid)<=0) {
-        native_stream.error=1; return;
-    }
-    if (stream_call(30,native_stream.session,(void *)stream_group_packet,
-                    sizeof(stream_group_packet),1,0)!=sizeof(stream_group_packet))
-        native_stream.error=1;
-    native_stream.returned=1;
-    (void)Syield(); /* A USER IRQ or this ordinary checkpoint may deliver cancellation. */
-    native_stream.error=1;
-}
-static void test_native_streams(void)
-{
-    int mode,spin;
-    int32_t pid,tid,retire_pid,retire_tid,status;
-    long rc,sender,own,original=Pgetpid();
-    native_stream.data=(void *)Malloc(32767); native_stream.output=(void *)Malloc(32767);
-    ptest_assert_msg((long)native_stream.data>0 && (long)native_stream.output>0,"stream fixture buffers");
-    if ((long)native_stream.data<=0 || (long)native_stream.output<=0) {
-        if ((long)native_stream.data>0) (void)Mfree(native_stream.data);
-        if ((long)native_stream.output>0) (void)Mfree(native_stream.output);
-        return;
-    }
-    native_stream.parent_pid=original;
-    for (mode=0;mode<7;mode++) {
-        native_stream.mode=mode; native_stream.ready=native_stream.go=native_stream.error=0;
-        native_stream.replacement=-1; retire_tid=-1;
-        memset(native_stream.data,0x35,32767);
-        own=native_stream.session=native_cuis(0,0,0); native_stream.parent_client=stream_client_id(own);
-        ptest_assert_msg(own>=0,"native stream session");
-        if (own<0) break;
-        if (mode==0) {
-            ptest_assert_msg(stream_call(30,own,native_stream.data,32767,0,0)==32767 &&
-                stream_call(30,own,native_stream.data,32767,0,0)==32767 &&
-                stream_call(30,own,native_stream.data,2,0,0)==2,"fill loopback destination");
-        }
-        if (mode==5) native_stream.late=(void *)Malloc(4096);
-        rc=launch_entry(stream_native_peer,CLONE_VM|((mode==1||mode==2||mode==3||mode==6)?0:CLONE_SAME_PROCESS),
-                        runnable_stacks[0],&pid,&tid);
-        ptest_assert_msg(rc>0,"stream peer constructed");
-        if (rc<=0) break;
-        if (mode==2 || mode==3 || mode==6) {
-            for (spin=0;spin<2000 && !native_stream.ready;spin++) (void)Syield();
-            ptest_assert_msg(native_stream.ready && !native_stream.error,"separate PROCESS stream receiver");
-            ptest_assert_msg(stream_call(30,native_stream.peer_session,native_stream.data,32767,0,0)==32767 &&
-                stream_call(30,native_stream.peer_session,native_stream.data,32767,0,0)==32767 &&
-                stream_call(30,native_stream.peer_session,native_stream.data,2,0,0)==2,"fill foreign destination");
-            if (mode==2) ptest_assert_msg(launch_entry(stream_native_retire_writer,CLONE_VM|CLONE_SAME_PROCESS,
-                runnable_stacks[2],&retire_pid,&retire_tid)>0,"source-retirement sibling");
-            native_stream.go=1;
-            ptest_assert_msg(stream_call(30,native_stream.peer_session,native_stream.data,16,1,0)==-36L,
-                             "blocked WRITE wakes on source or receiver retirement");
-            if (mode==2) {
-                ptest_assert_msg(join_tid(retire_tid,&status)==0 && status==0,"retirement sibling reaped");
-                own=native_stream.replacement;
-            } else ptest_assert_msg(stream_call(30,native_stream.peer_session,native_stream.data,16,0,0)==-36L,
-                                   "old receiver handle cannot target replacement");
-            native_stream.go=2;
-        } else if (mode==0) {
-            ptest_assert_msg(stream_call(30,own,native_stream.data,16,1,0)==16,"blocked writer progresses with independent reader slot");
-        } else {
-            rc=stream_call(31,own,mode==5?native_stream.late:native_stream.output,mode==1?8:16,1,&sender);
-            ptest_assert_msg(rc==(mode==4?-36L:mode==5?-40L:8L),"READ retirement or resident-only late copy failure");
-            if (mode==4) own=native_stream.replacement;
-            if (mode==1) ptest_assert_msg(sender==native_stream.peer_client && native_stream.output[0]==0x35,"historical foreign sender and partial data");
-            if (mode==5) ptest_assert_msg(stream_call(31,own,native_stream.output,16,0,&sender)==16 &&
-                sender==native_stream.parent_client && native_stream.output[0]==0x35,"failed read leaves all bytes available");
-        }
-        if (mode==1 || mode==2 || mode==3 || mode==6) ptest_assert_msg((Pwaitpid(pid,0,0)&65535)==0,"stream PROCESS reaped");
-        else ptest_assert_msg(join_tid(tid,&status)==0 && status==0,"stream THREAD reaped");
-        ptest_assert_msg(!native_stream.error && Pgetpid()==original,"stream identities and independent parent survive");
-        if (mode==1) {
-            ptest_assert_msg(stream_snapshot(own,native_stream.output,4,&sender)==4 && sender==native_stream.peer_client &&
-                stream_snapshot(own,0,0,0)==8 && stream_call(31,own,native_stream.output,8,0,&sender)==8 && sender==native_stream.peer_client,
-                "PEEK preserves bytes and READ preserves sender after source exit");
-        }
-        if (mode==0) {
-            ptest_assert_msg(stream_call(31,own,native_stream.output,32767,0,0)==32767 &&
-                stream_call(31,own,native_stream.output,32767,0,0)==32767 && native_stream.output[32753]==0x35 &&
-                stream_call(31,own,native_stream.output,2,0,0)==2 && native_stream.output[0]==0x35,
-                "blocked WRITE owns its immutable copyin snapshot through wrap");
-        }
-        ptest_assert_msg(native_cuis(2,own,0)==0,"native stream session teardown");
-    }
-    native_stream.session=native_cuis(0,0,0); native_stream.error=native_stream.requested=native_stream.returned=0;
-    memset(native_stream.data,0x35,32767);
-    rc=launch_entry(stream_native_group,CLONE_VM,runnable_stacks[1],&pid,&tid);
-    ptest_assert_msg(rc>0,"pending-stream group constructed");
-    if (rc>0) {
-#if defined(TEST_WITH_CUIS_WAIT_TEST)
-        ptest_assert_msg(stream_wait_admitted(tid,RAW_WAIT_GROUP_EXIT),
-                         "group exit is pending while the writer owns a blocked raw wait");
-#else
-        for (spin=0;spin<2000 && !native_stream.requested;spin++) (void)Syield();
-        ptest_assert_msg(native_stream.requested && !native_stream.error,"group request during admitted raw stream wait");
-#endif
-        for (spin=0;spin<16;spin++) {
-            ptest_assert_msg(Pwaitpid(pid,1,0)==0 && !native_stream.returned,"noncancellable stream retains group until ordinary progress");
-            (void)Syield();
-        }
-        ptest_assert_msg(stream_call(31,native_stream.session,native_stream.output,16,0,&sender)==16 && sender==native_stream.peer_client,
-                         "independent PROCESS reader makes progress");
-        rc=Pwaitpid(pid,0,0);
-        ptest_assert_msg((rc>>16)==pid && (rc&65535)==73 && !native_stream.error,
-                         "group exits at a safe checkpoint after stream progress");
-        ptest_assert_msg(Pwaitpid(pid,1,0)==-33L && stream_snapshot(native_stream.session,0,0,0)==65536L,
-                         "one PROCESS completion, no retraction of committed packet");
-        ptest_assert_msg(stream_call(31,native_stream.session,native_stream.output,32767,0,0)==32767 &&
-                         stream_call(31,native_stream.session,native_stream.output,32753,0,0)==32753 &&
-                         stream_call(31,native_stream.session,native_stream.output,sizeof(stream_group_packet),0,&sender)==sizeof(stream_group_packet) &&
-                         sender==native_stream.peer_client &&
-                         !memcmp(native_stream.output,stream_group_packet,sizeof(stream_group_packet)),
-                         "the committed packet retains exact bytes and sender after group exit");
-    }
-    ptest_assert_msg(native_cuis(2,native_stream.session,0)==0 && Mfree(native_stream.data)==0 &&
-                     Mfree(native_stream.output)==0,"stream buffers and GUI resources reclaimed");
-    /* Whole managed worker status/baseline is checked by the parent suite;
-     * do not print a success verdict before those remaining assertions. */
-    conws("native CUIS retained stream cases: exercised\r\n");
 }
 static struct {
     volatile long session, mode, adopt, error, returned, first_tick, wait_result, initial_count;
@@ -1894,7 +1696,7 @@ joined:
         result = Pwaitpid(native_resume.child, 0, 0);
         RESUME_CHECK((result >> 16) == native_resume.child && (result & 65535) == 92,
                      "native observed child exits once");
-        RESUME_CHECK(cuis_native_call(CUIS_STREAM_RECEIPT, native_resume.session, CUIS_RECEIPT_NEXT_COMPLETION,
+        RESUME_CHECK(cuis_native_call(CUIS_CHILD_RECEIPT, native_resume.session, CUIS_RECEIPT_NEXT_COMPLETION,
                      (uintptr_t)&receipt, sizeof(receipt), 0, 0) == 1 &&
                      receipt.completion.pid == native_resume.child && receipt.completion.state == PROCESS_COMPLETED &&
                      receipt.completion.kind == PROCESS_COMPLETION_NORMAL && receipt.completion.status == 92 &&
@@ -1959,10 +1761,12 @@ static long group_cuis_wait(void)
         request.events=CUIS_READY_TIMER;
         request.milliseconds=3600000UL;
     } else if (group.mode==6) {
-        request.events=CUIS_READY_STREAM;
+        request.events=CUIS_READY_MESSAGE;
         request.minimum=1;
     } else {
-        request.events=group.mode==13?CUIS_READY_BUTTON:CUIS_READY_KEY;
+        request.events=group.mode==13?CUIS_READY_BUTTON:CUIS_READY_RECT1;
+        request.rect[0].x=-100; request.rect[0].y=-100;
+        request.rect[0].width=1; request.rect[0].height=1;
         if (group.mode==11 || group.mode==12) request.events|=CUIS_READY_TIMER;
         if (group.mode==12) request.milliseconds=100;
     }
@@ -2005,7 +1809,7 @@ static void group_target(void *arg)
         }
         if (group.mode==12 && rc==2) {
             group.wait_done=1; /* rejected legacy outcome: pending cancellation must win */
-            (void)native_session_wait(group.session,0,CUIS_READY_KEY,0,0,0,NULL);
+            (void)native_session_wait(group.session,0,CUIS_READY_RECT1,0,0,0,NULL);
             group.returned=1; /* pending cancellation must stop before new admission */
         }
         else if ((group.mode==8 || group.mode==9 || group.mode==10 || group.mode==11) && rc==-36L) group.wait_done=1;
@@ -2077,7 +1881,7 @@ static void group_killer(void *arg)
     if (!group.error && group.mode>=8 && group.mode<=11) {
         unsigned long start;
 
-        if (group.mode>=10 && native_session_wait(group.session,0,CUIS_READY_KEY|CUIS_READY_TIMER,0,0,0,NULL)!=-36L) group.error=1;
+        if (group.mode>=10 && native_session_wait(group.session,0,CUIS_READY_RECT1|CUIS_READY_TIMER,0,0,0,NULL)!=-36L) group.error=1;
         if (group.mode==8) {
             long closed=group_window(5,group.window,0,0,0,0);
             if (closed) { printf("group window close result=%ld window=%ld\r\n",closed,group.window);group.error=1; }
@@ -2430,7 +2234,6 @@ static void test_runnable(void)
     ptest_assert_msg(test_launch(0, "C:\\RUNTESTS.TOS", "--group-exit") == 0,
                      "group exit and libc cleanup in an independent image");
 #if defined(TEST_WITH_CUIS) && defined(TEST_WITH_MULTITHREADING)
-    test_native_streams();
 #if defined(TEST_WITH_CUIS_WAIT_TEST)
     test_native_receipt_close();
     test_native_receipt_publisher_exit();
@@ -2490,9 +2293,21 @@ void pclone_run_unmanaged_tests(void)
 #if defined(TEST_WITH_XFS_TEST)
 #include "xfs_bridge.h"
 #endif
+#if defined(TEST_WITH_VOLUMEFS)
+#include "procfs_checks.h"
+#include "devfs_checks.h"
+#endif
 void pclone_run_managed_tests(void);
 void pclone_run_managed_tests(void)
 {
+#if defined(TEST_WITH_VOLUMEFS)
+    test_procfs();
+    test_device_nodes();
+    test_unix98_pty();
+#if defined(TEST_WITH_FORK)
+    test_bios_console();
+#endif
+#endif
 #if defined(TEST_WITH_FPOLL_TIME64)
     test_fpoll_time64();
 #endif
@@ -2721,10 +2536,6 @@ void test_pclone(void)
             status = Pwaitpid(child,0,0);
             ptest_assert_msg((status >> 16) == child && !(status & 65535),
                              "managed clone execution worker must pass");
-#if defined(TEST_WITH_CUIS) && defined(TEST_WITH_MULTITHREADING)
-            if ((status>>16)==child && !(status&65535))
-                conws("native CUIS retained stream ownership: PASS (parent verified)\r\n");
-#endif
         }
 #if defined(TEST_WITH_FORK) || (defined(TEST_WITH_FORK_RETURN_TEST) && defined(TEST_WITH_PRIVATE_CLONE_TEST))
         /* Keep the new fixture out of this self-reloading image: three
@@ -2798,6 +2609,10 @@ void test_pclone(void)
                          "anchored Pexec(0) child's Pexec(200) chain completes once");
         ptest_assert_msg(Pwaitpid(-1,1,0) == -33L,"anchored Pexec(200) subject reaped by Pexec(0) only");
         ptest_assert_msg(Fdelete("EXEC200.TMP") == 0,"anchored Pexec(200) test file");
+#if defined(TEST_WITH_SIGNALS)
+        ptest_assert_msg(test_launch(0, "EXEC200.TOS", "S") == 72,
+                         "masked alarm survives anchored exec and armed timer retires on exit");
+#endif
 #if PCLONE_NESTED_CARRIER
         /* And as a synchronously nested child: replaced through its
          * launcher frame, and this Pexec(0) returns its final status. */
@@ -2805,6 +2620,10 @@ void test_pclone(void)
         pclone_nest_synchronous(1);
         ptest_assert_msg(test_launch(0, "EXEC200.TOS", "N") == 70,
                          "nested Pexec(200) relaunch completes once through the launcher");
+#if defined(TEST_WITH_SIGNALS)
+        ptest_assert_msg(test_launch(0, "EXEC200.TOS", "S") == 72,
+                         "masked alarm survives nested exec and armed timer retires on exit");
+#endif
         pclone_nest_synchronous(0);
         ptest_assert_msg(Fdelete("EXEC200.TMP") == 0,"nested Pexec(200) test file");
 #endif

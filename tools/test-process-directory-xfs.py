@@ -16,6 +16,10 @@ with tempfile.TemporaryDirectory(prefix='ptos-process-observer-') as directory:
     config.load_config('configs/pc-x86_64_defconfig')
     config.load_config('tools/hosted-legacy-profile.config', replace=False)
     config.syms['CONF_WITH_ELF_SHARED'].set_value(0)
+    if '--no-volume' in sys.argv:
+        config.syms['CONF_WITH_RAMFS'].set_value(0)
+        config.syms['CONF_WITH_VOLUMEFS'].set_value(0)
+        assert config.syms['CONF_WITH_VOLUMEFS'].str_value == 'n'
     config.syms['CONF_XFS_MAX_CWD'].set_value('8')
     config.write_config(str(work/'config'))
     subprocess.run([sys.executable,'tools/genconfig.py','--kconfig','tools/hosted-Kconfig','--config',str(work/'config'),

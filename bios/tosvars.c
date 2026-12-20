@@ -1,27 +1,10 @@
 /*
- * tosvars.c - storage for the non-m68k subset of the TOS system variables
+ * tosvars.c - ordinary storage for the runtime TOS system variables
  *
- * On m68k, tosvars.ld gives every one of these a fixed low-memory
- * address, for compatibility with real TOS software that reads them
- * directly. Neither ARM nor x86-64 has any such software to be
- * compatible with, and Ssystem() (bdos/ssystem.c) now gives programs on
- * either a documented way to reach the same values without a fixed
- * address at all -- so here these are just ordinary global variables,
- * wherever the linker puts them. See #219.
- *
- * Deliberately not under an arch/ subdirectory (unlike most files this
- * generic-vs-per-arch), since the content is genuinely arch-neutral C:
- * bios/build.mk pulls it in via a separate obj-$(ARCH_ARM)/obj-$(ARCH_X86_64)
- * line in each arch's own section instead, the same pattern bdos/ssystem.c
- * (also arch-neutral, also needed by both) already uses. m68k/ColdFire
- * builds never reference this object at all, since tosvars.ld already
- * gives them real fixed-address storage for every symbol here.
- *
- * This covers exactly the system variables bios/tosvars.h declares
- * (i.e. the ones used by C code); a handful of others that aren't
- * declared there (con_state, themd, bufl, pun_ptr, vbclock) already
- * have -- or, for vbclock, now get -- real storage next to their one
- * user instead.
+ * Ssystem() translates historical selectors to these symbols. Flat TOS
+ * builds still get fixed-address storage from tosvars.ld. Managed m68k
+ * builds use this storage for runtime variables and keep the early-boot
+ * state and crash record in a separate linker section.
  *
  * This file is distributed under the GPL, version 2 or at your
  * option any later version.  See doc/license.txt for details.
@@ -40,7 +23,10 @@ LONG (*etv_critic)(WORD err, WORD dev);
 void (*etv_term)(void);
 void (*swv_vec)(void);
 
+#if !ARCH_M68K
 UBYTE *phystop;
+WORD bootdev;
+#endif
 UBYTE *membot;
 UBYTE *memtop;
 
@@ -48,7 +34,6 @@ volatile WORD flock;
 WORD seekrate;
 WORD timer_ms;
 WORD fverify;
-WORD bootdev;
 UBYTE defshiftmod;
 UBYTE sshiftmod;
 
@@ -75,6 +60,7 @@ LONG drvbits;
 UBYTE *dskbufp;
 WORD dumpflg;
 
+#if !ARCH_M68K
 /*
  * unlike m68k, this isn't overlaid on any real ROM header memory -- neither
  * ARM nor x86-64 has software depending on the exact byte layout of
@@ -101,6 +87,7 @@ const OSHEADER os_header = {
     NULL,                                       /* os_run */
     0,                                          /* os_dummy */
 };
+#endif
 
 const OSHEADER *sysbase;
 UBYTE *end_os;
@@ -132,4 +119,6 @@ PFVOID vbl_list[8];
 /* on m68k this is patched externally in the OSXH header (see startup.S);
  * neither ARM nor x86-64 has such a header, so the boot delay is simply
  * always disabled. */
+#if !ARCH_M68K
 UBYTE osxhbootdelay;
+#endif

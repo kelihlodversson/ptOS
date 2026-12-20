@@ -1,4 +1,4 @@
-pTOS - x86-64 syscall entry and trap-class dispatch convention
+pt/OS - x86-64 syscall entry and trap-class dispatch convention
 ================================================================
 
 This documents how a GEMDOS/BIOS/XBIOS call reaches the kernel on the
@@ -13,16 +13,14 @@ Background: how the other ports do this
 On m68k, and on ARM's own simulation of the same hardware trap table
 (bios/arch/arm/vectorsasm.S), each call class gets its own CPU trap
 number -- 1 for GEMDOS, 13 for BIOS, 14 for XBIOS -- with a shared
-low-memory vector table (VEC_GEM/VEC_BIOS/VEC_XBIOS, bios/vectors.h)
+vector table (VEC_GEM/VEC_BIOS/VEC_XBIOS, bios/vectors.h)
 steering the CPU trap to gemtrap()/biostrap()/xbiostrap(), which then
 dispatch by function number into the existing, architecture-neutral
 handler tables: bdos/bdosmain.c's osif() for GEMDOS, bios.c's
 bios_vecs[] for BIOS, xbios.c's xbios_vecs[] for XBIOS.
 
-x86-64 has no equivalent hardware trap-number table to populate, and
-nothing on this arch reads back what bios_init() writes into
-VEC_GEM/VEC_BIOS/VEC_XBIOS -- see x86_64_map_low_vectors() in pgtable.c.
-Instead, every call reaches the kernel through the `syscall` instruction,
+On x86-64 the Setexc() compatibility table lives in kernel data. Every
+call reaches the kernel through the `syscall` instruction,
 using a register convention that mirrors the m68k trap numbers closely
 enough to reuse the same handler tables unchanged.
 
@@ -193,7 +191,7 @@ the data goes, and checks exactly that before the call runs; the other
 arguments are scalars and are not looked at.  A pointer fails, with EIMBA, if
 the range is not all mapped and user-accessible (writable for an output) in
 the calling process, wraps around the 32-bit space, or lies in the
-supervisor-only mappings (the low system vectors at 0x84, say).  Calls the
+supervisor-only mappings. Calls the
 kernel makes itself (kernel_trap(), from_ring3 = 0) are not checked: their
 pointers are the kernel's own.
 
@@ -209,10 +207,11 @@ does that it is refused (EACCDN), or, for Setpalette(), served from a copy.
     3  Bconout(dev, c)      scalars
     4  Rwabs(...)           argument struct copied in; the buffer is checked
                             (and made writable for a read) before the device
-                            operation (trap.c)
+                            operation (trap.c). A buffer at address zero
+                            cannot transfer sectors. For the floppy
+                            media-change request, zero is a sentinel.
     5  Setexc(num, vec)     vec must be -1 (a query), else EACCDN; num must
-                            be 0..0x102, else ERANGE (it is scaled and read
-                            as a kernel address).  Installing a vector is for
+                            be 0..0x102, else ERANGE. Installing a vector is for
                             the kernel.  An old vector above the user range
                             comes back as 0 (doc/kernel-pointers.txt)
     6  Tickcal()            scalars
@@ -282,7 +281,7 @@ enabled for an architecture, it needs its row here and in
 bios/biosaccess.c first.
 
 The test is tests/x32_probe/x32_probe.c, mode A: an unmapped address, a
-kernel address, the supervisor-only low vectors (0x84), a read-only page
+kernel address, an unmapped low address (0x84), a read-only page
 (for an output), a range that crosses the top of the mapping, a 32-bit wrap,
 a vector number that would be a wild read, and arguments that only look like
 addresses (the registers of a call that does not use them), run by the boot

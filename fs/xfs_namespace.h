@@ -41,6 +41,10 @@ typedef struct {
 
 LONG xfs_handle_read(const struct fs_handle *handle, LONG len, UBYTE *buf);
 LONG xfs_handle_write(const struct fs_handle *handle, LONG len, const UBYTE *buf);
+BOOL xfs_handle_is_pty_slave(const struct fs_handle *);
+LONG xfs_handle_pty_bios_input_status(const struct fs_handle *);
+LONG xfs_handle_pty_bios_read(const struct fs_handle *, UBYTE *);
+LONG xfs_handle_pty_bios_output(const struct fs_handle *, UBYTE, BOOL);
 LONG xfs_handle_user_transfer(const struct fs_handle *, BOOL write, LONG len, void *buf);
 LONG xfs_read_console_line(WORD descriptor, UBYTE *output, unsigned limit);
 UWORD xfs_handle_status_flags(const struct fs_handle *);
@@ -70,6 +74,7 @@ LONG xfs_handle_datime(const struct fs_handle *handle, UWORD *time, UWORD *date,
  * owned, so they don't leak.
  */
 void xfs_proc_exit(PD *r);
+void xfs_shutdown_cwds(void);
 
 /* Transactional inheritance: acquire all slots before publishing child CWD.
  * No driver callbacks or allocations. Failure leaves the child unchanged. */
@@ -80,6 +85,7 @@ LONG xfs_cwd_inherit(PD *child, PD *parent);
 /* Media change: invalidate durable FAT cookies before freeing their DND tree.
  * Referenced table slots remain reserved tombstones until their owners drop. */
 void xfs_invalidate_fat_drive(WORD drive);
+void xfs_retire_block_mounts(WORD drive);
 
 /* GEMDOS entry points for configurations with XFS enabled. */
 LONG xfs_dreadents(LONG, uintptr_t, ULONG, ULONG);
@@ -89,6 +95,7 @@ LONG xfs_do_pathconf(const char *path, WORD which);
 LONG xfs_do_fs_info(const char *path, GEMDOS_FS_INFORMATION *info);
 LONG xfs_sync_providers(void);
 LONG xfs_do_dfree(WORD drv, ULONG *buf);
+LONG xfs_drive_removable(WORD drive);
 LONG xfs_do_mkdir(const char *path);
 LONG xfs_do_rmdir(const char *path);
 LONG xfs_do_chdir(const char *path);
@@ -102,5 +109,6 @@ LONG xfs_do_open_bounded(const char *path, WORD mode, LONG max_fd);
 LONG xfs_do_create(const char *path, UWORD attr, LONG max_fd);
 LONG xfs_do_unlink(const char *path);
 LONG xfs_do_chmod(const char *path, WORD wrt, WORD mod);
+LONG xfs_do_permissions(const char *, BOOL change_owner, UWORD mode_or_uid, UWORD gid);
 LONG xfs_do_rename(const char *p1, const char *p2);
 #endif /* XFS_NAMESPACE_H */

@@ -5,6 +5,7 @@
 #include "string.h"
 #include "fs.h"
 #include "xfs.h"
+#include "rootfs.h"
 #include "proc.h"
 #include "bdosstub.h"
 #include "gemerror.h"
@@ -99,10 +100,16 @@ long xopen_bounded(const char *path, WORD mode, LONG max_fd)
     return open_fixture(path, mode);
 }
 
-LONG xfs_open_description(const char *path, UWORD mode, UWORD attr, BOOL create, XFS_FILE **out)
+LONG xfs_open_boot_config(WORD device, BOOL physical)
 {
-    long h = open_fixture(path, mode);
-    assert(!attr && !create);
+    assert(device == 2);
+    assert(!physical);
+    return open_fixture("C:\\PTOS.INI", RO_MODE);
+}
+
+LONG xfs_open_program(const char *path, XFS_FILE **out)
+{
+    long h = open_fixture(path, RO_MODE);
     if (h < 0) return h;
     *out = &files[h].description;
     return E_OK;
@@ -320,7 +327,7 @@ static void redirect_vectors(void)
 int main(void)
 {
     parent.p_curdrv = 2;
-    binfmt_boot_init();
+    binfmt_boot_init(bootdev,FALSE);
     reset(NORMAL);
     assert(load() == 0 && interpreter_opens == 1 && !allocations && !handles);
     reset(CLOSE_PROBE);

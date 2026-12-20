@@ -14,6 +14,7 @@
 #include "exec200_check.h"
 #include "exec200_vfork.h"
 #include "../../include/mapping_lifetime_test.h"
+#include "../../include/mintsignal.h"
 #include <mint/mintbind.h>
 #if defined(TEST_WITH_IRQ_RESTART) && defined(TEST_WITH_PRIVATE_CLONE_TEST)
 #include "exec200_irq.h"
@@ -151,6 +152,11 @@ static void replace(int nested, const char *target)
 {
     EXEC200_TAIL t;
     long result;
+
+    exec200_set_credentials("subject");
+    result = exec200_call("NO970.TOS", "\0", environment);
+    if (result != -33L) fail("missing target after changing credentials", result);
+    exec200_saved_credentials("subject");
     /* The genuine commit: same PROCESS, different executable, basepage and
      * root. The tail starts the chain at generation 1. */
     memset(&t, 0, sizeof(t));
@@ -246,6 +252,13 @@ int main(int argc, char **argv)
     const char *argument = test_entry_argument(argc, argv);
     int nested = argument[0] == 'N' ? 1 : argument[0] == 'A' ? 3 : 0;
     int prg = 0;
+#if defined(TEST_WITH_SIGNALS)
+    if (!strcmp(argument, "S")) {
+        Psigblock(1UL << MINT_SIGALRM);
+        if (Tmalarm(25) != 0) fail("arm alarm before replacement", 0);
+        fail("alarm replacement returned", exec200_call("EXEC200B.TOS", "\001S", 0));
+    }
+#endif
 #ifdef TEST_IS_PRG
     prg = argument[0] == 'P';
 #endif

@@ -19,12 +19,13 @@ struct cdis_image {
     CDIS_SURFACE surface;
     struct cdis_image *deferred_next;
     ULONG frame_pins;
-    BOOL deferred_release;
+    ULONG deferred_references;
+    BOOL staged;
 };
 static const char surface_type;
 static CDIS_IMAGE *deferred_images;
 
-static LONG create_surface(ULONG buffer, ULONG bytes)
+static LONG create_surface(ULONG buffer, ULONG bytes, BOOL staged)
 {
     CDIS_LAYOUT layout;
     CDIS_IMAGE *surface;
@@ -42,6 +43,7 @@ static LONG create_surface(ULONG buffer, ULONG bytes)
     surface = ptos_xfs_alloc(sizeof(*surface));
     if (!surface) return ENSMEM;
     *surface = (CDIS_IMAGE){0};
+    surface->staged = staged;
     surface->surface.layout = layout;
     surface->surface.bytes = layout.stride * layout.height;
     rc = ram_xfs_init_fixed(&surface->file, surface->surface.bytes, &surface_type);
@@ -69,8 +71,14 @@ LONG cdis_image_acquire(ULONG fd, CDIS_IMAGE **result)
     CDIS_IMAGE *image = lookup_surface(fd);
     if (!image) return EIHNDL;
     if (!xfs_hold_file(&image->file)) return EAGAIN;
+    image->staged = FALSE;
     *result = image;
     return E_OK;
+}
+
+BOOL cdis_image_sample_mapping(const XFS_FILE *file)
+{
+    return file && ram_xfs_fixed_type(file,&surface_type) && !((const CDIS_IMAGE *)file)->staged;
 }
 
 /* The compositor holds these pins with IRQs masked. Reuse an existing
@@ -85,16 +93,29 @@ void cdis_image_unpin(CDIS_IMAGE *image)
     image->frame_pins--;
 }
 
+static void defer_reference(CDIS_IMAGE *image)
+{
+    if (!image->deferred_references++) {
+        image->deferred_next = deferred_images;
+        deferred_images = image;
+    }
+}
+
+void cdis_image_retire(CDIS_IMAGE *image)
+{
+    uintptr_t irq = kowner_irq_save();
+    defer_reference(image);
+    kowner_irq_restore(irq);
+}
+
 void cdis_image_release(CDIS_IMAGE *image)
 {
     uintptr_t irq;
 
     if (!image) return;
     irq = kowner_irq_save();
-    if (image->frame_pins && !image->deferred_release) {
-        image->deferred_next = deferred_images;
-        image->deferred_release = TRUE;
-        deferred_images = image;
+    if (image->frame_pins && !image->deferred_references) {
+        defer_reference(image);
         kowner_irq_restore(irq);
         return;
     }
@@ -106,6 +127,7 @@ void cdis_reap_images(void)
 {
     CDIS_IMAGE **link, *image;
     uintptr_t irq;
+    ULONG references;
 
     /* XFS final close and RAMFS reclamation run in task context, never in
      * the strip renderer. A rebound image may have been pinned again. */
@@ -117,12 +139,19 @@ void cdis_reap_images(void)
         if (image) {
             *link = image->deferred_next;
             image->deferred_next = NULL;
-            image->deferred_release = FALSE;
+            references = image->deferred_references;
+            image->deferred_references = 0;
         }
         kowner_irq_restore(irq);
         if (!image) return;
-        xfs_close_file(&image->file);
+        while (references--) xfs_close_file(&image->file);
     }
+}
+
+void cdis_image_size(const CDIS_IMAGE *image, ULONG *width, ULONG *height)
+{
+    *width = image->surface.layout.width;
+    *height = image->surface.layout.height;
 }
 
 ULONG cdis_image_revision(CDIS_IMAGE *image)
@@ -227,8 +256,10 @@ LONG cdis_service(ULONG operation, ULONG buffer, ULONG bytes, ULONG fd)
     CDIS_DISPLAY info;
 
 #if CONF_WITH_CDIS_SURFACES
-    if (operation == CDIS_SURFACE_CREATE)
-        return create_surface(buffer, bytes);
+    if (operation == CDIS_SURFACE_CREATE) {
+        if (fd > CDIS_SURFACE_STAGED) return EINVAL;
+        return create_surface(buffer, bytes, fd == CDIS_SURFACE_STAGED);
+    }
     if (operation == CDIS_SURFACE_INFO)
         return surface_info(fd, buffer, bytes);
 #else

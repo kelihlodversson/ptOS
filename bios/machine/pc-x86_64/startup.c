@@ -19,6 +19,7 @@
 #include "config.h"
 #include "portab.h"
 #include "efi.h"
+#include "rootfs.h"
 #include "earlycon.h"
 #include "io.h"
 #include "pgtable.h"
@@ -52,6 +53,7 @@ static UBYTE boot_stack[BOOT_STACK_BYTES] __attribute__((aligned(16)));
 static UBYTE saved_memory_map[X86_64_EFI_MAP_BYTES] __attribute__((aligned(8)));
 static UQUAD saved_map_size;
 static UQUAD saved_descriptor_size;
+EFI_BOOT_PARTITION efi_boot_partition;
 
 extern void x86_64_relocate_higher_half(UQUAD high_half_target, UQUAD cr3_value,
                                          void *new_stack_top) NORETURN;
@@ -70,6 +72,45 @@ static void copy_bytes(void *dst, const void *src, UQUAD n)
 
     for (i = 0; i < n; i++)
         d[i] = s[i];
+}
+
+static void capture_boot_partition(EFI_BOOT_SERVICES *bs, EFI_HANDLE device)
+{
+    EFI_GUID device_path_guid = {0x09576e91,0x6d3f,0x11d2,
+                                 {0x8e,0x39,0x00,0xa0,0xc9,0x69,0x72,0x3b}};
+    const UBYTE *path;
+    unsigned nodes;
+
+    if (!device || (bs->HandleProtocol(device,&device_path_guid,(void **)&path) & EFI_ERROR_BIT))
+        return;
+    for (nodes = 0; nodes < 64 && path[0] != 0x7f; nodes++) {
+        unsigned length = path[2] | (path[3] << 8);
+
+        if (length < 4 || length > 4096)
+            return;
+        /* UEFI Media Hard Drive device path node. Fields are byte-packed. */
+        if (path[0] == 4 && path[1] == 1 && length == 42) {
+            UQUAD start, size;
+            UBYTE signature_type = path[41];
+
+            efi_boot_partition.present = TRUE;
+            copy_bytes(&start,path + 8,8);
+            copy_bytes(&size,path + 16,8);
+            /* A PC-AT device path may omit its MBR signature. */
+            if (!signature_type && path[40] == 1)
+                signature_type = 1;
+            if (start <= UINT32_MAX && size && size <= UINT32_MAX &&
+                (signature_type == 1 || signature_type == 2)) {
+                efi_boot_partition.start = start;
+                efi_boot_partition.size = size;
+                efi_boot_partition.signature_type = signature_type;
+                if (path[41])
+                    copy_bytes(efi_boot_partition.signature,path + 24,16);
+            }
+            return;
+        }
+        path += length;
+    }
 }
 
 static NORETURN void hang(void)
@@ -127,6 +168,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     status = bs->HandleProtocol(ImageHandle, &loaded_image_guid, (void **)&loaded_image);
     if (status & EFI_ERROR_BIT)
         panic("HandleProtocol(LoadedImage) failed");
+    capture_boot_partition(bs,loaded_image->DeviceHandle);
 
     image_base = (UQUAD)(uintptr_t)loaded_image->ImageBase;
     image_size = loaded_image->ImageSize;
@@ -272,10 +314,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable
     /*
      * Three independent reserved ranges, not one spanning all of them:
      * this image's own load span, separately physical [0, 2 MiB) -- a
-     * conservative margin kept unallocated even though
-     * x86_64_map_low_vectors() (called later, post-jump) no longer needs
-     * it specifically (it maps virtual address 0 to an ordinary
-     * allocated page now, not this exact range -- see its own comment) --
+     * conservative margin reserved for legacy firmware use --
      * and the EFI GOP framebuffer's own aperture (#332), wherever firmware
      * put it: gop_probe() already ran (efi_main(), above, before
      * ExitBootServices()), so the range is known here, before any
@@ -352,63 +391,6 @@ void NORETURN x86_64_higher_half_main(void)
 
     x86_64_drop_identity_map();
     earlycon_puts("pTOS x86-64: identity mapping dropped\n");
-
-    /*
-     * Must follow the drop above, not precede it: both target PML4 slot 0
-     * (see x86_64_map_low_vectors()'s own comment). Gives the shared
-     * core's generic bios_init() (bios/bios.c) somewhere real to write
-     * VEC_GEM/VEC_BIOS/VEC_XBIOS -- nothing on this arch reads them back
-     * (trap.c dispatches directly, see its own comment), but bios_init()
-     * writes through them unconditionally regardless of arch.
-     *
-     * x86_64_map_low_vectors() wants a 2 MiB-aligned physical page to
-     * back virtual address 0 with -- real RAM the physical-memory
-     * allocator (pmem.c) already vouches for, not physical address 0
-     * itself (see that function's own comment on why that would not be
-     * portable). x86_64_pmem_alloc_pages() only guarantees the ordinary
-     * 4 KiB (X86_64_PAGE_SIZE) alignment every free region already has,
-     * so this allocates twice the 2 MiB actually needed and rounds the
-     * returned base up to the next 2 MiB boundary, which is guaranteed to
-     * still fall within the allocated span; the wasted lead-in is cheap
-     * at this boot stage.
-     */
-    {
-        UQUAD raw_phys = x86_64_pmem_alloc_pages(2 * (X86_64_PAGE_2M_SIZE / X86_64_PAGE_SIZE));
-        UQUAD aligned_phys = (raw_phys + X86_64_PAGE_2M_SIZE - 1) & ~(X86_64_PAGE_2M_SIZE - 1);
-
-        x86_64_map_low_vectors(aligned_phys);
-    }
-    earlycon_puts("pTOS x86-64: low system-vector area mapped\n");
-
-    /*
-     * A discriminating check, not just "didn't crash": VEC_TRAP1 (0x84,
-     * bios/vectors.h) is one of the specific offsets bios_init() and the
-     * trap dispatch path (#349) actually read/write, not just an
-     * arbitrary address within [0, 2 MiB). Writing a known sentinel there
-     * and reading it back proves this exact offset is really backed by
-     * the newly mapped page, not e.g. off by a PML4/PDPT/PD index
-     * somewhere upstream. x86_64_map_low_vectors() already zeroed it, so
-     * this also incidentally confirms the zero loop reached this offset.
-     */
-    {
-        /* GCC's -Warray-bounds statically flags dereferencing a small
-         * literal address as "likely null" -- true in general, but this
-         * one is deliberately backed by the mapping just installed above;
-         * routing it through a volatile intermediate (rather than a bare
-         * cast of the 0x84 literal) hides the constant from that analysis
-         * without weakening the check itself. */
-        volatile UQUAD vec_trap1_addr = 0x84;
-        volatile UQUAD *vec_trap1 = (volatile UQUAD *)(uintptr_t)vec_trap1_addr;
-        const UQUAD sentinel = 0x1122334455667788ULL;
-
-        if (*vec_trap1 != 0)
-            panic("low system-vector area: VEC_TRAP1 not zeroed");
-        *vec_trap1 = sentinel;
-        if (*vec_trap1 != sentinel)
-            panic("low system-vector area verification failed");
-        *vec_trap1 = 0;
-        earlycon_puts("pTOS x86-64: low system-vector area verified\n");
-    }
 
     print_hex_line("pTOS x86-64: physical memory free=", pmem_free_bytes());
     print_hex_line("  highest_addr=", x86_64_pmem_highest_addr());

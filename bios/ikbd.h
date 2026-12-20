@@ -29,6 +29,12 @@
 
 #define HOTSWITCH_MODE (MODE_LSHIFT|MODE_ALT)
 
+/* Atari IKBD scan codes used by host keyboard adapters. */
+#define IKBD_KEY_UNDO 0x61
+#define IKBD_KEY_HELP 0x62
+#define IKBD_KEY_KP_LPAREN 0x63
+#define IKBD_KEY_KP_RPAREN 0x64
+
 extern UBYTE shifty;
 
 /*
@@ -77,7 +83,7 @@ struct keytbl {
   const UBYTE *altshft;
   const UBYTE *altcaps;
   /*
-   * pointer to a variable-length array of 1-7 entries, for dead key support.
+   * pointer to DEADMAX - DEADMIN + 1 entries, for dead key support.
    * each entry is a pointer to a dead key translation table, consisting
    * of (scan code, char code) pairs, terminated by a zero byte.  see
    * the French keyboard table for a good example.
@@ -101,6 +107,10 @@ void kbd_init(void);
 
 /* called by ikbdvec to handle key events */
 void kbd_int(UBYTE scancode);
+void kbd_int_key(unsigned key, BOOL down, UBYTE legacy);
+void keyboard_caps_transition(BOOL down);
+BOOL keyboard_caps_state(void);
+void keyboard_stop_console_repeat(void);
 
 /* called by timer C int to handle key repeat */
 void kb_timerc_int(void);
@@ -116,12 +126,14 @@ LONG kbshift(WORD flag);
 WORD keyboard_shifted(WORD scancode);
 #if CONF_WITH_CUIS
 LONG keyboard_map_lookup(UQUAD scancode, UQUAD table);
+LONG keyboard_repeat_config(void);
 #endif
 LONG keytbl(const UBYTE* norm, const UBYTE* shft, const UBYTE* caps);
 WORD kbrate(WORD initial, WORD repeat);
 void bioskeys(void);
 
 void ikbdws(WORD cnt, const UBYTE *ptr);
+LONG ikbdws_user(WORD cnt, const UBYTE *ptr);
 void ikbd_writeb(UBYTE b);
 void ikbd_writew(WORD w);
 

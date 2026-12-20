@@ -33,11 +33,7 @@ void pc_x86_64_memory_init(void);
 
 /*
  * Allocates the window's physical backing, maps it (see procmem.c) and
- * starts procmem's tracking.  Must run after x86_64_build_physmap() and
- * after x86_64_map_low_vectors() (shares PML4 slot 0 with it, see
- * x86_64_map_kernel_pages()'s own comment in pgtable.h) -- in practice,
- * any time after pc_x86_64_memory_init(), which already satisfies both
- * preconditions.
+ * starts procmem's tracking. Call after pc_x86_64_memory_init().
  */
 void x86_64_low_tpa_init(void);
 

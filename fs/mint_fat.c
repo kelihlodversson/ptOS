@@ -32,6 +32,15 @@
 /* pTOS port of sys/fatfs.c at FreeMiNT
  * 6f27d043a6940e0cc5d830a74856bb51c2c373f1. */
 #include "mint_fat_port.h"
+static PTOS_FS_DEFAULTS fat_defaults;
+#if CONF_WITH_PT_LOGIN
+static WORD fat_boot_volume = -1;
+
+void mint_fat_protect_boot_volume(WORD drive)
+{
+    fat_boot_volume = drive;
+}
+#endif
 
 /*
  * internal version
@@ -1923,12 +1932,12 @@ is_exec (register const char *src)
 
     /* 0x544f5300L = TOS, 0x54545000L = TTP, 0x50524700L = PRG
      * 0x41505000L = APP, 0x47545000L = GTP, 0x41434300L = ACC
-     * 0x534c4200L = SLB
+     * 0x534c4200L = SLB, 0x454c4600L = ELF
      */
 
     return (i == 0x544f5300L || i == 0x54545000L || i == 0x50524700L ||
         i == 0x41505000L || i == 0x47545000L || i == 0x41434300L ||
-        i == 0x534c4200L);
+        i == 0x534c4200L || i == 0x454c4600L);
 }
 
 /*
@@ -4067,8 +4076,8 @@ fatfs_getxattr (fcookie *fc, XATTR *xattr)
     xattr->dev  = c->dev;
     xattr->rdev = c->rdev;
 
-    xattr->uid  = ROOT_UID (c->dev);
-    xattr->gid  = ROOT_GID (c->dev);
+    xattr->uid  = (fat_defaults.present & FS_DEFAULT_UID) ? fat_defaults.uid : ROOT_UID(c->dev);
+    xattr->gid  = (fat_defaults.present & FS_DEFAULT_GID) ? fat_defaults.gid : ROOT_GID(c->dev);
 
     xattr->blksize  = CLUSTSIZE (c->dev);
     xattr->nlink    = 1;
@@ -4099,22 +4108,33 @@ fatfs_getxattr (fcookie *fc, XATTR *xattr)
     }
     else
     {
+        ulong cluster_bytes = xattr->blksize;
+
         xattr->mode = S_IFREG;
 
         xattr->size = c->flen;
-        xattr->nblocks  = (xattr->size + xattr->blksize - 1) / xattr->blksize;
+        /* Round up without crossing the signed-long or FAT file-size limit. */
+        xattr->nblocks = c->flen / cluster_bytes + (c->flen % cluster_bytes != 0);
     }
 
-    xattr->mode |= (ROOT_MODE (c->dev) & DEFAULT_DIRMODE);
-
-    if (!(c->info.attr & FA_DIR))
-    {
+    if (c->info.attr & FA_DIR) {
+        xattr->mode |= (fat_defaults.present & FS_DEFAULT_DIR_MODE) ?
+                       fat_defaults.dir_mode : ROOT_MODE(c->dev) & DEFAULT_DIRMODE;
+    } else if (fat_defaults.present & FS_DEFAULT_FILE_MODE) {
+        xattr->mode |= fat_defaults.file_mode;
+    } else {
+        xattr->mode |= ROOT_MODE(c->dev) & DEFAULT_DIRMODE;
         if (!is_exec (c->info.name + 8))
         {
             xattr->mode &= ~(S_IXUSR | S_IXGRP | S_IXOTH);
         }
     }
 
+#if CONF_WITH_PT_LOGIN
+    /* Unconfigured FAT data volumes keep ordinary shared access. */
+    if (!fat_defaults.present)
+        xattr->mode |= S_IWGRP | S_IWOTH;
+#endif
     if (c->info.attr & FA_RDONLY)
     {
         xattr->mode &= ~(S_IWUSR | S_IWGRP | S_IWOTH);
@@ -4124,6 +4144,13 @@ fatfs_getxattr (fcookie *fc, XATTR *xattr)
     {
         xattr->mode = S_IFLNK | 0777;
     }
+#if CONF_WITH_PT_LOGIN
+    /* Permissions follow the volume through C:/, V:/ and other aliases. */
+    if (c->dev == fat_boot_volume) {
+        xattr->uid = 0;
+        xattr->mode &= ~(S_IWGRP | S_IWOTH);
+    }
+#endif
 
     xattr->mtime    = le2cpu16 (c->info.time);
     xattr->mdate    = le2cpu16 (c->info.date);
@@ -5139,6 +5166,7 @@ void mint_fat_retire(WORD drv)
     root->retired = TRUE;
     root->links++;
     rel_cookie(root);
+    xfs_invalidate_fat_drive(drv);
 }
 
 static long _cdecl
@@ -5449,7 +5477,7 @@ fatfs_open (FILEPTR *f)
     FILE *ptr;
 
     REQUIRE_MEDIA(&f->fc);
-    if (c->open && denyshare (c->open, f))
+    if (c->open && xfs_deny_share(c->open,f))
     {
         return EACCES;
     }
@@ -5792,19 +5820,30 @@ static long _cdecl fatfs_component_names(fcookie *parent, fcookie *child, const 
     return E_OK;
 }
 
+#define FAT_XFS_FLAGS (PTOS_XFS_UNSIGNED_DOS_FIELDS | PTOS_XFS_DOS_OPEN_BITS | PTOS_XFS_MINT_SHARE)
+
+static struct ptos_xfs_extensions fat_extensions = {
+    .version = PTOS_XFS_EXT_VERSION,
+    .size = sizeof(fat_extensions),
+    .flags = FAT_XFS_FLAGS,
+    .clone_dir = fatfs_clone_dir,
+    .component_names = fatfs_component_names,
+    .backing_size = fatfs_backing_size,
+    .read_at = fatfs_read_at,
+    .backing_key = fatfs_backing_key
+};
+
+void mint_fat_configure(const PTOS_FS_DEFAULTS *defaults)
+{
+    fat_defaults = *defaults;
+    fat_extensions.flags = FAT_XFS_FLAGS;
+    if (defaults->present || CONF_WITH_PT_LOGIN)
+        fat_extensions.flags |= PTOS_XFS_MODE_PERMISSIONS | PTOS_XFS_FIXED_MODE;
+}
+
 const struct ptos_xfs_mount *mint_fat_mount(void)
 {
-    static const struct ptos_xfs_extensions extensions = {
-        .version = PTOS_XFS_EXT_VERSION,
-        .size = sizeof(extensions),
-        .flags = PTOS_XFS_UNSIGNED_DOS_FIELDS | PTOS_XFS_DOS_OPEN_BITS | PTOS_XFS_MINT_SHARE,
-        .clone_dir = fatfs_clone_dir,
-        .component_names = fatfs_component_names,
-        .backing_size = fatfs_backing_size,
-        .read_at = fatfs_read_at,
-        .backing_key = fatfs_backing_key
-    };
-    static const struct ptos_xfs_mount mount = { &fatfs_filesys, &extensions };
+    static const struct ptos_xfs_mount mount = { &fatfs_filesys, &fat_extensions };
 
     fatfs_init();
     return &mount;

@@ -191,6 +191,29 @@ jobs:
           make -C freemint-boot-rom -j2 COUNTRY=us UNIQUE=us
           python3 tools/test-xfs-bio-boot.py m68k "$work/ptos.elf" --freemint "$work/MINT000.PRG" "$work/INIT.TOS" freemint-boot-rom/ptos256us.img
 
+      - name: Exercise read-write ext2 through GEMDOS and check disk consistency
+        env:
+          TARGET: ${{ matrix.target }}
+          KERNEL: ${{ matrix.kernel }}
+        run: |
+          CONFIG_= python3 - <<'PYCONFIG'
+          import kconfiglib
+          conf = kconfiglib.Kconfig()
+          conf.load_config()
+          assert conf.syms["CONF_WITH_EXT2"].str_value == "y"
+          for option in ("CONF_WITH_SHUTDOWN", "CONF_WITH_REGRESSION_TESTS", "CONF_WITH_RAMFS"):
+              conf.syms[option].set_value("y")
+              assert conf.syms[option].str_value == "y", option
+          for option in ("CONF_WITH_XFS_BIO_TEST", "CONF_WITH_XFS_TEST", "CONF_WITH_X86_64_MEMTEST"):
+              if option in conf.syms:
+                  conf.syms[option].set_value("n")
+          conf.write_config()
+          PYCONFIG
+          make -j2 all obj/ext2-probe.prg
+          python3 tools/test-ext2-boot.py "$TARGET" "$KERNEL" obj/ext2-probe.prg --rev0
+          python3 tools/test-ext2-boot.py "$TARGET" "$KERNEL" obj/ext2-probe.prg --root-only
+          python3 tools/test-ext2-boot.py "$TARGET" "$KERNEL" obj/ext2-probe.prg --mounts-only
+
   # Temporary: pin the build matrix until Ubuntu 26.04 compatibility is validated.
   elf-shared-core:
     name: x32 ELF shared-library metadata
@@ -271,6 +294,7 @@ jobs:
           HOSTCC='gcc-13 -D_FORTIFY_SOURCE=3 -fstack-protector-strong' /tmp/elf-shared-venv/bin/python tools/test-process-search.py
           ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 /tmp/elf-shared-venv/bin/python tools/test-process-search.py --sanitize
           /tmp/elf-shared-venv/bin/python tools/test-process-directory-xfs.py
+          /tmp/elf-shared-venv/bin/python tools/test-process-directory-xfs.py --no-volume
           HOSTCC="gcc-13 -D_FORTIFY_SOURCE=3 -fstack-protector-strong" /tmp/elf-shared-venv/bin/python tools/test-process-directory-xfs.py
           ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 /tmp/elf-shared-venv/bin/python tools/test-process-directory-xfs.py --sanitize
       - name: Test regression worker log preservation
@@ -810,8 +834,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {cpu: '68030', config: falcon-aspace}
-          - {cpu: '68040', config: falcon-aspace040}
+          - {cpu: '68030', config: falcon-aspace, image_type: TARGET_512, rom: ptos512k.img}
+          - {cpu: '68040', config: falcon-aspace040, image_type: TARGET_1024, rom: ptos1024k.img}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -826,10 +850,10 @@ jobs:
       - name: Time the pBench drawing workloads through libvdi
         run: |
           make '${{ matrix.config }}_defconfig'
-          CONFIG_= python3 -m setconfig CONF_WITH_CDIS_SURFACES=y
+          CONFIG_= python3 -m setconfig '${{ matrix.image_type }}=y' OPTIMIZE_SIZE=y CONF_WITH_CDIS_SURFACES=y
           grep -qx CONF_WITH_CDIS_SURFACES=y .config
-          make -j2 ptos512k.img obj/ldso/runtime/GEMSYS obj/libvdi/PBENCH.TOS
-          python3 tools/pBench/run-native-hatari.py --cpu '${{ matrix.cpu }}' --output logs/pbench-native.txt
+          make -j2 '${{ matrix.rom }}' obj/ldso/runtime/GEMSYS obj/libvdi/PBENCH.TOS
+          python3 tools/pBench/run-native-hatari.py --cpu '${{ matrix.cpu }}' --rom '${{ matrix.rom }}' --output logs/pbench-native.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -1090,31 +1114,6 @@ jobs:
             build.log
           retention-days: 14
 
-  homebrew:
-    name: Homebrew SDKs and builds (macOS)
-    runs-on: macos-26
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-      - uses: ./.github/actions/setup-toolchain
-        with:
-          arch: all
-      - name: Test all installed SDKs together
-        run: |
-          for formula in ptos-m68k ptos-arm ptos-x86_64; do
-            brew test "kelihlodversson/ptos-toolchain/$formula"
-          done
-      - name: Build m68k, ARM and UEFI with the default prefixes
-        run: |
-          for config in virt-m68k-aspace virt-arm-aspace pc-x86_64; do
-            make distclean
-            make "${config}_defconfig"
-            make -j3
-            make -j3 runtests.tos
-          done
-
   # The regression tests under Hatari (tests/, doc in tests/readme.md): the
   # test disk on an emulated STE in the ST screen modes, a Falcon with a 68030
   # and with a 68040, and a TT, the MMU ones with the MMU on.  The combinations
@@ -1151,10 +1150,7 @@ jobs:
       - name: Report the Hatari version
         run: hatari --version || true     # (it exits with 1)
 
-      # Both TT MMU ROMs write the complete verdicts to a guest FAT log.
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.x'
+      # All managed Falcon and TT runs collect the guest's FAT log.
       - uses: ./.github/actions/apt-install
         with:
           packages: mtools
@@ -1207,7 +1203,7 @@ jobs:
   # does not have to be edited every time a configuration is added.
   all-builds:
     name: All builds
-    needs: [build, build-atari, x86_64, regression, shared-pexec, release-archives, raspi-sdcard, homebrew]
+    needs: [build, build-atari, x86_64, regression, shared-pexec, release-archives, raspi-sdcard]
     # Runs even when a configuration failed, which is the whole point, but not
     # when the run was cancelled: superseding a pull request run is normal, and
     # reporting the leftover as a failed build is just misleading.
@@ -1242,7 +1238,6 @@ jobs:
           echo "positive shared Pexec: ${{ needs.shared-pexec.result }}"
           echo "release archives:      ${{ needs.release-archives.result }}"
           echo "raspi SD card image:   ${{ needs.raspi-sdcard.result }}"
-          echo "Homebrew SDKs/builds:  ${{ needs.homebrew.result }}"
 
           ok=true
           [ '${{ needs.build.result }}' = success ] || ok=false
@@ -1252,7 +1247,6 @@ jobs:
           [ '${{ needs.shared-pexec.result }}' = success ] || ok=false
           [ '${{ needs.release-archives.result }}' = success ] || ok=false
           [ '${{ needs.raspi-sdcard.result }}' = success ] || ok=false
-          [ '${{ needs.homebrew.result }}' = success ] || ok=false
 
           if ! $ok; then
             echo "::error::at least one required job failed (configuration build, regression suite, release archives or SD card image): see the results above"

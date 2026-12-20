@@ -5,6 +5,7 @@
 #include "intmath.h"
 #include "transport.h"
 #include "application.h"
+#include "fnts.h"
 #include "app_context.h"
 #include "layout.h"
 #include "gemframegeom.h"
@@ -42,6 +43,47 @@ static void discard_backing(struct window_backing *backing)
     aes_vdi_surface_unmap(backing->surface);
     if (backing->fd >= 0) aes_vdi_surface_close(backing->fd);
     backing->surface = NULL;
+}
+
+static void discard_window_paint(struct window_paint *paint)
+{
+    ULONG mask = aes_redraw_block_signals();
+    VDI_SURFACE *source = __atomic_exchange_n(&paint->source,NULL,__ATOMIC_ACQ_REL);
+
+    aes_vdi_surface_unmap(source);
+    discard_backing(&paint->target);
+    discard_backing(&paint->retired);
+    __atomic_store_n(&paint->tid,0,__ATOMIC_RELEASE);
+    aes_redraw_restore_signals(mask);
+}
+
+static void discard_retired_window_paint(struct window_paint *paint)
+{
+    /* A thread can exit after transferring the candidate to its window. */
+    if (paint->target.surface && paint->target.surface == paint->window->backing.surface) {
+        paint->target.fd = -1;
+        paint->target.surface = NULL;
+    }
+    if (paint->retired.surface == paint->window->backing.surface)
+        paint->retired.surface = NULL;
+    discard_window_paint(paint);
+}
+
+/* An abandoned VDI scope and its unpublished image belong to the same
+ * thread. Reap them together before reusing a slot. */
+static void reap_window_paints(AES_APP_CONTEXT *app, ULONG tid)
+{
+    unsigned int i;
+    for (i = 0; i < GEM_UPDATE_LIMIT; i++) {
+        struct window_paint *paint = &app->windows.paints[i];
+        ULONG owner = __atomic_load_n(&paint->tid,__ATOMIC_ACQUIRE);
+        if (owner && owner != tid && !aes_redraw_thread_alive(owner)) {
+            ULONG mask = aes_redraw_block_signals();
+            vdi_context_discard_thread(app->graphics.render_context,owner,false);
+            discard_retired_window_paint(paint);
+            aes_redraw_restore_signals(mask);
+        }
+    }
 }
 
 #if CONF_WITH_AES_OPAQUE_MOVES
@@ -83,7 +125,10 @@ static BOOL end_redraw(AES_APP_CONTEXT *app, unsigned int level)
     AES_WINDOW_STATE *windows = &app->windows;
     LONG token = windows->redraw_tokens[level];
     if (!token) return TRUE;
-    if (vdi_context_end(app->graphics.render_context,token) != E_OK) return FALSE;
+    /* The outer classic selection outlives END_UPDATE and an empty
+     * WF_NEXTXYWH. Nested scopes still pop back to their previous target. */
+    if (token != __atomic_load_n(&windows->classic_target,__ATOMIC_ACQUIRE) &&
+        vdi_context_end(app->graphics.render_context,token) != E_OK) return FALSE;
     windows->redraw_tokens[level] = 0;
     windows->redraw_scopes--;
 #if CONF_WITH_AES_OPAQUE_MOVES
@@ -106,6 +151,7 @@ static LONG acquire_update(AES_APP_CONTEXT *app, LONG session, ULONG mode)
     LONG result = cuis_call6(CUIS_DISPLAY_LOCK,session,1,mode,0,0,0);
     if (result != E_OK) return result;
     aes_claim_redraws(app);
+    reap_window_paints(app,app->windows.redraw_owner_tid);
     if (app->windows.update_depth == GEM_UPDATE_LIMIT) {
         (void)cuis_call6(CUIS_DISPLAY_LOCK,session,0,0,0,0,0);
         return ENSMEM;
@@ -124,32 +170,44 @@ BOOL aes_end_legacy_redraw(AESGLOBAL *global)
     return release_update(app,aes_application_session(global));
 }
 
-static BOOL owns_redraw_scope(const AES_WINDOW_STATE *windows)
+static BOOL owns_legacy_draw_scope(const AES_WINDOW_STATE *windows)
 {
     return windows->redraw_owner_tid == aes_redraw_tid() &&
         (windows->update_depth || windows->frame_overlays || windows->redraw_scopes);
 }
 
-static BOOL begin_legacy_redraw(AESGLOBAL *global)
+static BOOL owns_redraw_scope(const AES_APP_CONTEXT *app)
 {
-    AES_APP_CONTEXT *app = aes_app_context(global);
-    /* A classic hidden-mouse region query can start drawing without an
-     * explicit wind_update(). */
-    if (global->ap_4resv != CLASSIC_CONTEXT_TAG ||
-        !app->graphics.surface_handle || !app->graphics.mouse_depth ||
-        owns_redraw_scope(&app->windows)) return TRUE;
-    if (!mt_wind_update(BEG_UPDATE,global)) return FALSE;
-    app->windows.legacy_redraw = TRUE;
+    return owns_legacy_draw_scope(&app->windows) ||
+           vdi_context_current_paint(app->graphics.render_context) > 0;
+}
+
+/* Denied redraws must be deliverable even while another thread holds the
+ * display. VDI only pops the caller's top token. If ownership transferred
+ * during the pop, leave the new owner's selection intact. */
+static BOOL drop_classic_target(AES_APP_CONTEXT *app)
+{
+    LONG token = __atomic_load_n(&app->windows.classic_target,__ATOMIC_ACQUIRE);
+    if (!token) return TRUE;
+    if (vdi_context_end(app->graphics.render_context,token) != E_OK) return FALSE;
+    __atomic_compare_exchange_n(&app->windows.classic_target,&token,0,FALSE,
+                                __ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
     return TRUE;
 }
 
-static LONG begin_redraw(AES_APP_CONTEXT *app, VDI_SURFACE *surface, WORD x, WORD y,
+static LONG bind_target(AES_APP_CONTEXT *app, VDI_SURFACE *surface, WORD x, WORD y,
                          const GRECT *rect)
 {
     LONG right = min((LONG)rect->g_x + rect->g_w,(LONG)32768);
     LONG bottom = min((LONG)rect->g_y + rect->g_h,(LONG)32768);
     WORD clip[4] = { rect->g_x, rect->g_y, right-1, bottom-1 };
-    LONG token = vdi_context_begin(app->graphics.render_context,surface,x,y,clip);
+    return vdi_context_begin(app->graphics.render_context,surface,x,y,clip);
+}
+
+static LONG begin_redraw(AES_APP_CONTEXT *app, VDI_SURFACE *surface, WORD x, WORD y,
+                         const GRECT *rect)
+{
+    LONG token = bind_target(app,surface,x,y,rect);
     if (token > 0) app->windows.redraw_scopes++;
     return token;
 }
@@ -157,22 +215,42 @@ static LONG begin_redraw(AES_APP_CONTEXT *app, VDI_SURFACE *surface, WORD x, WOR
 static BOOL select_redraw(AESGLOBAL *global, VDI_SURFACE *surface, WORD x, WORD y, const GRECT *rect)
 {
     AES_APP_CONTEXT *app = aes_app_context(global);
+    AES_WINDOW_STATE *windows = &app->windows;
     unsigned int level;
-    ULONG dialogs = app->windows.frame_dialogs;
+    ULONG dialogs = windows->frame_dialogs;
+    BOOL retain;
     LONG token;
-    if (!app->graphics.surface_handle || !app->windows.update_depth) return TRUE;
-    if (app->windows.redraw_owner_tid != aes_redraw_tid()) return TRUE;
-    if (dialogs && dialogs <= GEM_UPDATE_LIMIT && app->windows.dialogs[dialogs-1].layer.token &&
-        app->windows.update_depth <= app->windows.dialogs[dialogs-1].update_depth) return TRUE;
-    level = app->windows.update_depth-1;
+
+    if (!app->graphics.surface_handle || !windows->update_depth ||
+        windows->redraw_owner_tid != aes_redraw_tid()) return TRUE;
+    if (dialogs && dialogs <= GEM_UPDATE_LIMIT && windows->dialogs[dialogs-1].layer.token &&
+        windows->update_depth <= windows->dialogs[dialogs-1].update_depth) return TRUE;
+    level = windows->update_depth-1;
     if (!end_redraw(app,level)) return FALSE;
     if (!surface || !rect->g_w || !rect->g_h) return aes_end_legacy_redraw(global);
-    token = begin_redraw(app,surface,x,y,rect);
-    if (token < 0) {
+
+    /* Bind under the display grant, but retain the outer classic selection
+     * so a client can blit after the grant is released. */
+    retain = global->ap_4resv == CLASSIC_CONTEXT_TAG && !level &&
+             !windows->redraw_scopes && !dialogs && !windows->frame_overlays;
+    if (retain && !drop_classic_target(app)) return FALSE;
+    token = bind_target(app,surface,x,y,rect);
+    if (token <= 0) {
         (void)aes_end_legacy_redraw(global);
         return FALSE;
     }
-    app->windows.redraw_tokens[level] = token;
+    if (surface == app->desktop.surface) app->desktop.paint_revision++;
+    else {
+        unsigned int i;
+        for (i = 0; i < GEM_WINDOW_LIMIT; i++)
+            if (windows->entries[i].backing.surface == surface) {
+                windows->entries[i].paint_revision++;
+                break;
+            }
+    }
+    if (retain) __atomic_store_n(&windows->classic_target,token,__ATOMIC_RELEASE);
+    windows->redraw_scopes++;
+    windows->redraw_tokens[level] = token;
     return TRUE;
 }
 
@@ -257,6 +335,12 @@ void aes_windows_reset(AESGLOBAL *global)
     AES_WINDOW_STATE *retained = &app->windows;
     short i;
     aes_discard_redraws(app);
+    if (app->session < 0) {
+        vdi_context_reset(app->graphics.render_context);
+        for (i = 0; i < GEM_UPDATE_LIMIT; i++)
+            if (retained->paints[i].tid) discard_retired_window_paint(&retained->paints[i]);
+    } else reap_window_paints(app,aes_redraw_tid());
+    aes_fnts_reset_windows(global);
     for (i = 0; i < GEM_WINDOW_LIMIT; i++) {
         discard_regions(&retained->entries[i].regions);
         discard_backing(&retained->entries[i].backing);
@@ -303,10 +387,10 @@ static void select_message_redraw(const struct gem_window *window, const CUIS_RE
         select_redraw(global,window->backing.surface,window->current.g_x+window->backing.x,
                       window->current.g_y+window->backing.y,&clip))
         return;
+    (void)drop_classic_target(aes_app_context(global));
     (void)aes_end_legacy_redraw(global);
 }
 
-#if !defined(__m68k__)
 BOOL aes_classic_draw_begin(AESGLOBAL *global, const GRECT *clip, WORD x, WORD y, AES_WINDOW_SCOPE *scope)
 {
     AES_APP_CONTEXT *app = aes_app_context(global);
@@ -339,13 +423,13 @@ BOOL aes_classic_draw_begin(AESGLOBAL *global, const GRECT *clip, WORD x, WORD y
     token = begin_redraw(app,window->backing.surface,window->current.g_x+window->backing.x,
                          window->current.g_y+window->backing.y,&visible);
     if (token <= 0) goto failed;
+    window->paint_revision++;
     *scope = (AES_WINDOW_SCOPE){token,app->windows.update_depth};
     return TRUE;
 failed:
     (void)release_update(app,session);
     return FALSE;
 }
-#endif
 
 #if CONF_WITH_AES_OPAQUE_MOVES
 void aes_note_window_redraw(const WORD message[8], AESGLOBAL *global)
@@ -379,10 +463,10 @@ static BOOL begin_message_redraw(const WORD message[8], AESGLOBAL *global, LONG 
 #if CONF_WITH_AES_OPAQUE_MOVES
     aes_note_window_redraw(message,global);
 #endif
-    if (!app->graphics.surface_handle || owns_redraw_scope(&app->windows)) return TRUE;
+    if (!app->graphics.surface_handle || owns_redraw_scope(app)) return TRUE;
     session = aes_application_session(global);
     result = acquire_update(app,session,CUIS_DISPLAY_TRY_REDRAW);
-    /* Leave extended messages intact so appl_read() can consume their payload. */
+    /* Leave extended messages intact so appl_read_16() can consume their payload. */
     if (result == EAGAIN && message[2] <= 0) {
         /* Drain this packet now. A grant holder may need several packets
          * removed before its write can finish and it can release the display. */
@@ -391,7 +475,10 @@ static BOOL begin_message_redraw(const WORD message[8], AESGLOBAL *global, LONG 
     }
     /* A mouse owner must receive the message without an implicit grant
      * when waiting would invert the display/mouse lock order. */
-    if (result != E_OK) return TRUE;
+    if (result != E_OK) {
+        (void)drop_classic_target(app);
+        return TRUE;
+    }
     app->windows.legacy_redraw = TRUE;
     window = lookup(message[3],global);
     damage = (CUIS_RECT){message[4],message[5],message[6],message[7]};
@@ -403,6 +490,29 @@ static BOOL begin_message_redraw(const WORD message[8], AESGLOBAL *global, LONG 
 
 BOOL aes_begin_message_redraw(const WORD message[8], AESGLOBAL *global)
 {
+    if (message[0] == WM_ARROWED || message[0] == WM_HSLID || message[0] == WM_VSLID) {
+        AES_APP_CONTEXT *app = aes_app_context(global);
+        struct gem_window *window;
+        GRECT work;
+        /* Scroll messages carry an action or slider value, not damage. */
+        LONG session;
+        if (global->ap_4resv != CLASSIC_CONTEXT_TAG || !app->graphics.surface_handle ||
+            owns_redraw_scope(app)) return TRUE;
+        session = aes_application_session(global);
+        if (acquire_update(app,session,CUIS_DISPLAY_TRY_REDRAW) != E_OK) {
+            (void)drop_classic_target(app);
+            return TRUE;
+        }
+        window = lookup(message[3],global);
+        if (window && window->open && window->backing.surface && window_work(window,&work,global) &&
+            work.g_w > 0 && work.g_h > 0)
+            (void)select_redraw(global,window->backing.surface,window->current.g_x+window->backing.x,
+                                window->current.g_y+window->backing.y,&work);
+        else
+            (void)drop_classic_target(app);
+        (void)release_update(app,session);
+        return TRUE;
+    }
     return begin_message_redraw(message,global,-1);
 }
 
@@ -435,7 +545,7 @@ BOOL aes_retry_message_redraw(WORD message[8], AESGLOBAL *global, BOOL bind)
 {
     AES_APP_CONTEXT *app = aes_app_context(global);
     LONG session = aes_application_session(global);
-    BOOL scoped = owns_redraw_scope(&app->windows), acquired = FALSE;
+    BOOL scoped = owns_redraw_scope(app), acquired = FALSE;
     LONG result;
     struct gem_window *window;
     GRECT work;
@@ -464,6 +574,8 @@ BOOL aes_retry_message_redraw(WORD message[8], AESGLOBAL *global, BOOL bind)
         if (acquired) {
             damage = (CUIS_RECT){work.g_x,work.g_y,work.g_w,work.g_h};
             select_message_redraw(window,&damage,global);
+        } else if (!scoped) {
+            (void)drop_classic_target(app);
         }
         return TRUE;
     }
@@ -524,11 +636,12 @@ static BOOL prepare_window(struct gem_window *window, const GRECT *border, WM_FR
     }
     return TRUE;
 }
-static BOOL paint_frame(const struct gem_window *window, const WM_FRAME_STATE *state, AESGLOBAL *global)
+static BOOL paint_frame(struct gem_window *window, const WM_FRAME_STATE *state, AESGLOBAL *global)
 {
     const struct window_backing *backing = &window->backing;
     GRECT viewport = {window->current.g_x + backing->x, window->current.g_y + backing->y,
                       backing->width, backing->height};
+    window->paint_revision++;
 #if CONF_WITH_AES_OPAQUE_MOVES
     if (!frame_fits_screen(window,aes_app_context(global)))
         (void)cuis_call6(CUIS_WINDOW_SURFACE,window->native,backing->fd,
@@ -590,6 +703,7 @@ static short local_wind_create(short kind, short x, short y, short w, short h, A
     window->hslide = window->vslide = 0; window->hslsiz = window->vslsiz = -1;
     window->control_action = -1;
     window->control_message = 0;
+    window->redraw_queued = FALSE;
     __atomic_store_n(&window->pending_redraw,0,__ATOMIC_RELAXED);
     window->open = FALSE;
     window->control = 0; window->control_selected = FALSE;
@@ -626,6 +740,29 @@ static WORD backing_offset(LONG origin, LONG extent, LONG display, LONG span, LO
     return max(0,min(extent-span,first-(span-display)/2));
 }
 
+/* Intersect both backings with the old work area in window coordinates.
+ * The old frame and shadow may now be inside the enlarged work area. */
+static BOOL retained_work(const struct gem_window *window, const struct window_backing *next,
+                          WORD keep[4], AESGLOBAL *global)
+{
+    const struct window_backing *old = &window->backing;
+    GRECT work;
+    LONG left, top, right, bottom;
+    if (!mt_wind_calc(WC_WORK,window->kind,0,0,window->current.g_w,window->current.g_h,
+                      &work.g_x,&work.g_y,&work.g_w,&work.g_h,global)) return FALSE;
+    left = max(work.g_x,max(old->x,next->x));
+    top = max(work.g_y,max(old->y,next->y));
+    right = min((LONG)work.g_x+work.g_w,min((LONG)old->x+old->width,(LONG)next->x+next->width));
+    bottom = min((LONG)work.g_y+work.g_h,min((LONG)old->y+old->height,(LONG)next->y+next->height));
+    if (right > left && bottom > top) {
+        keep[0] = left-next->x;
+        keep[1] = top-next->y;
+        keep[2] = right-next->x;
+        keep[3] = bottom-next->y;
+    }
+    return TRUE;
+}
+
 static BOOL configure(struct gem_window *window, const GRECT *border, BOOL visible,
                        AESGLOBAL *global, struct window_backing *old_backing)
 {
@@ -643,15 +780,33 @@ static BOOL configure(struct gem_window *window, const GRECT *border, BOOL visib
         replacement.y = backing_offset(border->g_y,border->g_h+2,graphics->metrics.height,height,backing->y);
         replacement.width = width;
         replacement.height = height;
-        if (!backing->surface || width != backing->width || height != backing->height ||
+        /* A capped viewport can stay the same size while the work area grows. */
+        if (!backing->surface || border->g_w != window->current.g_w || border->g_h != window->current.g_h ||
+            width != backing->width || height != backing->height ||
             replacement.x != backing->x || replacement.y != backing->y) {
+            /* Opening raises the window. A hollow W_WORK uses the background
+             * pen even when its unused fill colour is black (0x1101). */
+            const WORD *colours = window->open && (window->kind & FRAME_GADGETS) ?
+                                  state.colours : window->top_colours;
+            WORD work = colours[W_WORK];
+            WORD pen = (work & 0x70) ? work & 15 : WHITE;
+            WORD keep[4] = {0};
+            if (window->open && backing->surface &&
+                !retained_work(window,&replacement,keep,global)) return FALSE;
             if (aes_vdi_surface_create(width,height,CDIS_XRGB8888_LE,&replacement.fd,&replacement.surface) != E_OK)
                 return FALSE;
             vdi_surface_copy_overlap(replacement.surface,backing->surface,
                                      replacement.x-backing->x,replacement.y-backing->y);
+            if (aes_vdi_prefill(graphics->surface_handle,graphics->render_context,
+                                replacement.surface,width,height,pen,keep) != E_OK) {
+                discard_backing(&replacement);
+                return FALSE;
+            }
         }
     }
     if (!configure_native(window,border)) { discard_backing(&replacement); return FALSE; }
+    if (replacement.surface || border->g_x != window->current.g_x || border->g_y != window->current.g_y)
+        window->paint_revision++;
 #if CONF_WITH_AES_OPAQUE_MOVES
     if (replacement.surface || border->g_x != window->current.g_x || border->g_y != window->current.g_y ||
         border->g_w != window->current.g_w || border->g_h != window->current.g_h) {
@@ -698,6 +853,7 @@ static short local_wind_open(short id, short x, short y, short w, short h, AESGL
         goto failed;
     }
     discard_backing(&old_backing);
+    aes_fnts_window_changed(aes_fnts_window(id,global),TRUE,FALSE);
     return 1;
 failed:
     if (!window->open && window->backing.surface && bind_backing(window,&old_backing)) {
@@ -711,12 +867,16 @@ static short local_wind_close(short id, AESGLOBAL *global)
 {
     struct gem_window *window = lookup(id, global);
     const struct window_backing detached = {0};
-    if (!window || !window->open ||
+    FNT_DIALOG *selector = window ? aes_fnts_window(id,global) : NULL;
+    if (!window || !window->open || aes_fnts_window_busy(selector) ||
         cuis_call6(CUIS_WINDOW_HIDE, window->native, 0, 0, 0, 0, 0) != E_OK) return 0;
     window->previous = window->current;
     window->current.g_x = window->current.g_y = 0;
     window->current.g_w = window->current.g_h = 0;
     window->open = FALSE;
+    window->paint_revision++;
+    window->redraw_queued = FALSE;
+    aes_fnts_window_changed(selector,FALSE,FALSE);
     window->control = 0; window->control_selected = FALSE;
     __atomic_store_n(&window->pending_redraw,0,__ATOMIC_RELAXED);
     discard_regions(&window->regions);
@@ -728,11 +888,13 @@ static short local_wind_close(short id, AESGLOBAL *global)
 static short local_wind_delete(short id, AESGLOBAL *global)
 {
     struct gem_window *window = lookup(id, global);
+    FNT_DIALOG *selector = window ? aes_fnts_window(id,global) : NULL;
     /* Native destruction hides an open window and reclaims its input queues. */
-    if (!window || cuis_call6(CUIS_WINDOW_DESTROY, window->native, 0, 0, 0, 0, 0) != E_OK) return 0;
+    if (!window || aes_fnts_window_busy(selector) || cuis_call6(CUIS_WINDOW_DESTROY, window->native, 0, 0, 0, 0, 0) != E_OK) return 0;
     discard_regions(&window->regions);
     vdi_context_revoke_surface(aes_app_context(global)->graphics.render_context,window->backing.surface);
     discard_backing(&window->backing);
+    aes_fnts_window_changed(selector,FALSE,TRUE);
     window->id = 0;
     return 1;
 }
@@ -783,7 +945,7 @@ static LONG publish_notice(struct gem_window *window, LONG session, LONG kind, U
     BOOL frame = kind == CUIS_NOTICE_REDRAW && (window->kind & FRAME_GADGETS) &&
                  window->open && window->backing.surface;
     if (!frame) return cuis_call6(CUIS_NOTICE_PUBLISH,session,window->native,kind,sequence,
-                                 (uintptr_t)message,CUIS_STREAM_WORDS | sizeof(short)*8);
+                                 (uintptr_t)message,sizeof(short)*8);
     result = cuis_call6(CUIS_DISPLAY_LOCK,session,1,0,0,0,0);
     if (result == EAGAIN) { retained->frame_display_blocked = TRUE; return result; }
     if (result != E_OK) return result;
@@ -793,7 +955,7 @@ static LONG publish_notice(struct gem_window *window, LONG session, LONG kind, U
     /* Acknowledge before painting. Focus/damage arriving during the draw
      * remains pending for the next pass instead of being cleared afterward. */
     result = cuis_call6(CUIS_NOTICE_PUBLISH,session,window->native,kind,sequence,
-                        (uintptr_t)message,CUIS_STREAM_WORDS | sizeof(short)*8);
+                        (uintptr_t)message,sizeof(short)*8);
     if ((result >= 0 || result == EAGAIN) && !paint_frame(window,&state,global)) {
         (void)cuis_call6(CUIS_DISPLAY_REDRAW,session,(QUAD)window->current.g_x,
                         (QUAD)window->current.g_y,window->current.g_w+2,window->current.g_h+2,0);
@@ -807,6 +969,34 @@ done:
 /* Border input is serviced without grabbing the ordinary button history.
  * CUIS keeps capture and cancels stale topology/ownership; this private
  * watch-box state uses the native frame's objects and SELECTED appearance. */
+static LONG flush_window_redraw(struct gem_window *window, LONG session, AESGLOBAL *global)
+{
+    GRECT work;
+    WORD message[8] = {WM_REDRAW,global->ap_id,0,window->id};
+    LONG result;
+    if (!window->redraw_queued) return E_OK;
+    if (!window_work(window,&work,global)) return EIMBA;
+    message[4] = work.g_x; message[5] = work.g_y;
+    message[6] = work.g_w; message[7] = work.g_h;
+    result = aes_post_words(session,session,message,FALSE);
+    if (result == EAGAIN) {
+        window_state(global)->control_pipe_blocked = TRUE;
+        return E_OK;
+    }
+    if (result != 16) return result < 0 ? result : EACCDN;
+    window->redraw_queued = FALSE;
+    return E_OK;
+}
+
+void aes_request_window_redraw(short id, AESGLOBAL *global)
+{
+    struct gem_window *window = lookup(id,global);
+    LONG session = aes_application_session(global);
+    if (!window || !window->open || session < 0) return;
+    window->redraw_queued = TRUE;
+    (void)flush_window_redraw(window,session,global);
+}
+
 static LONG flush_control(struct gem_window *window, LONG session, AESGLOBAL *global)
 {
     AES_WINDOW_STATE *retained = window_state(global);
@@ -816,8 +1006,7 @@ static LONG flush_control(struct gem_window *window, LONG session, AESGLOBAL *gl
     message[0] = window->control_message; message[3] = window->id;
     message[4] = window->control_rectangle.g_x; message[5] = window->control_rectangle.g_y;
     message[6] = window->control_rectangle.g_w; message[7] = window->control_rectangle.g_h;
-    result = cuis_call6(CUIS_STREAM_WRITE,session,(uintptr_t)message,CUIS_STREAM_WORDS | sizeof(message),
-                        0,(UQUAD)session+1,0);
+    result = aes_post_words(session,session,message,FALSE);
     if (result == EAGAIN) { retained->control_pipe_blocked = TRUE; return E_OK; }
     if (result != 16) return result < 0 ? result : EACCDN;
     window->control_message = 0;
@@ -905,6 +1094,8 @@ static LONG service_controls(LONG session, AESGLOBAL *global, BOOL polling)
         window = &retained->entries[i];
         if (!window->id) continue;
         result = flush_control(window,session,global);
+        if (result < 0) return result;
+        result = flush_window_redraw(window,session,global);
         if (result < 0) return result;
     }
     if (retained->control_pipe_blocked) return E_OK;
@@ -1025,7 +1216,7 @@ done:
     return result;
 }
 
-static LONG window_messages(LONG session, AESGLOBAL *global, BOOL polling)
+static LONG frame_messages(LONG session, AESGLOBAL *global, BOOL polling)
 {
     AES_WINDOW_STATE *retained = window_state(global);
     CUIS_NOTICE_STATE notice;
@@ -1033,11 +1224,6 @@ static LONG window_messages(LONG session, AESGLOBAL *global, BOOL polling)
     short message[8], i, j;
     struct gem_window *window;
     GRECT work;
-    if (retained->frame_overlays) return E_OK;
-    retained->frame_notice_blocked = retained->frame_display_blocked = FALSE;
-    result = aes_desktop_dispatch(global);
-    if (result == EAGAIN) { retained->frame_display_blocked = TRUE; return E_OK; }
-    if (result < 0) return result;
     result = service_controls(session,global,polling);
     if (result < 0) return result;
     /* Bound pumping even if input continuously invalidates the display. */
@@ -1071,6 +1257,26 @@ static LONG window_messages(LONG session, AESGLOBAL *global, BOOL polling)
     return E_OK;
 }
 
+static LONG window_messages(LONG session, AESGLOBAL *global, BOOL polling)
+{
+    AES_WINDOW_STATE *retained = window_state(global);
+    LONG result;
+    if (retained->frame_overlays) return E_OK;
+    retained->frame_notice_blocked = retained->frame_display_blocked = FALSE;
+    result = aes_desktop_dispatch(global,polling);
+    if (result == EAGAIN) { retained->frame_display_blocked = TRUE; return E_OK; }
+    if (result != E_OK) return result;
+    if (!polling || !aes_frames_registered(global)) return frame_messages(session,global,polling);
+    /* APR_NOWAIT may paint only after a nonblocking acquisition. Nested
+     * frame/renderer locks then borrow our already-owned display scope. */
+    result = cuis_call6(CUIS_DISPLAY_LOCK,session,1,0,0,0,0);
+    if (result == EAGAIN) { retained->frame_display_blocked = TRUE; return E_OK; }
+    if (result != E_OK) return result;
+    result = frame_messages(session,global,TRUE);
+    if (cuis_call6(CUIS_DISPLAY_LOCK,session,0,0,0,0,0) != E_OK) return EACCDN;
+    return result;
+}
+
 LONG aes_window_messages(LONG session, AESGLOBAL *global)
 {
     return window_messages(session,global,FALSE);
@@ -1078,26 +1284,17 @@ LONG aes_window_messages(LONG session, AESGLOBAL *global)
 
 LONG aes_window_messages_poll(LONG session, AESGLOBAL *global)
 {
-    AES_WINDOW_STATE *retained = window_state(global);
-    LONG result;
-    if (retained->frame_overlays) return E_OK;
-    if (!aes_frames_registered(global)) return window_messages(session,global,TRUE);
-    /* APR_NOWAIT may paint only after a nonblocking acquisition. Nested
-     * frame/renderer locks then borrow our already-owned display scope. */
-    result = cuis_call6(CUIS_DISPLAY_LOCK,session,1,0,0,0,0);
-    if (result == EAGAIN) { retained->frame_display_blocked = TRUE; return E_OK; }
-    if (result != E_OK) return result;
-    result = window_messages(session,global,TRUE);
-    if (cuis_call6(CUIS_DISPLAY_LOCK,session,0,0,0,0,0) != E_OK) return EACCDN;
-    return result;
+    return window_messages(session,global,TRUE);
 }
 
-short mt_wind_get(short id, short field, short *a, short *b, short *c, short *d, AESGLOBAL *global)
+static short local_wind_get(short id, short field, short *a, short *b, short *c, short *d,
+                            AESGLOBAL *global, BOOL temporary)
 {
     struct gem_window *window;
     GRECT r;
     LONG values[4] = {0, 0, 0, 0};
     short i;
+    (void)temporary;
     if (field == WF_TOP || field == WF_BOTTOM || field == WF_OWNER) {
         if (aes_application_session(global) < 0) return 0;
         if (field == WF_OWNER && id) {
@@ -1195,7 +1392,6 @@ short mt_wind_get(short id, short field, short *a, short *b, short *c, short *d,
     switch (field) {
     case WF_FIRSTXYWH:
     case WF_NEXTXYWH:
-        if (!begin_legacy_redraw(global)) return 0;
         if (window->id != id || !visible_work(window, field == WF_FIRSTXYWH, &r, global) ||
             !select_redraw(global,window->backing.surface,window->current.g_x+window->backing.x,
                            window->current.g_y+window->backing.y,&r)) {
@@ -1208,7 +1404,7 @@ short mt_wind_get(short id, short field, short *a, short *b, short *c, short *d,
             GRECT work;
             /* A client completing a full visible-work redraw under its
              * update grant can attest to the backing. Clipped work cannot. */
-            if (r.g_w && r.g_h && window->backing.surface &&
+            if (!temporary && r.g_w && r.g_h && window->backing.surface &&
                 windows->update_depth && !windows->frame_dialogs &&
                 windows->redraw_tokens[windows->update_depth-1] &&
                 windows->redraw_owner_tid == aes_redraw_tid() && window_work(window,&work,global)) {
@@ -1255,6 +1451,37 @@ static WORD *slider_field(struct gem_window *window, WORD field)
     }
     return NULL;
 }
+short mt_wind_get(short id, short field, short *a, short *b, short *c, short *d, AESGLOBAL *global)
+{
+    AES_APP_CONTEXT *app;
+    LONG session;
+    BOOL temporary;
+    short result;
+
+    if ((field != WF_FIRSTXYWH && field != WF_NEXTXYWH) ||
+        !global || global->ap_4resv != CLASSIC_CONTEXT_TAG ||
+        !(app = aes_app_context(global)) || !app->graphics.surface_handle ||
+        owns_redraw_scope(app))
+        return local_wind_get(id,field,a,b,c,d,global,FALSE);
+
+    /* Serialize lookup, region enumeration and VDI retention with window
+     * replacement. Only hidden-mouse drawing keeps the implicit grant. */
+    session = aes_application_session(global);
+    temporary = !id || !app->graphics.mouse_depth;
+    if (acquire_update(app,session,temporary ? CUIS_DISPLAY_TRY_REDRAW : TRUE) != E_OK) {
+        (void)drop_classic_target(app);
+        return 0;
+    }
+    if (!temporary) app->windows.legacy_redraw = TRUE;
+    result = local_wind_get(id,field,a,b,c,d,global,temporary);
+    if (temporary) {
+        if (!release_update(app,session)) return 0;
+    } else if (!result) {
+        (void)aes_end_legacy_redraw(global);
+    }
+    return result;
+}
+
 static short local_wind_set(short id, short field, short a, short b, short c, short d, AESGLOBAL *global)
 {
     struct gem_window *window = lookup(id, global);
@@ -1353,14 +1580,14 @@ short mt_wind_update(short code, AESGLOBAL *global)
     return cuis_call6(function, session, 1, !(code & NO_BLOCK), 0, 0, 0) == E_OK;
 }
 
-short mt_wind_draw_begin(short id, AES_WINDOW_SCOPE *scope, AESGLOBAL *global)
+static short begin_legacy_window_draw(short id, AES_WINDOW_SCOPE *scope, AESGLOBAL *global)
 {
     struct gem_window *window;
     AES_APP_CONTEXT *app;
     GRECT work;
     LONG token;
 
-    if (!scope || scope->token || !mt_wind_update(BEG_UPDATE,global)) return 0;
+    if (!mt_wind_update(BEG_UPDATE,global)) return 0;
     app = aes_app_context(global);
     window = lookup(id,global);
     if (window && window->open && window->backing.surface &&
@@ -1369,6 +1596,7 @@ short mt_wind_draw_begin(short id, AES_WINDOW_SCOPE *scope, AESGLOBAL *global)
         token = begin_redraw(app,window->backing.surface,window->current.g_x+window->backing.x,
                              window->current.g_y+window->backing.y,&work);
         if (token > 0) {
+            window->paint_revision++;
 #if CONF_WITH_AES_OPAQUE_MOVES
             if (window->full_redraw_requested)
                 remember_full_redraw(&app->windows,app->windows.update_depth-1,window);
@@ -1381,12 +1609,161 @@ short mt_wind_draw_begin(short id, AES_WINDOW_SCOPE *scope, AESGLOBAL *global)
     return 0;
 }
 
+/* Depths 1 through GEM_UPDATE_LIMIT still identify classic update levels. */
+#define FIRST_PAINT_SCOPE (GEM_UPDATE_LIMIT + 1U)
+#define NESTED_PAINT_SCOPE (FIRST_PAINT_SCOPE + GEM_UPDATE_LIMIT)
+
+short mt_wind_draw_begin(short id, AES_WINDOW_SCOPE *scope, AESGLOBAL *global)
+{
+    AES_APP_CONTEXT *app;
+    struct gem_window *window;
+    struct window_paint *paint = NULL;
+    LONG session = aes_application_session(global), token = 0;
+    ULONG tid, mask;
+    GRECT work, display;
+    WORD x, y, clip[4];
+    unsigned int i;
+    BOOL nested = FALSE;
+
+    if (!scope || scope->token || session < 0) return 0;
+    app = aes_app_context(global);
+    tid = aes_redraw_tid();
+    if (!tid || global->ap_4resv == CLASSIC_CONTEXT_TAG || owns_legacy_draw_scope(&app->windows))
+        return begin_legacy_window_draw(id,scope,global);
+    if (cuis_call6(CUIS_DISPLAY_LOCK,session,1,1,0,0,0) != E_OK) return 0;
+    aes_claim_redraws(app);
+    reap_window_paints(app,tid);
+    window = lookup(id,global);
+    if (!window || !window->open || !window->backing.surface ||
+        !window_work(window,&work,global) || work.g_w <= 0 || work.g_h <= 0 ||
+        !aes_desktop_geometry(&display,FALSE,global))
+        goto unlock;
+    for (i = 0; i < GEM_UPDATE_LIMIT; i++) {
+        struct window_paint *candidate = &app->windows.paints[i];
+        ULONG owner = __atomic_load_n(&candidate->tid,__ATOMIC_ACQUIRE);
+        if (!owner) {
+            if (!paint) paint = candidate;
+        } else if (candidate->window == window &&
+                   __atomic_load_n(&candidate->source,__ATOMIC_ACQUIRE) == window->backing.surface) {
+            if (owner != tid || candidate->revision != window->paint_revision ||
+                candidate->display_width != display.g_w || candidate->display_height != display.g_h) {
+                paint = NULL;
+                goto unlock;
+            }
+            paint = candidate;
+            nested = TRUE;
+            break;
+        }
+    }
+    if (!paint) goto unlock;
+    if (!nested) {
+        mask = aes_redraw_block_signals();
+        *paint = (struct window_paint){
+            .revision = window->paint_revision, .window = window, .source = window->backing.surface,
+            .target = window->backing, .display_width = display.g_w, .display_height = display.g_h
+        };
+#if CONF_WITH_AES_OPAQUE_MOVES
+        paint->full_redraw_requested = window->full_redraw_requested;
+#endif
+        paint->target.surface = NULL;
+        paint->target.fd = -1;
+        vdi_surface_retain(paint->source);
+        __atomic_store_n(&paint->tid,tid,__ATOMIC_RELEASE);
+        aes_redraw_restore_signals(mask);
+    }
+    x = window->current.g_x+paint->target.x;
+    y = window->current.g_y+paint->target.y;
+unlock:
+    (void)cuis_call6(CUIS_DISPLAY_LOCK,session,0,0,0,0,0);
+    if (!paint) return 0;
+    if (!nested) {
+        LONG result;
+        mask = aes_redraw_block_signals();
+        result = aes_vdi_surface_stage(paint->target.width,paint->target.height,
+                                       &paint->target.fd,&paint->target.surface);
+        aes_redraw_restore_signals(mask);
+        if (result != E_OK) goto failed;
+        vdi_surface_copy_overlap(paint->target.surface,paint->source,0,0);
+    }
+    clip[0] = work.g_x;
+    clip[1] = work.g_y;
+    clip[2] = min((LONG)work.g_x+work.g_w-1,32767L);
+    clip[3] = min((LONG)work.g_y+work.g_h-1,32767L);
+    mask = aes_redraw_block_signals();
+    token = vdi_context_begin_paint(app->graphics.render_context,paint->target.surface,x,y,clip);
+    aes_redraw_restore_signals(mask);
+    if (token <= 0) goto failed;
+    if (!nested) paint->token = token;
+    *scope = (AES_WINDOW_SCOPE){token,nested ? NESTED_PAINT_SCOPE :
+                               FIRST_PAINT_SCOPE + (unsigned int)(paint-app->windows.paints)};
+    return 1;
+failed:
+    if (!nested) discard_window_paint(paint);
+    return 0;
+}
+
+static short end_window_paint(AES_WINDOW_SCOPE *scope, AESGLOBAL *global, LONG session)
+{
+    AES_APP_CONTEXT *app = aes_app_context(global);
+    struct window_paint *paint;
+    struct gem_window *window;
+    GRECT display;
+    LONG result = EACCDN;
+    ULONG mask, options = CUIS_SURFACE_REPLACE;
+
+    if (scope->depth > NESTED_PAINT_SCOPE ||
+        vdi_context_current_paint(app->graphics.render_context) != scope->token) return 0;
+    if (scope->depth != NESTED_PAINT_SCOPE) {
+        paint = &app->windows.paints[scope->depth-FIRST_PAINT_SCOPE];
+        if (paint->tid != aes_redraw_tid() || paint->token != scope->token) return 0;
+    } else {
+        paint = NULL;
+    }
+    mask = aes_redraw_block_signals();
+    result = vdi_context_end(app->graphics.render_context,scope->token);
+    aes_redraw_restore_signals(mask);
+    if (result != E_OK) return 0;
+    scope->token = 0;
+    if (!paint) return 1;
+    result = EACCDN;
+    if (cuis_call6(CUIS_DISPLAY_LOCK,session,1,1,0,0,0) == E_OK) {
+        window = paint->window;
+        if (window->id && window->open && window->backing.surface == paint->source &&
+            window->paint_revision == paint->revision && aes_desktop_geometry(&display,FALSE,global) &&
+            paint->display_width == display.g_w && paint->display_height == display.g_h) {
+#if CONF_WITH_AES_OPAQUE_MOVES
+            if (paint->full_redraw_requested && window->full_redraw_requested && frame_fits_screen(window,app))
+                options = CUIS_SURFACE_DRAWN;
+#endif
+            mask = aes_redraw_block_signals();
+            result = cuis_call6(CUIS_WINDOW_SURFACE,window->native,paint->target.fd,
+                                paint->target.x,paint->target.y,options,0);
+            if (result == E_OK) {
+                /* The paint slot owns the displaced reference until it is
+                 * released, even if the publisher exits after this swap. */
+                paint->retired = window->backing;
+                window->backing = paint->target;
+                paint->target.fd = -1;
+                paint->target.surface = NULL;
+#if CONF_WITH_AES_OPAQUE_MOVES
+                if (options == CUIS_SURFACE_DRAWN) window->full_redraw_requested = FALSE;
+#endif
+            }
+            aes_redraw_restore_signals(mask);
+        }
+        (void)cuis_call6(CUIS_DISPLAY_LOCK,session,0,0,0,0,0);
+    }
+    discard_window_paint(paint);
+    return result == E_OK;
+}
+
 short mt_wind_draw_end(AES_WINDOW_SCOPE *scope, AESGLOBAL *global)
 {
     AES_APP_CONTEXT *app;
 
     if (!scope || scope->token <= 0 || !scope->depth || aes_application_session(global) < 0) return 0;
     app = aes_app_context(global);
+    if (scope->depth >= FIRST_PAINT_SCOPE) return end_window_paint(scope,global,aes_application_session(global));
     if (scope->depth != app->windows.update_depth || app->windows.redraw_owner_tid != aes_redraw_tid() ||
         !end_redraw(app,scope->depth-1) || !aes_paint_end(global,scope->token)) return 0;
 #if CONF_WITH_AES_OPAQUE_MOVES
@@ -1467,24 +1844,26 @@ LONG aes_windows_reset_policy(AESGLOBAL *global, BOOL polling, LONG token, UQUAD
 {
     CUIS_BATCH_STATUS batch;
     LONG session = aes_application_session(global), result;
+    BOOL acquired = polling || token > 0;
     if (session < 0) return session;
-    if (polling || token > 0) {
+    if (acquired) {
         result = cuis_call6(CUIS_DISPLAY_LOCK,session,1,!polling,0,0,0);
         if (result != E_OK) return result;
     }
     if (token > 0 && (aes_batch_status(session,&batch) != E_OK || batch.token != (ULONG)token)) {
         (void)cuis_call6(CUIS_DISPLAY_LOCK,session,0,0,0,0,0); return EACCDN;
     }
-    result = cuis_call6(CUIS_WINDOWS_RESET,session,head,0,0,0,0);
-    if (result != E_OK) {
-        if (polling || token > 0) (void)cuis_call6(CUIS_DISPLAY_LOCK,session,0,0,0,0,0);
-        return result;
+    result = cuis_call6(CUIS_WINDOWS_RESET,session,head,CUIS_WINDOWS_RESET_KEEP_DISPLAY,0,0,0);
+    if (result == E_OK) {
+        aes_windows_reset(global);
+        aes_graphics_wind_new(global);
     }
-    aes_windows_reset(global); aes_graphics_wind_new(global);
-    return E_OK;
+    if (acquired || result == E_OK) (void)cuis_call6(CUIS_DISPLAY_LOCK,session,0,0,0,0,0);
+    return result;
 }
 short mt_wind_new(AESGLOBAL *global)
 {
+    if (aes_application_session(global) < 0 || aes_app_context(global)->selector_busy) return 0;
     return aes_windows_reset_policy(global,FALSE,0,0) == E_OK;
 }
 

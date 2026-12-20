@@ -102,6 +102,9 @@ struct kproc;
  * Finish is called off the child syscall stack, before the common PROCESS
  * finalizer; task-stack reclamation remains root-only. */
 struct kthread *ksched_exit_thread(PD *pd);
+#if CONF_WITH_VOLUMEFS
+const char *ksched_thread_state(const struct kthread *thread);
+#endif
 /* Synchronous nested PROCESS execution on the calling THREAD's carrier
  * (doc/native-scheduler-plan.txt, "Nested continuation ownership").
  * prepare: fallible and private; constructs the nested PROCESS's address
@@ -125,6 +128,9 @@ void ksched_test_nested_published(struct kproc *process);
 #endif
 /* Only terminates at an owned syscall continuation; nested children defer it. */
 void ksched_cancel_point(void);
+/* Preserve the legacy console exit code after the current I/O unwinds. */
+void ksched_console_break(void);
+BOOL ksched_console_break_pending(void);
 void ksched_enter_exit(PD *pd); /* suppress recursive delivery through termination hooks */
 LONG ksched_termgrp(UWORD status);
 /* Finalizer ownership survives THREAD stop; nested foreign PROCESSes do not
@@ -190,6 +196,7 @@ LONG ksched_spawn(PD *pd);
  * These are serialized owner operations, not a new scheduler or runqueue. */
 /* deferred retains the canonical predecessor before image transfer. */
 LONG ksched_process_prepare(PD *pd, BOOL deferred, void **slot);
+void ksched_process_detach(void *reservation);
 LONG ksched_process_publish(void **slot);
 /* Commit preflight can reject reentrant selection without consuming the slot.
  * Deferred cleanup precedes no-fail publication; no callback runs in publish. */
@@ -203,6 +210,10 @@ void proc_dispose_process(struct kproc *process);
 LONG ksched_yield(void);
 LONG ksched_join(ULONG tid, UQUAD status);
 LONG ksched_wait(WORD pid, WORD options, UQUAD usage);
+#if CONF_WITH_SIGNALS
+void ksched_job_changed(void);
+void ksched_job_checkpoint(void);
+#endif
 /* Internal full-result projection of the SAME public PROCESS reap. Claims
  * only the requested PID for this TID; cancellation releases before checkpoint.
  * No observer, registry, output pointer retained beyond the call. */

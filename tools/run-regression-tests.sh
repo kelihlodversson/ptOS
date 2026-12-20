@@ -98,8 +98,8 @@ trap cleanup EXIT
 
 [ -d "$top/test-dir" ] || { echo "$0: no test-dir/: run 'make test-dir' first" >&2; exit 2; }
 if [ "${SHARED_VM_PEXEC:-0}" = 1 ] &&
-   [ ! -s "$top/obj/binfmt-root/BIN/ortho.tos" ]; then
-    echo "$0: requested shared-VM Pexec requires the packaged OrthoTOS interpreter" >&2
+   [ ! -s "$top/obj/binfmt-root/BIN/para.tos" ]; then
+    echo "$0: requested shared-VM Pexec requires the packaged ParaTOS interpreter" >&2
     exit 2
 fi
 
@@ -385,7 +385,7 @@ c.save(sys.argv[1])' "$disk/GEMSYS/FONTS/LIBSANS.TTC" \
         qemu_pid=$!
         wait_for 'Type HELP for builtin commands' 120 || die "EmuCON never started ($label)" "never started"
         sleep 2
-        # the prompt is A:\ on the m68k machine and C:\ on ARM; the tests are on C:
+        # Select the physical test volume for the legacy drive tests.
         type_line 'C:'
         sleep 2
         ;;
@@ -442,7 +442,7 @@ c.save(sys.argv[1])' "$disk/GEMSYS/FONTS/LIBSANS.TTC" \
             ;;
         esac
         if [ "$autorun" != true ]; then
-            wait_for 'C:\>' 120 || die "EmuCON never showed its prompt ($label)" "never started"
+            wait_for 'U:\>' 120 || die "EmuCON never showed its prompt ($label)" "never started"
             sleep 1
         fi
         ;;
@@ -584,8 +584,9 @@ finish_cuis_input() {
 
 start_vm suite
 if [ "$autorun" = false ] && [ -f "$top/test-dir/cliargs.tos" ]; then
-    type_line 'path c:\'
-    type_line 'cd c:\tests'
+    type_line 'u:'
+    type_line 'path u:\'
+    type_line 'cd u:\tests'
     nested_console=false
     if [ "$suite_program" = runvec.tos ]; then
         # The second EmuCON starts through Pexecve with a vector environment.
@@ -613,6 +614,7 @@ if [ "$autorun" = false ] && [ -f "$top/test-dir/cliargs.tos" ]; then
     if [ "$nested_console" = true ]; then
         type_line 'exit'
     fi
+    type_line 'c:'
     type_line 'cd c:\'
 fi
 type_line "$suite_program"
@@ -1208,14 +1210,6 @@ fi
 if grep -q '^#define CONF_WITH_CUIS 1' "$top/obj/autoconf.h" &&
    ! grep -aq 'native CUIS exclusive combined wait lifetime: PASS' "$suite_log"; then
     record "native CUIS exclusive combined wait lifetime" FAIL "combined wait lifetime worker did not pass"
-fi
-
-# Ownership evidence comes from the parent after the complete worker verdict,
-# including its final mapped-page baseline, never an early worker print.
-if [ "$machine" = pc-x86_64 ] &&
-   grep -q '^#define CONF_WITH_CUIS 1' "$top/obj/autoconf.h" &&
-   ! grep -aq 'native CUIS retained stream ownership: PASS (parent verified)' "$suite_log"; then
-    record "native CUIS stream ownership" FAIL "parent did not verify the complete stream worker"
 fi
 
 # -- the verdict ----------------------------------------------------------------

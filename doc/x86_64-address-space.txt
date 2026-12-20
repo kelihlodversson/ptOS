@@ -1,4 +1,4 @@
-pTOS - x86-64 per-process address spaces
+pt/OS - x86-64 per-process address spaces
 =========================================
 
 How a ring-3 x32 process sees memory on the x86-64 port (#329, #401, #398).  The
@@ -63,26 +63,13 @@ the recorded-range check.
 Kernel low mappings
 --------------------
 
-Ring 0 services a process's system calls under that process's own CR3, so
-the kernel's low-half data must be reachable there too.  aspace_create()
-copies the kernel's mappings of
-
-    0x00000000 - 0x0000ffff   the system-vector area (4 KiB pages)
-    0x08000000 - ...          the framebuffer, if there is one (2 MiB pages)
-
-into every address space WITHOUT the user bit.  Ring 3 faults on any of it,
-the null guard included, so a process still cannot read or write the system
-variables (EmuCON asks Ssystem() for _nflops, for example).  The framebuffer
-sits in the reserved system window so that it never overlaps private
-allocations; x86_64_low_kernel_range() says where it ends.
-
-Ring 0 can still write that data on a process's behalf through a pointer
-argument it did not check.  The GEMDOS (trap 1) calls are covered: every
-pointer a call uses is checked against the process's own mappings before the
-call runs (bdos/uaccess.c; doc/x86_64-syscall.txt lists them), so the
-supervisor-only system variables, which have no user bit, cannot be reached
-that way.  The BIOS and XBIOS calls other than the Rwabs-family buffers still
-trust their pointers (#352), and VDI/AES are refused from ring 3 (#376).
+Ring 0 uses the calling process's CR3 during a system call. aspace_create()
+copies the supervisor-only framebuffer mapping into its reserved system
+window (x86_64_low_kernel_range()). The IDT, Setexc() compatibility slots
+and kernel system variables are in the shared higher half. A process can
+map its own memory at low addresses with MAP_FIXED_NOREPLACE (doc/mmap.txt).
+Ssystem queries the kernel's system variables regardless of what the
+calling process maps at the historical addresses.
 
 
 x32 user virtual layout
@@ -90,7 +77,7 @@ x32 user virtual layout
 
 The constants are in include/procmem.h.
 
-    0x00000000 - 0x0000ffff   supervisor-only vectors and null guard
+    0x00000000 - 0x0000ffff   unmapped initially (available to exact Mmap)
     0x00010000 - 0x07ffffff   ELF images and private mappings
     0x08000000 - 0x0fffffff   reserved system window, including:
     0x08000000 - 0x0bffffff   supervisor-only framebuffer alias (at most 64 MiB)
@@ -217,7 +204,7 @@ private:
                     first push faults the first one in, and so on down.
 
   startup area      what the C startup code of the TOS tradition builds argv
-                    and environ in, right after the bss (libcmini's
+                    and environ in, right after the bss (ptLibc's
                     parseargs()): 128 KiB (USER_IMAGE_SLACK) of zeroed
                     read/write memory after the last page of a program
                     loaded from a file.  Taking it from the kernel, not from
@@ -273,13 +260,13 @@ an ELF program:
     Malloc() hands out address space of its own (the p_hitpa of its basepage is
     not a limit it has to respect or shrink);
   - the stack is 16 MiB of address space unless the process changes that with
-    Psetlimit() (below): libcmini's _stksize, if the program sets it to more
+    Psetlimit() (below): ptLibc's _stksize, if the program sets it to more
     than 0, is passed on that way, and 0 or less keeps the default;
   - the program header flags (PF_*: TT-RAM, memory protection, TPA size) are
     part of the TOS executable format and do not exist in an ELF file, so there
     is nothing to read them from.
 
-libcmini's startup for x32 (sources/arch/x86_64, _crtinit() in main.c) therefore
+ptLibc's startup for x32 (sources/arch/x86_64, _crtinit() in main.c) therefore
 only parses argv and environ into the startup area after the bss, calls
 Psetlimit() for _stksize, runs the constructors and calls main().
 

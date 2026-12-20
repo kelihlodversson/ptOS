@@ -10,16 +10,140 @@ executable. There is no shared-library lookup, proc filesystem or runtime API.
 
 Boot configuration
 ------------------
-Read exactly \PTOS.INI from the recorded boot drive, once after the filesystem
-and default environment are ready and before any early console, AUTO or user
-program. A C: boot reads C:\PTOS.INI, a D: boot D:\PTOS.INI. The current drive
-and working directory are not searched. A missing file is normal. An unreadable
-or oversized file produces a diagnostic and installs no configured handlers.
-Shebangs remain available without a configuration file.
+Read exactly \PTOS.INI from the boot volume before selecting the system root
+or starting any console, AUTO or user program. A C: boot reads C:\PTOS.INI,
+a D: boot reads D:\PTOS.INI. On UEFI, a partition identity from the firmware
+boot path can locate either an ordinary boot partition or a dedicated EFI
+System Partition. On an unsigned MBR disk, the firmware partition geometry
+must identify a single volume for automatic startup.
+When boot uses a logical drive, configuration follows its XFS binding.
+The current drive and working directory are not searched. A missing file is
+normal. An unreadable or discarded configuration file stops automatic root
+selection and installs no configured handlers. Shebangs remain available
+without a configuration file.
 
-The native m68k regression disks and MMU ROM archives include BIN/ortho.tos
-and a root PTOS.INI. Install these on the boot drive. If PTOS.INI already
-exists, add the supplied [binfmt.tos68k] section to that configuration. The interpreter is built from the pinned ParaTOS
+System root
+-----------
+U: is reserved for the system root and is the initial current drive. With
+no root selection, the normal system disk selected at boot also supplies
+the root. The following section selects a different volume by the ext2
+filesystem UUID or GPT unique partition GUID:
+
+    [filesystem]
+    fsroot = uuid:550e8400-e29b-41d4-a716-446655440000
+    root_fallback = boot
+
+The UUID is in canonical hexadecimal form. It can identify a partition
+with or without an ordinary drive letter. The volume's ordinary letter
+remains available where assigned, with a current directory independent of
+U:. When V: is enabled, it lists a dedicated EFI partition identified by
+the firmware via its PARTnnn alias.
+Choose a different drive letter for any virtio-9p configuration that used U:.
+
+The welcome screen lists the drives eligible for the system root override.
+Press an offered letter to use that volume for this boot in place of fsroot.
+The override leaves the boot volume and the source of PTOS.INI unchanged.
+U: and V: are reserved and cannot be selected. The pt/login profile keeps
+root selection under the administrator's boot configuration.
+
+Malformed section headers, invalid or duplicate root settings, and
+ambiguous UUIDs stop automatic startup. A missing or unmountable configured
+root stops startup unless root_fallback is set to boot. That choice uses
+the boot volume identified above. The default is none. A login profile
+also checks that the selected root is ext2 and that its root directory is
+owned by root and protected from other writers.
+
+AUTO, the desktop, the shell, interpreter paths and system libraries are
+loaded from U:. The BIOS boot drive number remains available to applications
+that use _bootdev. If the EFI System Partition has a private BIO device
+number, _bootdev retains the compatible BIOS drive number.
+
+System mounts (#1192)
+---------------------
+After selecting U:, boot applies [mount:NAME] sections before AUTO and
+pt/login. Up to 16 mounts can be configured. Mount section names are
+case-insensitive and accept the same characters as interpreter names.
+
+    [mount:volumes]
+    source = V:/
+    target = U:/Volumes
+
+    [mount:dev]
+    type = devfs
+    target = U:/dev
+
+    [mount:tmp]
+    source = V:/ram
+    target = U:/tmp
+
+    [mount:boot]
+    source = BOOT
+    target = U:/boot
+    options = ro
+
+    [mount:data]
+    source = uuid:6c1a8bea-7a41-47b6-a718-90d4d70e9873
+    target = U:/data
+    required = no
+
+A source can be an absolute drive-qualified directory, BOOT, ROOT, or
+an ext2 UUID or GPT partition GUID with the uuid: prefix. BOOT can be a
+private firmware partition. ROOT uses the selected U: root. The optional
+type checks the source provider and defaults to auto. Supported types are
+fat, ext2, volumefs, devfs and ramfs. With no source specified, devfs uses
+V:/dev and ramfs uses V:/ram. The provider must be present in the build.
+Bindings share an existing filesystem instance, so U:/tmp, V:/ram and
+U:/Volumes/ram refer to the same files in the example.
+Within an attached volume catalogue, a mount covering an existing volume
+also covers its catalogue label and drive or partition alias in that view.
+Changing or rebinding that volume retires the attachment.
+
+The target must be an absolute directory pathname below U: with an existing
+parent. A mount covers an existing directory or supplies a virtual entry.
+The parent and underlying filesystem receive no new directory entry. The
+ordinary drive alias and V: continue to expose their original directories.
+The target name is available to legacy directory searches when a short name
+is available. A virtual uppercase alias is used for eligible names when it
+does not cover a different entry in a case-sensitive filesystem. A mount over a regular file, a symbolic link or an already
+mounted target fails. Separators may be mixed, repeated separators and dot
+components are normalized, and parent components are rejected in the boot
+configuration. Paths are limited to 259 normalized bytes. Use the same
+component spelling when naming a dependency in two mount sections.
+
+Mounts are applied in configuration order when their dependencies are ready.
+An ancestor target and any mount used by a U: source must succeed before its
+dependents. Source dependency cycles are rejected. Path traversal can return
+through .. to the mount's parent. Absolute links inside an attached subtree
+start at its attachment root, while explicit U: links start at the system
+root. Binding a subtree shares its filesystem contents. Child mounts belong
+to the view where they were installed. Moving an attachment's parent moves
+the attachment with it. A directory rename invalidates cached U: working
+directories reached through affected mounts. A subsequent relative lookup
+from an invalidated working directory starts at U:'s root. A directory
+with attached children is nonempty in
+that view. Removal through an ordinary alias follows the provider's rules
+for held directories. A successful removal retires attachments to that parent.
+
+The default option is rw. The ro option blocks data and metadata changes
+through that mount, including provider ioctls and writable shared mappings.
+Reads through an ext2 ro attachment leave the file's access time intact.
+A remote server controls its own metadata updates when servicing reads.
+A bind of an existing read-only view keeps that restriction. Other aliases
+retain their own access policy. Additional comma-separated provider options
+are accepted only if the mounted provider validates them. The standard
+providers currently accept ro and rw. noexec and noatime are unsupported.
+
+required defaults to yes. On failure ptOS reports the PTOS.INI line and mount
+name, detaches mounts installed by the current boot configuration and halts
+before starting system programs. An optional failure is reported and skipped.
+A media change retires affected attachments and their dependents. Existing
+file and directory handles keep their original provider cookies, so an old
+handle cannot reach replacement media through a reused mount slot.
+
+The native m68k regression disks and MMU ROM archives include BIN/para.tos
+and a root PTOS.INI. Install BIN/para.tos on the system root and PTOS.INI
+on the boot volume. If PTOS.INI already exists, add the supplied
+[binfmt.tos68k] section to that configuration. The interpreter is built from the pinned ParaTOS
 checkout and executes 601A programs in userspace.
 
 Example:
@@ -33,7 +157,7 @@ Example:
     interpreter = \BIN\para.tos
 
 PTOS.INI is a section-based format, leaving other namespaces available for
-future pTOS settings. Accept LF and CRLF, blank lines and whole-line comments
+future ptOS settings. Accept LF and CRLF, blank lines and whole-line comments
 whose first non-space/tab byte is ; or #. Settings are key = value, split at
 the first equals sign. Trim spaces/tabs around sections, keys and values.
 Names and keys are ASCII case-insensitive; preserve value/path bytes. Values
@@ -50,8 +174,8 @@ digits, underscores and hyphens. Keys:
     mask          optional hex bytes, same length as magic; default all FF
     interpreter   required absolute interpreter pathname
 
-A root-relative interpreter (/BIN/EMU.TOS or \BIN\EMU.TOS) is rooted on the
-boot drive. An explicit drive-qualified absolute path (D:/BIN/EMU.TOS) is
+A root-relative interpreter (/BIN/EMU.TOS or \BIN\EMU.TOS) is rooted on
+U:. An explicit drive-qualified absolute path (D:/BIN/EMU.TOS) is
 accepted. Relative paths, including drive-relative D:EMU.TOS, are rejected.
 Normalize only separators at the filesystem boundary; do not search PATH.
 
@@ -69,7 +193,7 @@ A root-relative m68k example is:
 
     [binfmt.tos68k]
     magic=601a
-    interpreter=/BIN/ortho.tos
+    interpreter=/BIN/para.tos
 
 After native-format recognition, shebangs take precedence over configured rules.
 Enabled rules are tried in file order, selecting the first complete match:
@@ -79,6 +203,42 @@ Enabled rules are tried in file order, selecting the first complete match:
 A short header does not match. A selected interpreter's load failure is returned;
 it does not select a later rule. Validated definitions live in kernel storage
 after the configuration file has been closed.
+
+Filesystem defaults
+-------------------
+
+Use the [fat] and [ramfs] sections in the boot drive's PTOS.INI. IDs are
+decimal from 0 to 65535. Modes are octal, with an optional leading zero.
+Each setting can appear once. Invalid settings produce a diagnostic and
+leave the corresponding default in effect.
+
+    [fat]
+    uid = 1000
+    gid = 100
+    file_mode = 0640
+    dir_mode = 0750
+
+FAT presents this ownership and these modes for every local FAT volume.
+A valid setting enables mode checks on FAT. Omitted values retain the
+original attributes, including the executable-extension rule when
+file_mode is omitted. An explicit file_mode applies regardless of name.
+The DOS read-only attribute still clears write bits, and mount-wide defaults
+leave the on-disk FAT format intact.
+
+    [ramfs]
+    uid = 0
+    gid = 0
+    file_mode = 0666
+    dir_mode = 0777
+    root_mode = 01777
+
+RAMFS uid and gid set the owner of V:/ram. New files and directories use
+the creating PROCESS's effective IDs, the configured modes and its creation
+mask. A setgid parent supplies the group. root_mode overrides the root's
+directory mode. With the example above, V:/ram allows shared temporary
+files. The sticky bit (01000) still requires write and search access on the
+directory. A process must also own the entry or its parent, or have
+effective UID 0, to remove or rename the entry.
 
 Shebangs
 --------

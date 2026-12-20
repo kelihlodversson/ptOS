@@ -18,6 +18,10 @@
 #define GEMDOS_MBINDALLOC 0x196
 #define MBLOCK_SIZE          0 /* logical bytes */
 #define MBLOCK_IDLE_SIZE    -1 /* also require that no lease pins the range */
+/* Query a writable range within one allocation. The third argument points
+ * to an ULONG[3]: byte count in, followed by the birth identity (high, low)
+ * out. A mapping recreated at the same address has a new identity. */
+#define MBLOCK_IDENTITY     -2
 #define GEMDOS_MPROT  0x17c
 #define GEMDOS_MMAP   0x17e
 #define GEMDOS_MUNMAP 0x17f
@@ -38,17 +42,15 @@
 /* The mapping follows the creating process and any descendants that retain
  * it. Other processes sharing the VM do not retain it merely by sharing VM. */
 #define MAP_SCOPED          0x200000
-
 /* Preferred automatic placement; explicit mappings use the broader user
  * ranges of include/procmem.h, avoiding images and other reservations. */
 #define PTOS_MMAP_BASE  0x01000000UL
 #define PTOS_MMAP_LIMIT 0x0f000000UL
 #define PTOS_MMAP_MIN   0x00010000UL
 
-/* The low m68k window is opt-in via MAP_FIXED_NOREPLACE. */
+/* Legacy PRG placement floor, used by OrthoTOS. */
 #ifdef __m68k__
-#include "m68k_lowmem.h"
-#define PTOS_MMAP_FIXED_MIN M68K_LOW_KERNEL_LIMIT
+#define PTOS_MMAP_FIXED_MIN 0x00006000UL
 #else
 #define PTOS_MMAP_FIXED_MIN PTOS_MMAP_MIN
 #endif
@@ -65,6 +67,7 @@
  * Mappings retain the open backing independently of Fclose/unlink. Clean
  * pages share backing; private writes copy before modifying a page.
  * MAP_FIXED is unsupported; MAP_FIXED_NOREPLACE never replaces a mapping.
+ * A fixed request at zero requires MAP_PRIVATE | MAP_ANONYMOUS.
  * An ordinary address is a hint. Lengths are rounded up to pages. Munmap
  * and Mprot require page-aligned addresses. Mprot supports NONE, R, RW, RX;
  * hardware read access is implied by WRITE/EXEC. Ordinary W+X is refused.

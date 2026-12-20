@@ -22,6 +22,7 @@ WORKLOAD = {
 ROW = re.compile(r"(.+?)\s+(\d+\.\d{3}) s\s+(\d+) (\w+)\s*")
 TARGET = "CDIS surface 640x480, 32 planes"
 DONE = "pBench native VDI drawing: PASS"
+PARTITION_OFFSET = 2048 * 512
 
 
 def main():
@@ -35,6 +36,7 @@ def main():
     options = parser.parse_args()
     options.output.parent.mkdir(parents=True, exist_ok=True)
     log = options.output.with_suffix(".log")
+    guest_log = options.output.with_suffix(".guest.log")
     level = "3" if options.cpu == "68030" else "4"
     fpu = "68882" if level == "3" else "internal"
     with tempfile.TemporaryDirectory(prefix="pbench-native-") as work:
@@ -45,21 +47,33 @@ def main():
         subprocess.run(["sh", "tools/mkhdisk.sh", disk, "33554432",
                         options.runtime, root / "EMUCON.TOS", root / "PBENCH.CFG"],
                        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-        command = ["hatari", "--tos", options.rom.resolve(), "--machine", "falcon",
+        # Hatari's 24-bit Falcon bus aliases the high kernel window onto
+        # physical memory when NatFeats reads the supervisor stack.
+        command = ["hatari", "--tos", options.rom.resolve(), "--machine", "falcon", "--addr24", "on",
                    "--cpulevel", level, "--memsize", "14", "--dsp", "none",
                    "--sound", "off", "--mmu", "on", "--monitor", "vga",
                    "--ide-master", disk, "--fpu", fpu, "--fpu-softfloat", "true",
-                   "--conout", "2", "--fast-forward", "on", "--natfeats", "on"]
+                   "--conout", "0", "--fast-forward", "on", "--natfeats", "on"]
         env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
         with log.open("w") as stream:
-            subprocess.run(command, env=env, stdout=stream, stderr=subprocess.STDOUT,
-                           check=True, timeout=options.timeout)
-    lines = log.read_text(errors="replace").splitlines()
+            result = subprocess.run(command, env=env, stdout=stream, stderr=subprocess.STDOUT,
+                                    timeout=options.timeout)
+        if result.returncode:
+            raise SystemExit(f"Hatari did not exit cleanly ({result.returncode}), see {log}")
+        # NF_SHUTDOWN closes the disk image. The benchmark verdict comes
+        # from the guest report, since Hatari cannot read the high BIOS stack.
+        report_file = subprocess.run(["mtype", "-i", f"{disk}@@{PARTITION_OFFSET}", "::PBENCH.TXT"],
+                                     capture_output=True, timeout=30)
+        if report_file.returncode:
+            raise SystemExit(f"Could not read the pBench report, see {log}: "
+                             f"{report_file.stderr.decode(errors='replace').strip()}")
+        guest_log.write_bytes(report_file.stdout)
+    lines = guest_log.read_text(errors="replace").splitlines()
     try:
         start = lines.index(TARGET)
         end = lines.index(DONE, start + 1)
     except ValueError:
-        raise SystemExit(f"pBench did not complete on the expected target, see {log}") from None
+        raise SystemExit(f"pBench did not complete on the expected target, see {guest_log}") from None
     report = "\n".join([f"Hatari Falcon {options.cpu}", *lines[start:end]]) + "\n"
     options.output.write_text(report)
     print(report, end="")

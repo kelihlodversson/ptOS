@@ -1,3 +1,4 @@
+#define AES_LEGACY_API
 #include "native_fd_abi.h"
 #include "../../lib/aes/window_settings.h"
 #include "runtime_files_fixture.h"
@@ -8,11 +9,14 @@
 #include "process_identity.h"
 #include "../../lib/aes/native_bindings.h"
 #include "gemerror.h"
+#include "biosdefs.h"
+#include "../../lib/kbd_input.h"
 #include "fpoll_abi.h"
 #include "cuis_poll.h"
 #include "../../lib/aes/transport.h"
 #include "../../lib/aes/application.h"
 #include "../../lib/aes/app_context.h"
+#include "fnts.h"
 #include "../../lib/aes/classic_painter.h"
 #include "../../lib/aes/frames.h"
 #include "../../lib/aes/graphics.h"
@@ -26,15 +30,16 @@
 #include "gemslidegeom.h"
 #include "../../lib/aes/layout.h"
 #include "../../lib/entry_role.h"
+#include <setjmp.h>
 #undef CHECK
 #define CHECK(c) do { if (!(c)) { __builtin_printf("GEM API failure: %d\n", __LINE__); return __LINE__; } } while (0)
 extern void *malloc(__SIZE_TYPE__ bytes);
 extern void free(void *memory);
-static BOOL region_alloc_failure;
+static BOOL region_alloc_failure, fail_memory;
 static ULONG region_allocations, region_releases;
 UQUAD aes_memory_call(ULONG function, UQUAD argument)
 {
-    if (function == 0x48) return (uintptr_t)malloc(argument);
+    if (function == 0x48) return fail_memory ? 0 : (uintptr_t)malloc(argument);
     if (function == 0x49) { free((void *)(uintptr_t)argument); return E_OK; }
     return (QUAD)EINVFN;
 }
@@ -55,6 +60,8 @@ static ULONG peer_queries, peer_enumerations;
 #define SIBLING_HANDLE 2147483601L
 static char published_label[8];
 static const char *executable_name = "GemTest.Prg";
+static const char *proc_status_text;
+static unsigned proc_status_closes;
 static uint32_t entry_type;
 uint32_t __ptos_entry_type(void) { return entry_type; }
 static LONG active_peer = EFILNF;
@@ -67,8 +74,10 @@ static ULONG graphics_resets;
 void aes_graphics_reset(AESGLOBAL *global) { (void)global; graphics_resets++; }
 void aes_graphics_wind_new(AESGLOBAL *global) { (void)global; }
 static UQUAD interval;
+#define MODEL_MESSAGE_BINDING 19ULL
+#define MODEL_MESSAGE_FD 43
 static UBYTE pipe_data[64];
-static UBYTE pipe_receipt_start[sizeof(pipe_data)];
+static UBYTE pipe_record[sizeof(pipe_data)], pipe_receipt_start[sizeof(pipe_data)];
 static ULONG pipe_count, pipe_block;
 static UQUAD pipe_head = 1;
 static BOOL lifecycle_test;
@@ -78,18 +87,117 @@ static const WORD *redraw_payload_on_wait;
 static ULONG redraw_display_on_wait;
 static LONG state_values[4] = { 17, 23, 2, 5 };
 static ULONG wait_calls, menu_ticks, menu_dispatch_ticks, menu_wakes;
+/* Keep the fixture byte count visible to the event tests, while passing
+ * each record and its authenticated metadata through the socket seam. */
+LONG aes_socket_send(LONG fd, LONG peer, const UBYTE header[PTOS_AES_HEADER_SIZE],
+                     const UBYTE *data, size_t size, ULONG flags)
+{
+    size_t i;
+    if (failure) return failure;
+    if (fd != MODEL_MESSAGE_FD) return EIHNDL;
+    pipe_block = !(flags & PTOS_MSG_DONTWAIT);
+    if (shared_process_peer && peer == SIBLING_HANDLE) {
+        last_message_peer = peer;
+        return E_OK;
+    }
+    if (peer != handle) return ECONNREFUSED;
+    if (size > sizeof(pipe_data) - pipe_count) return EAGAIN;
+    if (header[1] == PTOS_AES_FRAME_WORDS) {
+        for (i = 0; i < size; i += 2) {
+            UWORD word = ((UWORD)data[i] << 8) | data[i+1];
+            __builtin_memcpy(pipe_data + pipe_count + i,&word,2);
+        }
+    } else if (size) __builtin_memcpy(pipe_data + pipe_count,data,size);
+    __builtin_memset(pipe_record + pipe_count,0,size);
+    __builtin_memset(pipe_receipt_start + pipe_count,0,size);
+    if (size) pipe_record[pipe_count] = size;
+    pipe_count += size;
+    return E_OK;
+}
+
+static ULONG fixture_record_size(ULONG offset)
+{
+    ULONG remaining = pipe_count - offset;
+
+    return pipe_record[offset] ? pipe_record[offset] : remaining < 16 ? remaining : 16;
+}
+
+LONG aes_socket_receive(LONG fd, PTOS_SOCKET_RECORD *record, UBYTE header[PTOS_AES_HEADER_SIZE],
+                        UBYTE *data, size_t size, ULONG flags)
+{
+    ULONG length = fixture_record_size(0);
+    ULONG at, copy;
+    WORD words[8];
+    UBYTE frame[PTOS_AES_HEADER_SIZE + 16];
+    BOOL trusted = length == 16 && ((lifecycle_test && lifecycle_unread >= 16) || pipe_receipt_start[0]);
+    if (fd != MODEL_MESSAGE_FD || record->binding_high || record->binding_low != MODEL_MESSAGE_BINDING)
+        return EIHNDL;
+    pipe_block = 0;
+    if (failure || read_error) return failure ? failure : read_error;
+    if (!pipe_count || (record->serial_low && record->serial_low != pipe_head)) return EAGAIN;
+    record->serial_low = pipe_head;
+    record->tail_low = pipe_head;
+    for (at = length; at < pipe_count; at += fixture_record_size(at)) record->tail_low++;
+    record->result_flags = PTOS_MSG_EOR;
+    record->sender = client_id;
+    record->provenance = PTOS_RECORD_APPLICATION;
+    ptos_aes_message_header(header,0x10000UL);
+    header[1] = PTOS_AES_FRAME_LEGACY;
+    if (trusted && length == 16) {
+        __builtin_memcpy(words,pipe_data,16);
+        ptos_aes_words_frame(frame,words);
+        __builtin_memcpy(header,frame,PTOS_AES_HEADER_SIZE);
+        if (pipe_receipt_start[0]) record->provenance = PTOS_RECORD_CHILD_EXIT;
+        else {
+            record->provenance = PTOS_RECORD_BATCH_REQUEST;
+            record->tag = 900;
+            record->part = 32 - lifecycle_unread;
+        }
+    }
+    copy = size < length ? size : length;
+    if (copy) __builtin_memcpy(data,trusted ? frame + PTOS_AES_HEADER_SIZE : pipe_data,copy);
+    if (!(flags & PTOS_MSG_PEEK)) {
+        if (lifecycle_test) lifecycle_unread = length >= lifecycle_unread ? 0 : lifecycle_unread - length;
+        pipe_count -= length;
+        pipe_head++;
+        __builtin_memmove(pipe_data,pipe_data + length,pipe_count);
+        __builtin_memmove(pipe_record,pipe_record + length,pipe_count);
+        __builtin_memmove(pipe_receipt_start,pipe_receipt_start + length,pipe_count);
+        __builtin_memset(pipe_record + pipe_count,0,length);
+        __builtin_memset(pipe_receipt_start + pipe_count,0,length);
+    }
+    return PTOS_AES_HEADER_SIZE + (flags & PTOS_MSG_FULLLEN ? length : copy);
+}
 static BOOL menu_test;
-static LONG input_ready, input_key = 0x001e0061, input_count = 2;
+static LONG input_ready, input_count = 2;
+#define MODEL_KBD_FD 89
+static KBD_STATE keyboard_records[16];
+static BOOL keyboard_overflow;
+static BOOL keyboard_dual_layout;
+static ULONG keyboard_caps;
+static UWORD keyboard_repeat_setting;
+static unsigned keyboard_head, keyboard_count;
+static void queue_key(unsigned scan)
+{
+    keyboard_head = 0;
+    keyboard_count = 2;
+    keyboard_records[0] = keyboard_records[1] = (KBD_STATE){0};
+    kbd_set(&keyboard_records[0],scan,TRUE);
+}
 static UQUAD input_arguments[5];
 static ULONG input_configuration, click_interval = 450;
 static CUIS_POLL_REQUEST pending_wait;
+static UQUAD extended_interval;
 static LONG pending_events;
+static BOOL lose_ready_commit;
+static QUAD last_poll_timeout;
 enum { REUSE_NONE, REUSE_UNREADY, REUSE_READABLE };
 static int reuse_on_yield, reused_descriptor;
 static BOOL reuse_before_poll, reuse_after_poll;
 static ULONG reused_polls, reused_blocking_polls, reused_reads, rejected_commits;
 #define MODEL_WAIT_FD 42
 #define MODEL_BINDING 17ULL
+static BOOL model_application_fd, model_native_mailbox;
 static LONG poll_ready(ULONG minimum, ULONG events, ULONG milliseconds);
 
 static UQUAD waited_interval, waited_mask;
@@ -99,6 +207,12 @@ static ULONG window_error_fn;
 static LONG window_error;
 static ULONG window_calls, display_nesting;
 static ULONG current_tid = 1;
+static ULONG dead_tid;
+static jmp_buf paint_exit;
+static BOOL exit_on_publish, exit_on_unlock;
+static int live_backings, live_backing_fds, last_backing_close;
+static ULONG model_reader_tid;
+static BOOL model_reader_admission;
 static LONG display_error, region_error, mouse_error;
 static ULONG display_block_requests;
 static BOOL release_display_on_block;
@@ -227,7 +341,7 @@ WORD aes_objc_draw_surface(OBJECT *tree, WORD object, const GRECT *clip, AESGLOB
                            VDI_SURFACE *target)
 {
     (void)global;
-    if (!tree || object < 0 || !target || !clip || clip->g_w <= 0 || clip->g_h <= 0) return 0;
+    if (display_nesting || !tree || object < 0 || !target || !clip || clip->g_w <= 0 || clip->g_h <= 0) return 0;
     desktop_paints++;
     return 1;
 }
@@ -251,7 +365,7 @@ static LONG complete_poll(CUIS_POLL_RESULT *record)
     if (state_error) return state_error;
     __builtin_memset(record,0,sizeof(*record));
     record->generation = pending_wait.generation; record->events = pending_events;
-    record->key = input_key; record->clicks = input_count;
+    record->clicks = input_count;
     record->x = state_values[0]; record->y = state_values[1];
     record->buttons = state_values[2]; record->modifiers = state_values[3];
     pending_wait.generation = 0;
@@ -260,6 +374,8 @@ static LONG complete_poll(CUIS_POLL_RESULT *record)
 UQUAD aes_gemdos_call(ULONG fn, UQUAD a, UQUAD b, UQUAD c)
 {
     if (fn == GEMDOS_PINFO && a == PINFO_CURRENT_TID) return current_tid;
+    if (fn == GEMDOS_PINFO && a == PINFO_THREAD_ALIVE) return b != dead_tid;
+    if (fn == 0x17d) return a ? E_OK : (QUAD)EIMBA;
     if (a == MODEL_WAIT_FD && fn == GEMDOS_FCNTL32) {
         if (c == CUIS_FD_COMMIT) {
             const CUIS_POLL_COMMIT *commit = (const CUIS_POLL_COMMIT *)(uintptr_t)b;
@@ -267,41 +383,20 @@ UQUAD aes_gemdos_call(ULONG fn, UQUAD a, UQUAD b, UQUAD c)
                 if (reused_descriptor) rejected_commits++;
                 return (QUAD)EACCDN;
             }
+            if (lose_ready_commit) {
+                lose_ready_commit = FALSE;
+                menu_ticks += 3;
+                return (QUAD)EAGAIN;
+            }
             return (QUAD)complete_poll((CUIS_POLL_RESULT *)(uintptr_t)commit->output);
         }
         if (reused_descriptor && c != CUIS_FD_DISARM) return (QUAD)EINVFN;
-        if (c == CUIS_FD_STREAM) {
-            const CUIS_STREAM_REQUEST *request = (const CUIS_STREAM_REQUEST *)(uintptr_t)b;
-            CUIS_STREAM_STATE *state = (CUIS_STREAM_STATE *)(uintptr_t)request->output;
-            ULONG length = request->length;
-
-            if (request->session != (ULONG)handle + 1) return (QUAD)EIHNDL;
-            pipe_block = 0;
-            if (failure || read_error) return (QUAD)(failure ? failure : read_error);
-            if (pipe_count < length || (request->expected_head && request->expected_head != pipe_head))
-                return (QUAD)EAGAIN;
-            *state = (CUIS_STREAM_STATE){0};
-            state->head = pipe_head;
-            state->queued = pipe_count;
-            if (length && length == pipe_receipt_start[0]) state->flags = CUIS_STREAM_OWN_RECEIPT;
-            if (lifecycle_test && lifecycle_unread <= 32 && lifecycle_unread >= length) {
-                state->batch = 900;
-                state->batch_offset = 32 - lifecycle_unread;
-            }
-            if (length) __builtin_memcpy((void *)(uintptr_t)request->buffer,pipe_data,length);
-            if (length && !request->flags) {
-                if (lifecycle_test) lifecycle_unread = length >= lifecycle_unread ? 0 : lifecycle_unread - length;
-                pipe_count -= length;
-                pipe_head++;
-                __builtin_memmove(pipe_data,pipe_data + length,pipe_count);
-                __builtin_memmove(pipe_receipt_start,pipe_receipt_start + length,pipe_count);
-            }
-            return length;
-        }
-        if (c == CUIS_FD_ARM) {
+        if (c == CUIS_FD_ARM || c == CUIS_FD_ARM64) {
             CUIS_POLL_REQUEST *request = (CUIS_POLL_REQUEST *)(uintptr_t)b;
+            const CUIS_POLL_REQUEST64 *extended = c == CUIS_FD_ARM64 ? (const void *)request : NULL;
             if (failure) return (UQUAD)(QUAD)failure;
-            if (request->size != sizeof(*request) || request->generation || pending_wait.generation)
+            if (request->size != (extended ? sizeof(*extended) : sizeof(*request)) ||
+                request->generation || pending_wait.generation)
                 return (UQUAD)(QUAD)EINVAL;
             if (request->session != (ULONG)handle + 1) return (QUAD)EIHNDL;
             if (request->events & CUIS_READY_BUTTON) {
@@ -318,13 +413,18 @@ UQUAD aes_gemdos_call(ULONG fn, UQUAD a, UQUAD b, UQUAD c)
             request->generation = 1;
             request->binding = MODEL_BINDING;
             request->initial_events = input_ready & request->events;
-            if ((request->events & CUIS_READY_STREAM) && pipe_count >= request->minimum)
-                request->initial_events |= CUIS_READY_STREAM;
+            if ((request->events & CUIS_READY_MESSAGE) && pipe_count >= request->minimum)
+                request->initial_events |= CUIS_READY_MESSAGE;
             pending_wait = *request;
+            extended_interval = extended ? extended->milliseconds : 0;
             return E_OK;
         }
         if (c == CUIS_FD_CLOCK) {
             *(ULONG *)(uintptr_t)b = menu_ticks & 0x7fffffffUL;
+            return E_OK;
+        }
+        if (c == CUIS_FD_CLOCK64) {
+            *(UQUAD *)(uintptr_t)b = menu_ticks;
             return E_OK;
         }
         if (c == CUIS_FD_DISARM && *(UQUAD *)(uintptr_t)b == pending_wait.generation) {
@@ -335,6 +435,38 @@ UQUAD aes_gemdos_call(ULONG fn, UQUAD a, UQUAD b, UQUAD c)
     if (a == MODEL_WAIT_FD && fn == GEMDOS_FREAD32 && b == sizeof(CUIS_POLL_RESULT)) {
         if (reused_descriptor) { reused_reads++; return (QUAD)EACCDN; }
         return (QUAD)complete_poll((CUIS_POLL_RESULT *)(uintptr_t)c);
+    }
+    if (fn == GEMDOS_FOPEN32 && !__builtin_strcmp((const char *)(uintptr_t)a,KBD_PATH)) {
+        keyboard_head = 0;
+        keyboard_count = 1;
+        keyboard_records[0] = (KBD_STATE){0};
+        return MODEL_KBD_FD;
+    }
+    if (a == MODEL_KBD_FD && ((fn == GEMDOS_FCNTL32 && c == KBD_BIND_SESSION) || fn == GEMDOS_FCLOSE32))
+        return E_OK;
+    if (a == MODEL_KBD_FD && fn == GEMDOS_FCNTL32 && c == KBD_GET_CAPS) {
+        *(ULONG *)(uintptr_t)b = keyboard_caps;
+        return E_OK;
+    }
+    if (a == MODEL_KBD_FD && fn == GEMDOS_FREAD32) {
+        if (keyboard_overflow) { keyboard_overflow = FALSE; return (QUAD)EOVERFLOW; }
+        if (!keyboard_count) return (QUAD)EAGAIN;
+        *(KBD_STATE *)(uintptr_t)c = keyboard_records[keyboard_head++];
+        keyboard_count--;
+        return sizeof(KBD_STATE);
+    }
+    if (fn == GEMDOS_FOPEN32 && !__builtin_strcmp((const char *)(uintptr_t)a,"V:/proc/self/status"))
+        return proc_status_text ? 87 : (QUAD)EFILNF;
+    if (fn == GEMDOS_FREAD32 && a == 87 && proc_status_text) {
+        ULONG length = __builtin_strlen(proc_status_text);
+
+        if (b < length) return (QUAD)ERANGE;
+        __builtin_memcpy((void *)(uintptr_t)c,proc_status_text,length);
+        return length;
+    }
+    if (fn == GEMDOS_FCLOSE32 && a == 87 && proc_status_text) {
+        proc_status_closes++;
+        return E_OK;
     }
     if (fn == 0x154 && a == 0xfff8) {
         PROCESS_IDENTITY *identity = (PROCESS_IDENTITY *)(uintptr_t)b;
@@ -357,12 +489,31 @@ UQUAD aes_gemdos_call(ULONG fn, UQUAD a, UQUAD b, UQUAD c)
 UQUAD aes_gemdos_call4(ULONG fn, UQUAD a, UQUAD b, UQUAD c, UQUAD d)
 {
     PTOS_BOUND_POLLFD *descriptor = (PTOS_BOUND_POLLFD *)(uintptr_t)a;
-    ULONG remaining = pending_wait.milliseconds;
+    ULONG remaining = extended_interval ? 1 : pending_wait.milliseconds;
     ULONG timeout = (pending_wait.events & CUIS_READY_TIMER) && !remaining ? 0 : 0xffffffffUL;
-    if (fn != GEMDOS_FPOLL_TIME64) return (UQUAD)(QUAD)EINVFN;
-    if (b != (PTOS_POLL_BINDINGS | 1U) || descriptor->pollfd.fd != MODEL_WAIT_FD ||
+    unsigned count = b & ~PTOS_POLL_BINDINGS, key_ready = 0;
+    unsigned base = (model_application_fd || model_native_mailbox) ? 2 : 1;
+    if (fn != GEMDOS_FPOLL_TIME64) return aes_gemdos_call(fn,a,b,c);
+    last_poll_timeout = (QUAD)((c << 32) | (ULONG)d);
+    if (count == base+1 && descriptor[count-1].pollfd.fd == MODEL_KBD_FD) {
+        descriptor[count-1].pollfd.revents = keyboard_overflow ? PTOS_POLLERR : keyboard_count ? PTOS_POLLIN : 0;
+        key_ready = descriptor[count-1].pollfd.revents != 0;
+    } else if (count != base) return (QUAD)EINVAL;
+    if (model_native_mailbox) {
+        if (descriptor[1].pollfd.fd != MODEL_MESSAGE_FD || descriptor[1].binding != MODEL_MESSAGE_BINDING)
+            return (QUAD)EINVAL;
+        descriptor[1].pollfd.revents = pipe_count ? descriptor[1].pollfd.events & PTOS_POLLIN : 0;
+    }
+    if (model_application_fd) {
+        if (descriptor[1].pollfd.fd != 123 || descriptor[1].pollfd.events != PTOS_POLLIN)
+            return (QUAD)EINVAL;
+        descriptor[1].pollfd.revents = PTOS_POLLIN;
+        if (descriptor->pollfd.fd == -1) return 1 + key_ready;
+    }
+    if (descriptor->pollfd.fd == -1) return key_ready;
+    if (descriptor->pollfd.fd != MODEL_WAIT_FD ||
         descriptor->pollfd.events != PTOS_POLLIN || descriptor->binding != MODEL_BINDING ||
-        c != timeout || d != timeout)
+        ((c != timeout || d != timeout) && !(count == base+1 && !c)))
         return (QUAD)EINVAL;
     if (reuse_before_poll) {
         reused_descriptor = REUSE_UNREADY;
@@ -385,13 +536,13 @@ UQUAD aes_gemdos_call4(ULONG fn, UQUAD a, UQUAD b, UQUAD c, UQUAD d)
     }
     pending_events = poll_ready(pending_wait.minimum,pending_wait.events,remaining);
     if (pending_events < 0) return (UQUAD)(QUAD)pending_events;
-    if (!pending_events) return (UQUAD)(QUAD)EACCDN;
+    if (!pending_events) return key_ready || model_application_fd ? key_ready + model_application_fd : (UQUAD)(QUAD)EACCDN;
     descriptor->pollfd.revents = PTOS_POLLIN;
     if (reuse_after_poll) {
         reused_descriptor = REUSE_READABLE;
         pending_wait.generation = 2;  /* A different live registration in the same slot. */
     }
-    return 1;
+    return 1 + model_application_fd + key_ready;
 }
 LONG aes_process_call(ULONG fn)
 {
@@ -431,8 +582,22 @@ static LONG lifecycle_work;
 static short lifecycle_packet[16] = { AC_CLOSE,0,0,0,0,0,0,0, AC_CLOSE,0,0,1,0,0,0,0 };
 LONG cuis_call6(ULONG fn, UQUAD a, UQUAD b, UQUAD c, UQUAD d, UQUAD e, UQUAD f)
 {
+    if (fn == CUIS_KEYMAP_LOOKUP) {
+        if (b == 6) return keyboard_dual_layout;
+        if (b == 0) {
+            if (a == 0x1e) return 'a';
+            if (a == 0x12) return 'e';
+            if (a == 0x1a) return 1;
+        }
+        if (a == 0x1e && b == 2) return 'A';
+        if (a == 0x1e && b == 3 && keyboard_dual_layout) return 'z';
+        if (a == 'e' && b == 7) return 0x88;
+        return 0;
+    }
+    if (fn == CUIS_KEY_REPEAT_CONFIG) return keyboard_repeat_setting;
+
     ULONG batch=~(ULONG)0;
-    if (fn==CUIS_STREAM_BATCH) {
+    if (fn==CUIS_SHUTDOWN_BATCH) {
         batch=(ULONG)(b>>32);
         b=(ULONG)b;
     }
@@ -446,6 +611,7 @@ LONG cuis_call6(ULONG fn, UQUAD a, UQUAD b, UQUAD c, UQUAD d, UQUAD e, UQUAD f)
     }
     if (lifecycle_test && batch == CUIS_BATCH_PUBLISH) {
         __builtin_memcpy(pipe_data+pipe_count,lifecycle_packet,32);
+        __builtin_memset(pipe_record+pipe_count,0,32);
         __builtin_memset(pipe_receipt_start+pipe_count,0,32);
         pipe_count += 32; lifecycle_unread = pipe_count; lifecycle_work = 0; return E_OK;
     }
@@ -505,25 +671,15 @@ LONG cuis_call6(ULONG fn, UQUAD a, UQUAD b, UQUAD c, UQUAD d, UQUAD e, UQUAD f)
         __builtin_memcpy(registered_text,(void *)(uintptr_t)d,e);
         return (LONG)slot;
     }
-    if (fn == CUIS_STREAM_RECEIPT) {
-        CUIS_PROCESS_RECEIPT *receipt = (CUIS_PROCESS_RECEIPT *)(uintptr_t)c;
-        if (d != sizeof(*receipt)) return EINVAL;
-        if (b == CUIS_RECEIPT_NEXT_COMPLETION) {
-            if (!child_status) return 0;
-            __builtin_memset(receipt, 0, sizeof(*receipt));
-            receipt->generation_low = 17;
-            receipt->completion.pid = (ULONG)child_status >> 16;
-            receipt->completion.kind = PROCESS_COMPLETION_NORMAL;
-            receipt->completion.status = (UWORD)child_status;
-            receipt->completion.order_low = 1;
-            return 1;
-        }
-        if (b != CUIS_RECEIPT_PUBLISH_COMPLETION || f != (CUIS_STREAM_WORDS | 16) || receipt->generation_low != 17)
-            return EINVAL;
+    if (fn == CUIS_CHILD_RECEIPT && b == CUIS_RECEIPT_FLUSH) {
+        WORD message[8] = { CH_EXIT,0,0,(ULONG)child_status >> 16,(WORD)child_status };
+        if (c || d || e || f) return EINVAL;
+        if (!child_status) return E_OK;
         if (child_publish_error) return child_publish_error;
-        if (pipe_count + 16 > sizeof(pipe_data)) return EAGAIN;
-        __builtin_memcpy(pipe_data + pipe_count, (void *)(uintptr_t)e, 16);
-        __builtin_memset(pipe_receipt_start + pipe_count, 0, 16);
+        if (pipe_count + 16 > sizeof(pipe_data)) return E_OK;
+        __builtin_memcpy(pipe_data + pipe_count,message,sizeof(message));
+        __builtin_memset(pipe_record + pipe_count,0,16);
+        __builtin_memset(pipe_receipt_start + pipe_count,0,16);
         pipe_receipt_start[pipe_count] = 16;
         pipe_count += 16;
         child_status = 0;
@@ -533,7 +689,8 @@ LONG cuis_call6(ULONG fn, UQUAD a, UQUAD b, UQUAD c, UQUAD d, UQUAD e, UQUAD f)
         if (background_error) return background_error;
         if (b == 2) return background_state;
         if (b == 1) background_state = 3;
-        if (b == 3) background_state &= ~2;
+        if (b == 3 || b == CUIS_BACKGROUND_PAINT_BEGIN) background_state &= ~2;
+        if (b == CUIS_BACKGROUND_PAINT_ABORT) background_state |= 2;
         return E_OK;
     }
     if (fn == CUIS_REGION_INFO && a == CUIS_REGION_BACKGROUND) {
@@ -555,19 +712,33 @@ LONG cuis_call6(ULONG fn, UQUAD a, UQUAD b, UQUAD c, UQUAD d, UQUAD e, UQUAD f)
         if (reset_error) return reset_error;
         if (b && b != pipe_head) return EAGAIN;
         __builtin_memset(native_windows,0,sizeof(native_windows));
-        display_nesting = mouse_nesting = 0; return E_OK;
+        display_nesting = c == CUIS_WINDOWS_RESET_KEEP_DISPLAY;
+        mouse_nesting = 0;
+        return E_OK;
     }
     if (fn == CUIS_WINDOW_AT) {
         window_at_calls++; window_at_x = a; window_at_y = b;
         return window_at_result;
     }
-    if (fn == CUIS_ENDPOINT_FD && a == (UQUAD)handle)
-        return b == CUIS_FD_ACQUIRE ? MODEL_WAIT_FD : E_OK;
+    if (fn == CUIS_ENDPOINT_FD && a == (UQUAD)handle) {
+        if (b == CUIS_FD_MESSAGE && c) *(UQUAD *)(uintptr_t)c = MODEL_MESSAGE_BINDING;
+        if (b == CUIS_FD_RECEIVER && model_reader_admission) {
+            if (model_reader_tid && model_reader_tid != current_tid) return EACCDN;
+            model_reader_tid = current_tid;
+        }
+        if (b == CUIS_FD_ACQUIRE) return MODEL_WAIT_FD;
+        if (b == CUIS_FD_MESSAGE || b == CUIS_FD_RECEIVER) return MODEL_MESSAGE_FD;
+        return E_OK;
+    }
     if (fn == CUIS_INPUT_INTERVAL) {
         if (c) click_interval = (ULONG)b;
         return (LONG)click_interval;
     }
-    if (fn == CUIS_WINDOW_SURFACE) return E_OK;
+    if (fn == CUIS_WINDOW_SURFACE) {
+        if (exit_on_publish && (e == CUIS_SURFACE_REPLACE || e == CUIS_SURFACE_BACKGROUND_PAINT))
+            exit_on_unlock = TRUE;
+        return E_OK;
+    }
     if (fn == CUIS_WINDOW_INFO) {
         CUIS_WINDOW_STATE *state = (CUIS_WINDOW_STATE *)(uintptr_t)b;
         *state = (CUIS_WINDOW_STATE){ stack_values[0],stack_values[1],stack_values[2],stack_values[3] };
@@ -581,10 +752,10 @@ LONG cuis_call6(ULONG fn, UQUAD a, UQUAD b, UQUAD c, UQUAD d, UQUAD e, UQUAD f)
     if (fn == CUIS_NOTICE_PUBLISH) {
         if (publish_failure) return publish_failure;
         if (b != (UQUAD)notice_native || c != (UQUAD)notice_kind || d != 1) return E_CHNG;
-        if (f != (CUIS_STREAM_WORDS | 16)) return EINVAL;
-        f &= ~(UQUAD)CUIS_STREAM_WORDS;
+        if (f != 16) return EINVAL;
         if (pipe_count + f > sizeof(pipe_data)) return EAGAIN;
         __builtin_memcpy(pipe_data + pipe_count, (const void *)(uintptr_t)e, f);
+        __builtin_memset(pipe_record+pipe_count,0,f);
         __builtin_memset(pipe_receipt_start+pipe_count,0,f);
         pipe_count += f; notice_kind = 0; return E_OK;
     }
@@ -627,6 +798,11 @@ LONG cuis_call6(ULONG fn, UQUAD a, UQUAD b, UQUAD c, UQUAD d, UQUAD e, UQUAD f)
         if (b) display_nesting++;
         else if (!display_nesting) return EACCDN;
         else display_nesting--;
+        if (!display_nesting && exit_on_unlock) {
+            exit_on_publish = exit_on_unlock = FALSE;
+            dead_tid = current_tid;
+            longjmp(paint_exit,1);
+        }
         if (!display_nesting && colour_peer_pending) publish_peer_colours();
         return E_OK;
     }
@@ -637,20 +813,6 @@ LONG cuis_call6(ULONG fn, UQUAD a, UQUAD b, UQUAD c, UQUAD d, UQUAD e, UQUAD f)
         *(LONG *)(uintptr_t)b = state_values[0]; *(LONG *)(uintptr_t)c = state_values[1];
         *(LONG *)(uintptr_t)d = state_values[2]; *(LONG *)(uintptr_t)e = state_values[3];
         return E_OK;
-    }
-    if (fn == CUIS_STREAM_WRITE) {
-        if (failure) return failure;
-        c &= ~(UQUAD)CUIS_STREAM_WORDS;
-        pipe_block = d == 1;
-        if (shared_process_peer && a == SIBLING_HANDLE) {
-            last_message_peer = (LONG)a; return (LONG)c;
-        }
-        if (a != (UQUAD)handle) return EACCDN;
-        if (pipe_count + c > sizeof(pipe_data)) return EAGAIN;
-        if (c) __builtin_memcpy(pipe_data + pipe_count, (const void *)(uintptr_t)b, (ULONG)c);
-        __builtin_memset(pipe_receipt_start+pipe_count,0,c);
-        pipe_count += (ULONG)c;
-        return (LONG)c;
     }
     return EINVFN;
 }
@@ -692,15 +854,15 @@ static LONG poll_ready(ULONG minimum, ULONG events, ULONG milliseconds)
         ready |= CUIS_READY_NOTICE;
         if (notice_only_wakes) { notice_only_wakes--; menu_ticks += 3; return ready; }
     }
-    if (redraw_payload_on_wait && (events & CUIS_READY_STREAM)) {
+    if (redraw_payload_on_wait && (events & CUIS_READY_MESSAGE)) {
         redraw_display_on_wait = display_nesting;
         __builtin_memcpy(pipe_data+pipe_count,redraw_payload_on_wait,16);
         pipe_count += 16;
         redraw_payload_on_wait = NULL;
     }
     if (wait_error) return wait_error;
-    if ((events & CUIS_READY_STREAM) && pipe_count >= minimum) ready |= CUIS_READY_STREAM;
-    if ((ready & CUIS_READY_STREAM) && stream_only_wakes) {
+    if ((events & CUIS_READY_MESSAGE) && pipe_count >= minimum) ready |= CUIS_READY_MESSAGE;
+    if ((ready & CUIS_READY_MESSAGE) && stream_only_wakes) {
         stream_only_wakes--; menu_ticks += 3; return ready;
     }
     if ((events & CUIS_READY_SERVICE) && !ready) {
@@ -732,8 +894,22 @@ static int child_message_checks(void)
         CHECK(appl_read(APR_NOWAIT,16,message) == 0 && !pipe_count);
         CHECK(appl_write(7,16,forged) == 1);
         CHECK(appl_read(APR_NOWAIT,16,message) == 0 && !pipe_count);
+        /* Classic header checks apply after fragments have been assembled. */
+        CHECK(appl_write(7,8,forged) == 1 && appl_write(7,8,forged + 4) == 1);
+        CHECK(appl_read(APR_NOWAIT,16,message) == 0 && !pipe_count);
+        {
+            short pair[16];
+            __builtin_memcpy(pair,forged,16);
+            __builtin_memcpy(pair + 8,ordinary,16);
+            CHECK(appl_write(7,sizeof(pair),pair) == 1);
+            CHECK(appl_read(APR_NOWAIT,16,message) == 1 && !__builtin_memcmp(message,ordinary,16));
+        }
         CHECK(appl_write(7,16,forged) == 1 && appl_write(7,16,ordinary) == 1);
         CHECK(evnt_mesag(message) == 1 && !__builtin_memcmp(message,ordinary,16) && !pipe_count);
+        CHECK(appl_write(7,16,forged) == 1 && appl_write(7,16,ordinary) == 1);
+        CHECK(evnt_multi(MU_MESAG|MU_TIMER,0,0,0,0,0,0,0,0,0,0,0,0,0,message,0,
+                        NULL,NULL,NULL,NULL,NULL,NULL) == (MU_MESAG|MU_TIMER));
+        CHECK(!__builtin_memcmp(message,ordinary,16) && !pipe_count);
         CHECK(appl_write(7,16,forged) == 1);
         stream_only_wakes = 1;
         /* Filtering an internal message must preserve the original timer. */
@@ -752,7 +928,7 @@ static int child_message_checks(void)
     __builtin_memset(full,0x55,sizeof(full));
     CHECK(appl_write(7,sizeof(full),full) == 1);
     child_status = (11L << 16) | 0x1234;
-    CHECK(appl_read(APR_NOWAIT,16,message) == 1 && child_status && message[0] == 0x5555);
+    CHECK(appl_read(APR_NOWAIT,16,message) == 1 && message[0] == 0x5555);
     for (i = 0; i < 3; i++) CHECK(appl_read(APR_NOWAIT,16,message) == 1 && message[0] == 0x5555);
     CHECK(appl_read(APR_NOWAIT,16,message) == 1 && !__builtin_memcmp(message,expected,16) && !pipe_count);
     child_on_wait = (11L << 16) | 0x1234;
@@ -764,8 +940,12 @@ static int child_message_checks(void)
      * and then discard a simultaneous key, button or timer result. */
     child_on_wait = (11L << 16) | 0x1234;
     child_publish_error = ENSMEM;
-    input_ready = CUIS_READY_KEY | CUIS_READY_BUTTON;
-    input_key = 0x001e0061; input_count = 2;
+    {
+        KBD_STATE state;
+        CHECK(mt_evnt_key_state(&state,&aes_global) == E_OK);
+    }
+    input_ready = CUIS_READY_BUTTON;
+    queue_key(0x1e); input_count = 2;
     {
         short key = 0, clicks = 0, sentinel[8] = { 99 };
         CHECK(evnt_multi(MU_MESAG|MU_KEYBD|MU_BUTTON|MU_TIMER,2,1,1,0,0,0,0,0,0,0,0,0,0,
@@ -777,7 +957,7 @@ static int child_message_checks(void)
     input_ready = 0;
     CHECK(evnt_multi(MU_MESAG|MU_TIMER,0,0,0,0,0,0,0,0,0,0,0,0,0,
                     message,0,NULL,NULL,NULL,NULL,NULL,NULL) == MU_TIMER && child_status);
-    input_ready = CUIS_READY_KEY;
+    queue_key(0x1e);
     {
         short key = 0;
         CHECK(evnt_multi(MU_MESAG|MU_KEYBD,0,0,0,0,0,0,0,0,0,0,0,0,0,
@@ -818,9 +998,195 @@ static int event_checks(void)
     CHECK(appl_write(7, 16, message) == 1);
     CHECK(mt_evnt_multi(MU_MESAG, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
                         output, ~0UL, NULL, NULL, NULL, NULL, NULL, NULL, &global) == MU_MESAG);
-    CHECK(!pipe_count && waited_mask == (CUIS_READY_STREAM | CUIS_READY_NOTICE | CUIS_READY_CHILD));
+    CHECK(!pipe_count && waited_mask == (CUIS_READY_MESSAGE | CUIS_READY_NOTICE | CUIS_READY_CHILD));
+    {
+        AES_WAIT_OPTIONS options = {0};
+        AES_WAIT_OUTPUT ready;
+        PTOS_BOUND_POLLFD fds[2] = {{{0,0,0},0},{{123,PTOS_POLLIN,0},0}};
+
+        model_application_fd = TRUE;
+        queue_key(0x1e);
+        options.flags = AES_WAIT_IO | MU_KEYBD | MU_TIMER;
+        before = wait_calls;
+        CHECK(aes_wait_events(&options,&ready,NULL,&global,fds,2) == (LONG)options.flags);
+        CHECK(wait_calls == before + 1 && ready.key == 0x1e61 && fds[1].pollfd.revents == PTOS_POLLIN);
+        options.interval = 0x100000005LL;
+        queue_key(0x1e);
+        CHECK(aes_wait_events(&options,&ready,NULL,&global,fds,2) == (LONG)options.flags);
+        CHECK(wait_calls == before + 2 && extended_interval == (UQUAD)options.interval);
+        options.flags = AES_WAIT_IO | MU_TIMER;
+        options.interval = -1;
+        CHECK(aes_wait_events(&options,&ready,NULL,&global,fds,2) == AES_WAIT_IO);
+        CHECK(wait_calls == before + 2 && fds[1].pollfd.revents == PTOS_POLLIN);
+        input_ready = 0;
+        model_application_fd = FALSE;
+    }
     return 0;
 }
+extern int32_t native_key_wait(uint32_t, const struct EVNT_MULTI_OPTS *,
+                               struct EVNT_MULTI_OUTPUT *, AESGLOBAL *) __asm__("mt_evnt_multi");
+
+static int keyboard_retry_checks(void)
+{
+    struct EVNT_MULTI_OPTS opts = {.milliseconds = 250};
+    struct EVNT_MULTI_OUTPUT out;
+    KBD_STATE visible;
+    ULONG start = (ULONG)menu_ticks & 0x7fffffffUL;
+
+    keyboard_repeat_setting = 0x0203;
+    queue_key(0x1e);
+    keyboard_count = 1; /* A stays held and schedules a finite repeat wait. */
+    CHECK(native_key_wait(MU_KEYBD,NULL,&out,&aes_global) == MU_KEYBD);
+    CHECK(out.key == 0x1e61);
+    lose_ready_commit = TRUE;
+    CHECK(native_key_wait(MU_KEYBD | MU_TIMER,&opts,&out,&aes_global) == MU_TIMER);
+    CHECK(!lose_ready_commit && pending_wait.timer_start == start && last_poll_timeout == 25);
+
+    keyboard_repeat_setting = 0;
+    keyboard_head = 0;
+    keyboard_count = 1;
+    keyboard_records[0] = (KBD_STATE){0};
+    CHECK(mt_evnt_key_state(&visible,&aes_global) == E_OK && !kbd_has_keys(&visible));
+    return 0;
+}
+
+static int extended_keyboard_checks(void)
+{
+    struct EVNT_MULTI_OUTPUT out;
+    struct EVNT_MULTI_OPTS opts = {0};
+    KBD_STATE visible, chord = {{KBD_GLOBAL}};
+    unsigned i;
+
+    /* Consume any final release left by the preceding legacy tests. */
+    CHECK(native_key_wait(MU_KEYBD | MU_TIMER,&opts,&out,&aes_global) == MU_TIMER);
+    keyboard_head = 0;
+    for (i = 0; i < 6; i++) {
+        keyboard_records[i] = (KBD_STATE){{(4u << i) | (i & 3)}};
+        kbd_set(&keyboard_records[i],7,TRUE);
+    }
+    keyboard_records[6] = (KBD_STATE){{KBD_CANCEL}};
+    kbd_set(&keyboard_records[6],7,TRUE); /* Malformed CANCEL must be ignored. */
+    keyboard_records[7] = (KBD_STATE){0};
+    kbd_set(&keyboard_records[7],0x1e,TRUE);
+    keyboard_records[8] = (KBD_STATE){{KBD_CANCEL}};
+    kbd_set(&chord,0x1d,TRUE);
+    kbd_set(&chord,0x19,TRUE);
+    keyboard_records[9] = chord;
+    keyboard_count = 10;
+    CHECK(native_key_wait(MU_KEYBD | MU_KEYBD_EXT,NULL,&out,&aes_global) == MU_KEYBD_EXT);
+    CHECK(out.keyboard.flags == AES_KEY_DOWN && out.keyboard.physical == 0x1e &&
+          out.keyboard.logical == 0x1e61 && !out.key);
+    CHECK(native_key_wait(MU_KEYBD_EXT,NULL,&out,&aes_global) == MU_KEYBD_EXT);
+    CHECK(out.keyboard.flags == AES_KEY_CANCEL && !out.keyboard.physical);
+    CHECK(native_key_wait(MU_KEYBD_EXT,NULL,&out,&aes_global) == MU_KEYBD_EXT);
+    CHECK(out.keyboard.flags == (AES_KEY_DOWN | AES_KEY_GLOBAL) && kbd_down(&out.keyboard.chord,0x19));
+
+    keyboard_head = 0;
+    keyboard_count = 5;
+    keyboard_overflow = TRUE;
+    keyboard_records[0] = (KBD_STATE){{KBD_CANCEL}};
+    keyboard_records[1] = (KBD_STATE){{KBD_GLOBAL | KBD_CANCEL}};
+    keyboard_records[2] = (KBD_STATE){0};
+    kbd_set(&keyboard_records[2],0x1e,TRUE);
+    keyboard_records[3] = chord;
+    keyboard_records[4] = (KBD_STATE){{KBD_GLOBAL}};
+    CHECK(native_key_wait(MU_KEYBD_EXT,NULL,&out,&aes_global) == MU_KEYBD_EXT);
+    CHECK(out.keyboard.flags == AES_KEY_CANCEL);
+    CHECK(mt_evnt_key_state(&visible,&aes_global) == E_OK && kbd_down(&visible,0x1e));
+    CHECK(native_key_wait(MU_KEYBD_EXT,NULL,&out,&aes_global) == MU_KEYBD_EXT);
+    CHECK(out.keyboard.flags == (AES_KEY_CANCEL | AES_KEY_GLOBAL) && kbd_down(&out.keyboard.chord,0x19));
+    keyboard_records[0] = (KBD_STATE){0};
+    keyboard_head = 0;
+    keyboard_count = 1;
+    CHECK(native_key_wait(MU_KEYBD_EXT | MU_TIMER,&opts,&out,&aes_global) == MU_TIMER);
+    CHECK(mt_evnt_key_state(&visible,&aes_global) == E_OK && !kbd_has_keys(&visible));
+    return 0;
+}
+
+static int classic_keyboard_checks(void)
+{
+    static KBD_INPUT input;
+    AES_KEY_EVENT event;
+
+    CHECK(kbd_input_open(&input,aes_gemdos_call4,0) == E_OK);
+    keyboard_caps = 1;
+    CHECK(kbd_input_read(&input,aes_gemdos_call4,0) == E_OK);
+    CHECK(kbd_input_modifiers(&input) & MODE_CAPS);
+    queue_key(0x1e);
+    CHECK(kbd_input_read(&input,aes_gemdos_call4,0) == E_OK);
+    CHECK(kbd_input_next(&input,FALSE,&event) && event.logical == 0x1e41);
+    CHECK(!kbd_input_next(&input,FALSE,&event));
+    keyboard_caps = 0;
+
+    keyboard_head = 0;
+    keyboard_count = 4;
+    keyboard_records[0] = (KBD_STATE){0};
+    kbd_set(&keyboard_records[0],0x38,TRUE);
+    keyboard_records[1] = keyboard_records[2] = keyboard_records[0];
+    kbd_set(&keyboard_records[1],0x70,TRUE);
+    keyboard_records[3] = (KBD_STATE){0};
+    CHECK(kbd_input_read(&input,aes_gemdos_call4,0) == E_OK);
+    CHECK(kbd_input_next(&input,FALSE,&event) && event.logical == 0xb800);
+    CHECK(!kbd_input_next(&input,FALSE,&event));
+
+    keyboard_repeat_setting = 0x0101;
+    keyboard_head = 0;
+    keyboard_count = 3;
+    keyboard_records[0] = keyboard_records[1] = keyboard_records[2] = (KBD_STATE){0};
+    kbd_set(&keyboard_records[0],0x1a,TRUE);
+    kbd_set(&keyboard_records[2],0x12,TRUE);
+    CHECK(kbd_input_read(&input,aes_gemdos_call4,0) == E_OK);
+    CHECK(kbd_input_next(&input,FALSE,&event) && event.logical == 0x1288);
+    CHECK(!kbd_input_next(&input,FALSE,&event));
+    kbd_input_repeat(&input,4);
+    CHECK(kbd_input_next(&input,FALSE,&event) && event.logical == 0x1288 &&
+          (event.flags & AES_KEY_REPEAT));
+    keyboard_repeat_setting = 0;
+    return 0;
+}
+
+static int keyboard_layout_checks(void)
+{
+    static KBD_INPUT input;
+    KBD_STATE left_shift = {0}, chord;
+    AES_KEY_EVENT event;
+
+    keyboard_dual_layout = TRUE;
+    CHECK(kbd_input_open(&input,aes_gemdos_call4,0) == E_OK);
+    CHECK(kbd_input_read(&input,aes_gemdos_call4,0) == E_OK);
+    kbd_set(&left_shift,0x2a,TRUE);
+    chord = left_shift;
+    kbd_set(&chord,0x38,TRUE);
+
+    keyboard_head = 0;
+    keyboard_count = 5;
+    keyboard_records[0] = keyboard_records[1] = chord;
+    kbd_set(&keyboard_records[0],0x1d,TRUE);
+    keyboard_records[2] = keyboard_records[3] = keyboard_records[4] = (KBD_STATE){0};
+    kbd_set(&keyboard_records[3],0x1e,TRUE);
+    CHECK(kbd_input_read(&input,aes_gemdos_call4,0) == E_OK);
+    CHECK(kbd_input_next(&input,FALSE,&event) && event.logical == 0x1e61);
+    CHECK(!kbd_input_next(&input,FALSE,&event));
+
+    /* A shortcut cancel and restoration of both held modifiers do not
+     * complete a new layout-switch chord. */
+    keyboard_head = 0;
+    keyboard_count = 5;
+    keyboard_records[0] = (KBD_STATE){{KBD_CANCEL}};
+    CHECK(kbd_input_read(&input,aes_gemdos_call4,0) == E_OK);
+    CHECK(kbd_input_next(&input,FALSE,&event) && event.logical == 0x1e61);
+    CHECK(!kbd_input_next(&input,FALSE,&event));
+
+    keyboard_head = 0;
+    keyboard_count = 5;
+    keyboard_records[0] = left_shift;
+    CHECK(kbd_input_read(&input,aes_gemdos_call4,0) == E_OK);
+    CHECK(kbd_input_next(&input,FALSE,&event) && event.logical == 0x1e7a);
+    CHECK(!kbd_input_next(&input,FALSE,&event));
+    keyboard_dual_layout = FALSE;
+    return 0;
+}
+
 static int input_api_checks(void)
 {
     short x, y, buttons, mods, key, clicks, message[8] = { 0 };
@@ -828,10 +1194,10 @@ static int input_api_checks(void)
     ULONG before;
     global.ap_3resv = aes_global.ap_3resv;
     CHECK(mt_appl_init(&global) == 7);
-    input_ready = CUIS_READY_KEY;
-    CHECK(evnt_keybd() == 0x1e61 && mt_evnt_keybd(&global) == 0x1e61);
-    input_key = 0x00ff00ff;
-    CHECK((UWORD)evnt_keybd() == 0xffff); input_key = 0x001e0061;
+    queue_key(0x1e);
+    CHECK(evnt_keybd() == 0x1e61);
+    queue_key(0x1e);
+    CHECK(mt_evnt_keybd(&global) == 0x1e61);
     input_ready = CUIS_READY_BUTTON;
     CHECK(evnt_button(0x102, 3, 1, &x, &y, &buttons, &mods) == 2);
     CHECK(input_configuration == CUIS_READY_BUTTON && input_arguments[0] == 3 &&
@@ -844,9 +1210,11 @@ static int input_api_checks(void)
     CHECK(mt_evnt_mouse(0, 0, 0, 1, 1, NULL, NULL, NULL, NULL, &global) == 1);
     CHECK(evnt_dclick(4, 1) == 4 && mt_evnt_dclick(-1, 0, &global) == 4 && evnt_dclick(0, 1) == 0);
     input_ready = CUIS_READY_INPUT;
+    queue_key(0x1e);
     CHECK(appl_write(7, 16, message) == 1);
     before = wait_calls;
-    CHECK(MULTI(63, 9, message) == 63 && wait_calls == before + 1 && waited_mask == (CUIS_READY_ALL & ~(CUIS_READY_SURFACE|CUIS_READY_DISPLAY|CUIS_READY_CONTROL|CUIS_READY_SERVICE|CUIS_READY_BATCH)));
+    CHECK(MULTI(63, 9, message) == 63 && wait_calls == before + 1 &&
+          waited_mask == (CUIS_READY_INPUT|CUIS_READY_NOTICE|CUIS_READY_MESSAGE|CUIS_READY_TIMER|CUIS_READY_CHILD));
     /* Absolute deadlines are expressed in the native five-millisecond ticks. */
     CHECK(!pipe_count && pending_wait.milliseconds == 9 && waited_interval == 9 && key == 0x1e61 && clicks == 2);
     CHECK(x == 17 && y == 23 && buttons == 2 && mods == 5);
@@ -895,43 +1263,124 @@ short mt_graf_surface_handle(AESGLOBAL *global)
     graphics->surface_handle = 1;
     return 1;
 }
+struct vdi_surface { int refs; };
 int32_t aes_vdi_surface_create(int16_t width, int16_t height, uint32_t format,
                               int *fd, VDI_SURFACE **surface)
 {
     static int sequence = 6;
     if (width <= 0 || height <= 0 || format != CDIS_XRGB8888_LE) return EINVAL;
-    *surface = (VDI_SURFACE *)malloc(1);
+    *surface = malloc(sizeof(**surface));
     if (!*surface) return ENSMEM;
+    (*surface)->refs = 1;
     *fd = sequence++;
+    live_backings++;
+    live_backing_fds++;
     return E_OK;
 }
-void aes_vdi_surface_close(int fd) { if (fd < 6) __builtin_trap(); }
-void aes_vdi_surface_unmap(VDI_SURFACE *surface) { free(surface); }
+void aes_vdi_surface_close(int fd)
+{
+    if (fd < 6) __builtin_trap();
+    live_backing_fds--;
+    last_backing_close = fd;
+}
+void aes_vdi_surface_unmap(VDI_SURFACE *surface)
+{
+    if (surface && !--surface->refs) {
+        live_backings--;
+        free(surface);
+    }
+}
+void vdi_surface_retain(VDI_SURFACE *surface) { surface->refs++; }
+static short prefill_pen;
+static BOOL prefill_failure;
+static short retained_area[4];
+int32_t aes_vdi_prefill(short parent, VDI_RENDER_CONTEXT *context, VDI_SURFACE *surface,
+                        short width, short height, short pen, const short keep[4])
+{
+    (void)context;
+    if (!parent || !surface || width <= 0 || height <= 0) __builtin_trap();
+    if (prefill_failure) return ENSMEM;
+    prefill_pen = pen;
+    __builtin_memcpy(retained_area,keep,sizeof(retained_area));
+    return E_OK;
+}
 void vdi_surface_copy_overlap(VDI_SURFACE *dst, const VDI_SURFACE *src, int16_t dx, int16_t dy)
 {
     (void)dst; (void)src; (void)dx; (void)dy;
 }
+/* Slot zero represents the unbound workstation. */
+static struct {
+    VDI_SURFACE *surface;
+    WORD clip[4];
+    int32_t token;
+    ULONG owner;
+    bool paint;
+} redraw_stack[17];
+static unsigned int redraw_depth;
+static int32_t next_token;
+static BOOL redraw_begin_failure;
+#define redraw_surface (redraw_stack[redraw_depth].surface)
+#define redraw_clip (redraw_stack[redraw_depth].clip)
+
+void vdi_context_reset(VDI_RENDER_CONTEXT *context)
+{
+    (void)context;
+    redraw_depth = 0;
+}
+void vdi_context_discard_thread(VDI_RENDER_CONTEXT *context,uint32_t tid,bool legacy_only)
+{
+    unsigned int read, keep = 0;
+    (void)context;
+    for (read = 1; read <= redraw_depth; read++)
+        if (redraw_stack[read].owner != tid || (legacy_only && redraw_stack[read].paint))
+            redraw_stack[++keep] = redraw_stack[read];
+    redraw_depth = keep;
+}
 void vdi_context_revoke_surface(VDI_RENDER_CONTEXT *context, VDI_SURFACE *surface)
 {
-    (void)context; (void)surface;
+    unsigned int i;
+    (void)context;
+    for (i = 1; i <= redraw_depth; i++)
+        if (redraw_stack[i].surface == surface) redraw_stack[i].surface = NULL;
 }
-static VDI_SURFACE *redraw_surface;
-static WORD redraw_clip[4];
-static BOOL redraw_begin_failure;
 int32_t vdi_context_begin(VDI_RENDER_CONTEXT *context, VDI_SURFACE *surface,
                           int16_t x, int16_t y, const int16_t clip[4])
 {
     (void)context; (void)x; (void)y;
+    if (!display_nesting) __builtin_trap();
     if (redraw_begin_failure || !surface || !clip || clip[0] > clip[2] || clip[1] > clip[3])
         return EINVAL;
+    if (redraw_depth == 16) return ERANGE;
+    redraw_depth++;
     redraw_surface = surface;
     __builtin_memcpy(redraw_clip,clip,sizeof(redraw_clip));
-    return 1;
+    redraw_stack[redraw_depth].owner = current_tid;
+    redraw_stack[redraw_depth].paint = false;
+    return redraw_stack[redraw_depth].token = ++next_token;
+}
+int32_t vdi_context_begin_paint(VDI_RENDER_CONTEXT *context,VDI_SURFACE *surface,
+                                int16_t x,int16_t y,const int16_t clip[4])
+{
+    (void)context; (void)x; (void)y; (void)clip;
+    if (display_nesting || redraw_depth == 16) return EINVAL;
+    redraw_stack[++redraw_depth].paint = true;
+    redraw_surface = surface;
+    redraw_stack[redraw_depth].owner = current_tid;
+    return redraw_stack[redraw_depth].token = ++next_token;
+}
+int32_t vdi_context_current_paint(VDI_RENDER_CONTEXT *context)
+{
+    (void)context;
+    return redraw_stack[redraw_depth].paint && redraw_stack[redraw_depth].owner == current_tid ?
+           redraw_stack[redraw_depth].token : 0;
 }
 int32_t vdi_context_end(VDI_RENDER_CONTEXT *context, int32_t token)
 {
     (void)context;
-    return token == 1 ? E_OK : EINVAL;
+    if (!redraw_depth || redraw_stack[redraw_depth].token != token ||
+        redraw_stack[redraw_depth].owner != current_tid) return EINVAL;
+    redraw_depth--;
+    return E_OK;
 }
 BOOL aes_paint_end(AESGLOBAL *global, LONG token)
 {
@@ -1087,12 +1536,19 @@ static int window_failures(void)
     CHECK(wind_create(0, 0, 0, 10, 10) == -1 && native_windows[0] == 0);
     window_override_identifier = 0;
     id = wind_create(0, 0, 0, 10, 10); CHECK(id > 0);
+    prefill_failure = TRUE;
+    CHECK(!wind_open(id,1,2,10,20));
+    prefill_failure = FALSE;
     window_error_fn = CUIS_WINDOW_SHOW; window_error = EAGAIN;
     CHECK(wind_open(id, 1, 2, 10, 20) == 0);
     CHECK(wind_get(id, WF_CURRXYWH, &x, &y, &w, &h) == 1 && !(x | y | w | h));
     window_error_fn = 0; CHECK(wind_open(id, 1, 2, 10, 20) == 1);
+    CHECK(prefill_pen == WHITE && !retained_area[2] && !retained_area[3]);
+    CHECK(wind_set(id,WF_COLOR,W_WORK,0x1172,0x1172,0));
     window_error_fn = CUIS_WINDOW_CONFIGURE; window_error = EAGAIN;
     CHECK(wind_set(id, WF_CURRXYWH, 5, 6, 30, 40) == 0);
+    CHECK(prefill_pen == RED && retained_area[0] == 1 && retained_area[1] == 1 &&
+          retained_area[2] == 9 && retained_area[3] == 19);
     CHECK(wind_get(id, WF_CURRXYWH, &x, &y, &w, &h) == 1 && x == 1 && y == 2 && w == 10 && h == 20);
     window_error_fn = CUIS_WINDOW_HIDE;
     CHECK(wind_close(id) == 0);
@@ -1102,6 +1558,54 @@ static int window_failures(void)
     CHECK(wind_close(id) == 1 && wind_delete(id) == 1);
     return 0;
 }
+
+static int interrupted_backing_replacements(void)
+{
+    AES_APP_CONTEXT app = {.session = handle, .wait_fd = -1, .message_fd = -1, .keyboard.fd = -1};
+    AESGLOBAL global = {.ap_id = 7, .ap_3resv = &app};
+    OBJECT tree = {NIL,NIL,NIL,G_IBOX,LASTOB,NORMAL,{0},0,0,640,400};
+    int mappings = live_backings, descriptors = live_backing_fds;
+    short id = mt_wind_create(0,10,30,100,80,&global);
+    int old_fd, new_fd;
+
+    CHECK(id > 0 && mt_wind_open(id,10,30,100,80,&global));
+    old_fd = mt_appl_private_fd_68k(&global,-1);
+    CHECK(old_fd >= 6 && live_backings == mappings+1 && live_backing_fds == descriptors+1);
+    if (!setjmp(paint_exit)) {
+        AES_WINDOW_SCOPE scope = {0};
+        CHECK(mt_wind_draw_begin(id,&scope,&global));
+        exit_on_publish = TRUE;
+        (void)mt_wind_draw_end(&scope,&global);
+        CHECK(FALSE);
+    }
+    new_fd = mt_appl_private_fd_68k(&global,old_fd);
+    CHECK(new_fd > old_fd && live_backings == mappings+2 && live_backing_fds == descriptors+2);
+    current_tid = 2;
+    CHECK(mt_wind_update(BEG_UPDATE,&global) && mt_wind_update(END_UPDATE,&global));
+    CHECK(live_backings == mappings+1 && live_backing_fds == descriptors+1 && last_backing_close == old_fd);
+    CHECK(mt_appl_private_fd_68k(&global,-1) == new_fd && mt_wind_delete(id,&global));
+    CHECK(live_backings == mappings && live_backing_fds == descriptors);
+
+    CHECK(aes_desktop_set(&tree,0,&global) && aes_desktop_dispatch(&global,FALSE) == E_OK);
+    CHECK(background_state == 1 && live_backings == mappings+1 && live_backing_fds == descriptors);
+    background_state |= 2;
+    if (!setjmp(paint_exit)) {
+        exit_on_publish = TRUE;
+        (void)aes_desktop_dispatch(&global,FALSE);
+        CHECK(FALSE);
+    }
+    new_fd = mt_appl_private_fd_68k(&global,-1);
+    CHECK(new_fd >= 6 && background_state == 1);
+    CHECK(live_backings == mappings+2 && live_backing_fds == descriptors+1);
+    current_tid = 1;
+    CHECK(aes_desktop_dispatch(&global,FALSE) == E_OK && background_state == 1);
+    CHECK(live_backings == mappings+1 && live_backing_fds == descriptors && last_backing_close == new_fd);
+    aes_desktop_reset(&global);
+    background_state = dead_tid = 0;
+    CHECK(live_backings == mappings && live_backing_fds == descriptors);
+    return 0;
+}
+
 static int frame_failures(void)
 {
     short id, x, y, w, h;
@@ -1120,6 +1624,68 @@ static int frame_failures(void)
     CHECK(wind_close(id) == 1 && wind_delete(id) == 1);
     return 0;
 }
+#pragma push_macro("mt_evnt_multi")
+#pragma push_macro("mt_appl_read")
+#undef mt_evnt_multi
+#undef mt_appl_read
+static int native_wait_checks(void)
+{
+    struct EVNT_MULTI_OPTS options = {0};
+    struct EVNT_MULTI_OUTPUT output;
+    PTOS_POLLFD descriptor = {123,PTOS_POLLIN,0};
+    short id, message[8];
+    LONG result;
+
+    options.fds = &descriptor;
+    options.fd_count = 1;
+    fail_memory = TRUE;
+    result = mt_evnt_multi(MU_IO,&options,&output,&aes_global);
+    fail_memory = FALSE;
+    CHECK(result == ENSMEM);
+
+    id = wind_create(NAME|INFO,0,0,200,120);
+    CHECK(id > 0 && wind_open(id,10,20,100,80) == 1);
+    notice_native = native_windows[id-1];
+    notice_id = id;
+    notice_on_wait = CUIS_NOTICE_REDRAW;
+    model_native_mailbox = TRUE;
+    result = mt_evnt_multi(MU_MESAG|MU_TIMER,&options,&output,&aes_global);
+    model_native_mailbox = FALSE;
+    CHECK(result == (MU_MESAG|MU_TIMER) && output.message.size == 16 && pipe_count == 16);
+    CHECK(appl_read(APR_NOWAIT,16,message) == 1 && message[0] == WM_REDRAW && message[3] == id);
+    CHECK(wind_close(id) == 1 && wind_delete(id) == 1);
+    return 0;
+}
+static int native_lifecycle_display_wait(void)
+{
+    struct EVNT_MULTI_OPTS options = {0};
+    struct EVNT_MULTI_OUTPUT output;
+    UBYTE packet[16];
+
+    entry_type = PTOS_ENTRY_ACCESSORY;
+    registered_items = 0;
+    CHECK(appl_init() == 7 && menu_register(7,"One") == 0 && menu_register(7,"Two") == 1);
+    lifecycle_test = model_native_mailbox = TRUE;
+    lifecycle_work = CUIS_BATCH_REQUEST;
+    display_error = EAGAIN;
+    CHECK(mt_evnt_multi(MU_MESAG|MU_TIMER,&options,&output,&aes_global) == (MU_MESAG|MU_TIMER) &&
+          output.message.name == AC_CLOSE);
+    CHECK(mt_appl_read(packet,sizeof(packet),&aes_global) == EAGAIN && pipe_count == 32);
+    CHECK(mt_evnt_multi(MU_MESAG|MU_TIMER,&options,&output,&aes_global) == MU_TIMER && pipe_count == 32);
+    release_display_on_wait = TRUE;
+    CHECK(mt_evnt_multi(MU_MESAG|MU_TIMER,&options,&output,&aes_global) == (MU_MESAG|MU_TIMER) &&
+          !release_display_on_wait && output.message.name == AC_CLOSE);
+    CHECK(mt_appl_read(packet,sizeof(packet),&aes_global) == sizeof(packet) && pipe_count == 16);
+    CHECK(mt_appl_read(packet,sizeof(packet),&aes_global) == sizeof(packet) && !pipe_count);
+    lifecycle_test = model_native_mailbox = FALSE;
+    CHECK(appl_exit());
+    registered_items = 0;
+    entry_type = PTOS_ENTRY_PROGRAM;
+    return 0;
+}
+#pragma pop_macro("mt_appl_read")
+#pragma pop_macro("mt_evnt_multi")
+
 static int frame_event_checks(void)
 {
     short id, message[8], clicks;
@@ -1242,6 +1808,14 @@ static int control_api_checks(void)
     CHECK(message[0] == WM_FULLED && !pipe_count && message[4] == 20 && message[5] == 30 &&
           message[6] == 200 && message[7] == 140);
     CHECK(wind_set(id,WF_CURRXYWH,20,30,200,140) == 1);
+    /* A selector refresh queues a framed redraw even when its own pipe is full. */
+    WORD redraw_backlog[16];
+    pipe_count = sizeof(pipe_data);
+    aes_request_window_redraw(id,&aes_global);
+    CHECK(pipe_count == sizeof(pipe_data) && !pipe_block);
+    CHECK(appl_read(pid,32,redraw_backlog) == 1 && appl_read(pid,32,redraw_backlog) == 1);
+    CHECK(evnt_mesag(message) == 1 && message[0] == WM_REDRAW && message[1] == pid &&
+          message[3] == id && message[6] > 0 && message[7] > 0 && !pipe_count);
     /* Queue scope includes title-only, kind-zero and hidden live handles. */
     other = wind_create(NAME,0,0,200,140);
     CHECK(other > 0 && wind_open(other,20,30,200,140) == 1);
@@ -1632,6 +2206,9 @@ static int classic_message_redraw_checks(void)
     AES_WINDOW_SCOPE scope;
     const LONG previous_at = window_at_result;
     ULONG blocks, waits;
+    LONG retained;
+    WORD saved_clip[4];
+    WORD scroll[8] = {WM_VSLID,0,0,0,500};
 
     id = wind_create(0,0,0,100,100);
     other = wind_create(0,0,0,100,100);
@@ -1644,10 +2221,57 @@ static int classic_message_redraw_checks(void)
     region_count = 1;
     CHECK(wind_update(BEG_UPDATE) && wind_get(other,WF_FIRSTXYWH,NULL,NULL,NULL,NULL));
     other_surface = redraw_surface;
+    retained = app->windows.classic_target;
+    __builtin_memcpy(saved_clip,redraw_clip,sizeof(saved_clip));
+    CHECK(retained && redraw_depth == 1);
+    CHECK(wind_update(BEG_UPDATE) && wind_get(id,WF_FIRSTXYWH,NULL,NULL,NULL,NULL));
+    CHECK(redraw_depth == 2 && redraw_surface != other_surface &&
+          redraw_stack[redraw_depth].token != retained &&
+          __builtin_memcmp(saved_clip,redraw_clip,sizeof(saved_clip)));
+    CHECK(wind_update(END_UPDATE) && redraw_depth == 1 && redraw_surface == other_surface &&
+          redraw_stack[redraw_depth].token == retained &&
+          !__builtin_memcmp(saved_clip,redraw_clip,sizeof(saved_clip)));
+    scroll[3] = id;
+    CHECK(aes_begin_message_redraw(scroll,&aes_global) && redraw_surface == other_surface);
     aes_begin_message_redraw(message,&aes_global);
     CHECK(display_nesting == 1 && app->windows.redraw_scopes == 1 &&
           !app->windows.legacy_redraw && redraw_surface == other_surface);
-    CHECK(wind_update(END_UPDATE) && !display_nesting);
+    CHECK(wind_update(END_UPDATE) && !display_nesting && redraw_depth == 1 && redraw_surface == other_surface);
+
+    /* QED scrolls the work area before BEG_UPDATE, then redraws the strip.
+     * Message selection must also work without a subsequent region query. */
+    CHECK(aes_begin_message_redraw(scroll,&aes_global) && redraw_surface != other_surface &&
+          redraw_clip[0] == 11 && redraw_clip[1] == 21 && redraw_clip[2] == 38 && redraw_clip[3] == 58);
+    scroll[0] = WM_HSLID;
+    scroll[3] = other;
+    CHECK(aes_begin_message_redraw(scroll,&aes_global) && redraw_surface == other_surface);
+    scroll[0] = WM_ARROWED;
+    scroll[3] = id;
+    CHECK(aes_begin_message_redraw(scroll,&aes_global) && redraw_surface != other_surface);
+    CHECK(!display_nesting && !app->windows.redraw_scopes && redraw_depth == 1);
+    CHECK(wind_get(other,WF_FIRSTXYWH,NULL,NULL,NULL,NULL) && redraw_surface == other_surface);
+    CHECK(wind_get(other,WF_NEXTXYWH,NULL,NULL,NULL,NULL) && redraw_depth == 1 && redraw_surface == other_surface);
+    CHECK(!display_nesting && !app->windows.redraw_scopes && app->windows.classic_target);
+    /* An unbound redraw for id must never reach the overlapping other window. */
+    display_error = EACCDN;
+    CHECK(aes_begin_message_redraw(message,&aes_global));
+    CHECK(!redraw_surface && !redraw_depth && !app->windows.classic_target && !display_nesting);
+    display_error = 0;
+    CHECK(wind_get(other,WF_FIRSTXYWH,NULL,NULL,NULL,NULL) && redraw_surface == other_surface);
+    app->prg_message_redraw = TRUE;
+    display_error = EAGAIN;
+    CHECK(!aes_begin_message_redraw(message,&aes_global) && aes_message_redraw_pending(&aes_global));
+    CHECK(redraw_surface == other_surface);
+    display_error = EACCDN;
+    CHECK(aes_retry_message_redraw(received,&aes_global,TRUE) && received[3] == id);
+    CHECK(!redraw_surface && !redraw_depth && !app->windows.classic_target && !display_nesting);
+    app->prg_message_redraw = FALSE;
+    display_error = 0;
+    CHECK(wind_get(other,WF_FIRSTXYWH,NULL,NULL,NULL,NULL) && redraw_surface == other_surface);
+    display_error = EAGAIN;
+    CHECK(aes_begin_message_redraw(scroll,&aes_global) && !redraw_depth);
+    CHECK(!wind_get(id,WF_FIRSTXYWH,NULL,NULL,NULL,NULL) && !display_nesting);
+    display_error = 0;
     region_count = 0;
 
     window_at_result = other;
@@ -1868,9 +2492,11 @@ static int metadata_checks(void)
     return 0;
 }
 #include "window_desktop_api.c"
-static int lifecycle_poll_checks(void)
+static int lifecycle_poll_case(BOOL split)
 {
     short window, message[8], kind;
+    short redraws[16] = {WM_REDRAW,0,0,0,1,2,3,4,WM_REDRAW,0,0,0,5,6,7,8};
+    short fresh[8] = {WM_REDRAW,0,0,0,9,10,11,12};
     executable_name = "Poll.PRG"; entry_type = PTOS_ENTRY_ACCESSORY; registered_items = 0;
     CHECK(appl_init() == 7 && menu_register(7,"One") == 0 && menu_register(7,"Two") == 1);
     window = wind_create(0,10,10,100,100);
@@ -1882,14 +2508,85 @@ static int lifecycle_poll_checks(void)
     CHECK(aes_lifecycle_wait_display(&aes_global) && wind_get(window,WF_KIND,&kind,NULL,NULL,NULL));
     CHECK(evnt_multi(MU_MESAG|MU_TIMER,0,0,0,0,0,0,0,0,0,0,0,0,0,message,0,
                      NULL,NULL,NULL,NULL,NULL,NULL) == MU_TIMER && pipe_count == 32);
+    redraws[3] = window;
+    if (split) {
+        CHECK(appl_write(7,8,redraws) == 1 && appl_write(7,8,redraws + 4) == 1);
+        CHECK(appl_write(7,16,redraws + 8) == 1);
+    } else CHECK(appl_write(7,sizeof(redraws),redraws) == 1);
     display_error = 0;
     CHECK(evnt_multi(MU_MESAG|MU_TIMER,0,0,0,0,0,0,0,0,0,0,0,0,0,message,0,
                      NULL,NULL,NULL,NULL,NULL,NULL) == (MU_MESAG|MU_TIMER));
-    CHECK(message[0] == AC_CLOSE && !aes_lifecycle_wait_display(&aes_global) && pipe_count == 16);
+    CHECK(message[0] == AC_CLOSE && !aes_lifecycle_wait_display(&aes_global) && pipe_count == 48);
     CHECK(!wind_get(window,WF_KIND,&kind,NULL,NULL,NULL));
-    CHECK(appl_read(APR_NOWAIT,16,message) == 1 && message[0] == AC_CLOSE && !pipe_count);
+    CHECK(appl_read(APR_NOWAIT,16,message) == 1 && message[0] == AC_CLOSE && pipe_count == 32);
     lifecycle_test = FALSE;
+    CHECK(wind_create(0,10,10,100,100) == window);
+    fresh[3] = window;
+    CHECK(appl_write(7,sizeof(fresh),fresh) == 1);
+    CHECK(appl_read(APR_NOWAIT,16,message) == 1 && !__builtin_memcmp(message,redraws + 8,16));
+    CHECK(appl_read(APR_NOWAIT,16,message) == 1 && !__builtin_memcmp(message,fresh,16) && !pipe_count);
+    CHECK(wind_delete(window));
     CHECK(appl_exit()); executable_name = "GemTest.Prg"; entry_type = PTOS_ENTRY_PROGRAM;
+    return 0;
+}
+static int buffered_classic_retry(void)
+{
+    AES_APP_CONTEXT *app;
+    WORD first[8] = {123}, filtered[8] = {WM_REDRAW,0,0,1}, last[8] = {124}, message[8];
+    ULONG i, waits;
+
+    CHECK(appl_init() == 7);
+    CHECK(appl_write(7,sizeof(first),first) && appl_read(APR_NOWAIT,sizeof(message),message));
+    app = aes_app_context(&aes_global);
+    for (i = 0; i < 2; i++) {
+        ULONG offset;
+
+        for (offset = 0; offset < 20 * sizeof(filtered); offset += sizeof(filtered))
+            __builtin_memcpy(app->legacy_messages + offset,filtered,sizeof(filtered));
+        __builtin_memcpy(app->legacy_messages + offset,last,sizeof(last));
+        app->legacy_stale_bytes = offset;
+        app->legacy_bytes = offset + sizeof(last);
+        waits = wait_calls;
+        CHECK(i ? evnt_mesag(message) : appl_read(7,sizeof(message),message));
+        CHECK(!__builtin_memcmp(message,last,sizeof(message)) && !app->legacy_bytes && !pipe_count && wait_calls == waits);
+    }
+    CHECK(appl_exit());
+    return 0;
+}
+static int buffered_reader_owner(void)
+{
+    WORD packet[16] = {123,0,0,0,0,0,0,0,124}, message[8];
+
+    model_reader_admission = TRUE;
+    CHECK(appl_init() == 7 && appl_write(7,sizeof(packet),packet));
+    CHECK(appl_read(APR_NOWAIT,sizeof(message),message) && message[0] == 123 && !pipe_count);
+    current_tid = 2;
+    CHECK(!appl_read(APR_NOWAIT,sizeof(message),message));
+    CHECK(!evnt_mesag(message));
+    CHECK(!evnt_multi(MU_MESAG|MU_TIMER,0,0,0,0,0,0,0,0,0,0,0,0,0,message,0,
+                      NULL,NULL,NULL,NULL,NULL,NULL));
+    model_reader_tid = 0; /* The original kernel receiver has exited. */
+    CHECK(appl_read(APR_NOWAIT,sizeof(message),message) && message[0] == 124);
+    CHECK(appl_exit());
+    model_reader_admission = FALSE;
+    current_tid = 1;
+    return 0;
+}
+static int partial_classic_reads(void)
+{
+    AES_APP_CONTEXT *app;
+    UBYTE packet[64], byte;
+    unsigned i;
+
+    for (i = 0; i < sizeof(packet); i++) packet[i] = i;
+    CHECK(appl_init() == 7 && appl_write(7,sizeof(packet),packet));
+    app = aes_app_context(&aes_global);
+    for (i = 0; i < sizeof(packet); i++) {
+        CHECK(appl_read(APR_NOWAIT,1,&byte) && byte == i);
+        CHECK(app->legacy_bytes == sizeof(packet) - i - 1);
+        CHECK(app->legacy_offset == (app->legacy_bytes ? i + 1 : 0));
+    }
+    CHECK(!pipe_count && appl_exit());
     return 0;
 }
 /* Distinct user contexts do not share retained window metadata, even when
@@ -2081,12 +2778,15 @@ int main(void)
     if (sizeof(unsigned long) > 4) CHECK(evnt_timer((unsigned long)(1ULL << 32)) == 0 && delays == count);
     failure = EACCDN; CHECK(evnt_timer(1) == 0); failure = 0;
     CHECK(appl_getinfo(32767, &a, &b, &c, &d) == 0 && !(a | b | c | d));
+    CHECK(appl_getinfo(AES_WDIALOG,&a,&b,&c,&d) && a == 12 && !b && !c && !d);
     CHECK(appl_getinfo(AES_PROCESS, &a, &b, &c, &d) == 1 && a == 0 && b == 1 && c == 1 && d == 1);
     CHECK(appl_getinfo(AES_OBJECT, &a, &b, &c, &d) == 1 && a == 1 && b == 1 && c == 0 && d == 0);
     CHECK(appl_getinfo(AES_MESSAGE, &a, &b, &c, &d) == 1 && a == 0x28 && !b && !c && !d);
     CHECK(appl_getinfo(AES_PCGEM, &a, &b, &c, &d) == 1 && a == 0 && b == 0 && c == 0 && d == 1);
     CHECK(appl_getinfo(AES_INQUIRE, &a, &b, &c, &d) == 1 && a == 1 && b == 1 && c == 0 && d == 0);
     CHECK(appl_find(NULL) == 7 && appl_find("gemtest") == 7 && mt_appl_find("GEMTEST ", &other) == 7);
+    CHECK(mt_appl_peer_endpoint(7,&other) == handle && mt_appl_peer_endpoint(8,&other) == EFILNF);
+    CHECK(mt_appl_peer_endpoint(7,NULL) == EACCDN);
     CHECK(appl_find("missing") == -1 && appl_find((const char *)(uintptr_t)0xffff0007UL) == 7);
     CHECK(appl_find((const char *)(uintptr_t)0xfffe0007UL) == 7);
     CHECK(appl_find((const char *)(uintptr_t)0xffff0008UL) == -1);
@@ -2094,16 +2794,19 @@ int main(void)
     CHECK(appl_read(8, 16, result) == 0 && appl_write(8, 16, message) == 0);
     CHECK(appl_write(7, -1, message) == 0 && appl_read(7, -1, result) == 0);
     CHECK(appl_write(7, 0, NULL) == 1 && appl_read(7, 0, NULL) == 1);
-    CHECK(mt_appl_write(7, 16, message, &other) == 1 && pipe_block == 1);
-    CHECK(mt_evnt_mesag(result, &other) == 1 && pipe_block == 0);
+    CHECK(mt_appl_write_16(7, 16, message, &other) == 1 && pipe_block == 1);
+    CHECK(mt_evnt_mesag_16(result, &other) == 1 && pipe_block == 0);
     CHECK(!__builtin_memcmp(result, message, sizeof(message)));
     CHECK(appl_write(7, 16, message) == 1 && appl_read(APR_NOWAIT, 16, result) == 1 && pipe_block == 0);
     failure = EACCDN;
     CHECK(appl_write(7, 16, message) == 0 && evnt_mesag(result) == 0);
     failure = 0;
     CHECK(child_message_checks() == 0 && event_checks() == 0 && input_api_checks() == 0);
+    CHECK(native_wait_checks() == 0 && keyboard_retry_checks() == 0 && extended_keyboard_checks() == 0 &&
+          classic_keyboard_checks() == 0 && keyboard_layout_checks() == 0);
     CHECK(gem_window_checks(&other) == 0 && window_failures() == 0 && frame_failures() == 0 && frame_event_checks() == 0 && control_api_checks() == 0 && control_timer_checks() == 0 && move_api_checks() == 0 && arrow_api_checks() == 0 && slider_api_checks() == 0 && size_api_checks() == 0 && display_api_checks() == 0 && window_message_checks() == 0 && metadata_checks() == 0);
     CHECK(classic_message_redraw_checks() == 0);
+    CHECK(interrupted_backing_replacements() == 0);
     CHECK(window_desktop_api_checks(&other) == 0);
     CHECK(mt_appl_getinfo(-1, NULL, NULL, NULL, NULL, &other) == 0);
     held = wind_create(0, 0, 0, 10, 10); CHECK(held > 0);
@@ -2133,6 +2836,11 @@ int main(void)
         label_result = 0; pid = 7; client_id = 7;
         const AES_PRG_LAUNCH classic = {"GemTest.Prg", "", "", 1, FALSE};
         CHECK(mt_appl_init_68k(&other,&classic) == 7);
+        CHECK(!mt_appl_getinfo(AES_WDIALOG,&a,&b,&c,&d,&other) && !(a|b|c|d));
+        mt_fslx_enable_68k(&other);
+        CHECK(mt_appl_getinfo(AES_WDIALOG,&a,&b,&c,&d,&other) && a == 8 && !(b|c|d));
+        mt_fnts_enable_68k(&other);
+        CHECK(mt_appl_getinfo(AES_WDIALOG,&a,&b,&c,&d,&other) && a == 12 && !(b|c|d));
         aes_app_context(&other)->classic_trees.interrupted = TRUE;
         CHECK(!mt_evnt_prepare_68k(&other) && !mt_evnt_mesag(result,&other) && !mt_evnt_timer(10,&other));
         live = FALSE; /* The worker's kernel endpoint is already retired. */
@@ -2170,7 +2878,11 @@ int main(void)
         entry_type = PTOS_ENTRY_PROGRAM;
         executable_name = "GemTest.Prg";
     }
-    CHECK(lifecycle_poll_checks() == 0);
+    CHECK(lifecycle_poll_case(FALSE) == 0 && lifecycle_poll_case(TRUE) == 0);
+    CHECK(native_lifecycle_display_wait() == 0);
+    CHECK(buffered_classic_retry() == 0);
+    CHECK(buffered_reader_owner() == 0);
+    CHECK(partial_classic_reads() == 0);
     /* Two GUI clients share one PROCESS/PID; normal routes use AES IDs. */
     {
         char name[9];
@@ -2197,5 +2909,19 @@ int main(void)
         shared_process_peer = FALSE; client_id = 7;
     }
     CHECK(window_context_checks() == 0);
+    proc_status_text = "Name:\tFromProc.PRG\nPid:\t7\nIdentity:\t000000050000007b\n";
+    CHECK(appl_init() == 7 && appl_find("FROMPROC") == 7 && appl_exit() == 1);
+    proc_status_text = "Name:\tIncomplete";
+    CHECK(appl_init() == 7 && appl_find("GEMTEST ") == 7 && appl_exit() == 1 && proc_status_closes == 2);
+    proc_status_text = NULL;
     return 0;
 }
+
+void aes_fslx_reset(AESGLOBAL *global) { (void)global; }
+void aes_fnts_reset(AESGLOBAL *global) { (void)global; }
+
+FNT_DIALOG *aes_fnts_window(short id, AESGLOBAL *global) { (void)id; (void)global; return NULL; }
+BOOL aes_fnts_window_busy(FNT_DIALOG *selector) { (void)selector; return FALSE; }
+void aes_fnts_window_changed(FNT_DIALOG *selector, BOOL open, BOOL deleted)
+{ (void)selector; (void)open; (void)deleted; }
+void aes_fnts_reset_windows(AESGLOBAL *global) { (void)global; }

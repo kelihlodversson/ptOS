@@ -63,10 +63,64 @@ BOOL kproc_callback_mfree_allowed(PD *pd, UQUAD address);
 
 typedef struct dta_info DTAINFO;
 
+#define KPROC_GROUPS_MAX 8
+#define KPROC_ID_UNCHANGED ((UWORD)0xffff)
+
+typedef struct {
+    UWORD real, effective, saved;
+} KPROC_IDS;
+
+typedef struct {
+    KPROC_IDS user, group;
+    UWORD group_count;
+    UWORD groups[KPROC_GROUPS_MAX];
+    UWORD umask;
+} KPROC_CREDENTIALS;
+
+static inline BOOL kproc_group_member(const KPROC_CREDENTIALS *credentials, UWORD gid)
+{
+    unsigned i;
+
+    if (credentials->group.effective == gid)
+        return TRUE;
+    for (i = 0; i < credentials->group_count; i++)
+        if (credentials->groups[i] == gid)
+            return TRUE;
+    return FALSE;
+}
+
 BOOL kproc_create(PD *pd);
 void kproc_destroy(PD *pd);
+UWORD kproc_effective_uid(PD *pd);
 #if CONF_WITH_KPROC
 typedef struct kproc KPROC;
+
+#if CONF_WITH_SIGNALS
+typedef struct {
+    UQUAD session, group;
+    WORD sid, pgid;
+} KPROC_JOB;
+
+KPROC_JOB kproc_job(const KPROC *process);
+KPROC_JOB kproc_current_job(void);
+LONG kproc_job_control(WORD op, WORD pid, WORD pgid, BOOL legacy);
+BOOL kproc_job_new_session(KPROC *process);
+void kproc_job_publish(KPROC *process);
+BOOL kproc_job_stopped(const KPROC *process);
+void kproc_job_transition(KPROC *process, WORD signal);
+BOOL kproc_job_default_stop(KPROC *process, WORD signal);
+UWORD kproc_job_wait_status(const KPROC *process, WORD options, UQUAD *change);
+void kproc_job_wait_consume(KPROC *process, UQUAD change);
+UQUAD kproc_job_group(UQUAD session, WORD pgid);
+void kproc_job_signal_group(UQUAD group, WORD signal);
+LONG kproc_job_background(WORD signal);
+#endif
+/* A snapshot of a live PROCESS, keyed by its trusted basepage identity. */
+BOOL kproc_credentials(PD *pd, KPROC_CREDENTIALS *out);
+LONG kproc_set_id(PD *pd, BOOL group, UWORD id);
+LONG kproc_set_ids(PD *pd, BOOL group, UWORD real, UWORD effective);
+LONG kproc_set_groups(PD *pd, UWORD count, const UWORD *groups);
+LONG kproc_set_umask(PD *pd, UWORD mask);
 struct _dnd;
 struct dta_info;
 void kproc_invalidate_file_snapshots(void);
@@ -287,7 +341,7 @@ BOOL kproc_begin_disposal(KPROC *process, PD **pd);
 /* Reserve a single-thread launcher handoff; only its owner can commit it. */
 /* Architecture launcher: FALSE leaves legacy single-thread teardown safe.
  * Success retains identity and commits to its safe continuation. */
-BOOL proc_defer_exit(PD *pd, UWORD status, BOOL resident, ULONG resident_len);
+BOOL proc_defer_exit(PD *pd, UWORD *status, BOOL resident, ULONG resident_len);
 /* On TRUE the existing launcher consumes this reference, publishing only
  * after its child syscall stack is reclaimed. FALSE transfers nothing. */
 BOOL proc_defer_observer(PD *pd, KPROC *observer);
@@ -297,9 +351,10 @@ void proc_finalize_exit(KPROC *process, UWORD status, BOOL resident, ULONG resid
 /* Backend-owned executing threads use the launcher handoff. A non-final
  * thread leaves PROCESS live; only the final association reserves disposal.
  * Detachment is deferred until the caller has left its syscall stack. */
-/* final is required and is written only on success. It reports whether
- * this exit also retires the PROCESS. Failure leaves the PROCESS unchanged. */
-BOOL kproc_prepare_thread_exit_handoff(KPROC *process, struct kthread *thread, BOOL *final);
+/* On success, final reports whether this exit retires the PROCESS and
+ * status receives the group exit status when one has been requested. */
+BOOL kproc_prepare_thread_exit_handoff(KPROC *process, struct kthread *thread,
+                                      BOOL *final, UWORD *status);
 BOOL kproc_finish_thread_handoff(KPROC *process, struct kthread *thread);
 void kproc_require_exit_thread(PD *pd, struct kthread *thread);
 BOOL kproc_exit_handoff_pending(const KPROC *process);
@@ -348,6 +403,7 @@ ULONG kproc_test_identities(BOOL references); /* live and retained retired */
 #endif
 void kproc_add_child_usage(PD *pd, ULONG milliseconds);
 void kproc_commit_async(PD *pd);
+void kproc_suppress_child_exit(KPROC *process);
 BOOL kproc_prepare_async(PD *pd, PD *parent, PD *controller);
 BOOL kproc_prepare_async_thread(PD *pd, PD *parent, PD *controller, struct kthread **thread);
 /*
@@ -484,6 +540,8 @@ LONG kproc_allocation_duplicate(const KPROC_ALLOCATION_HOLD *source,
 BOOL kproc_validate_user_write(VADDR address, ULONG size);
 BOOL kproc_copy_from_user(void *dst, VADDR address, ULONG size);
 #include "ksched_cleanup.h"
+/* Borrowed while the unmanaged process is current. */
+KSCHED_CLEANUP_STATE *kproc_legacy_cleanup(PD *pd, UQUAD *identity);
 /* Move-only, zero-initialized kernel operation. Prepare may fault/allocate;
  * copy uses retained, resident rights outside all metadata locks. End settles
  * every owner before a caller may deliver cancellation or terminate. */

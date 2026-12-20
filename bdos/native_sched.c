@@ -31,6 +31,7 @@
 #include "kheap.h"
 #include "kprint.h"
 #include "gemerror.h"
+#include "job_control.h"
 #include "string.h"
 #if CONF_WITH_EXEC_REPLACE
 #include "exec_handoff.h"
@@ -69,8 +70,7 @@ typedef struct kernel_task {
     BOOL process_completed, result_published;
     KSCHED_ADMISSION completion; /* producer ownership, independent of arena position */
     UWORD result_slot;          /* cell in that admission, never a task-table index */
-    UQUAD cleanup_serial, cleanup_ticket; /* Reject stale scope copies at a reused depth. */
-    ULONG cleanup_depth; /* Owned by this validated execution, never its carrier child. */
+    KSCHED_CLEANUP_STATE cleanup;
 #if CONF_WITH_SIGNALS
     KTHREAD *signal_waiter; /* borrowed only while the matching wait is armed */
 #endif
@@ -133,8 +133,7 @@ typedef struct ksched_nested {
     void *enclosing_launcher;     /* CPU-loaded launcher chain head at entry */
     ULONG tid;
     BOOL cancel_delivering;       /* this owner's termination hooks, never the carrier's */
-    UQUAD cleanup_serial, cleanup_ticket;
-    ULONG cleanup_depth;          /* enclosing cleanup scopes stay with their owner */
+    KSCHED_CLEANUP_STATE cleanup; /* Enclosing scopes stay with their owner. */
     NESTED_STATE state;
 #if CONF_WITH_EXEC_REPLACE
     struct nested_exec *exec_preparing; /* this frame's Pexec(200), until its boundary */
@@ -746,12 +745,12 @@ static BOOL exec_handoff_matches(const KSCHED_EXEC_HANDOFF *tx)
         tx->root == kproc_user_root(run) &&
         kproc_exec_handoff_allowed(tx->process, tx->thread, tx->receipt != NULL) &&
         !ksched_cancellation_pending() && tx->cleanup.active &&
-        task->cleanup_depth == (tx->receipt ? 2UL : 1UL) &&
+        task->cleanup.depth == (tx->receipt ? 2UL : 1UL) &&
         tx->cleanup.depth == (tx->receipt ? 2UL : 1UL) &&
         (!tx->receipt || (!kproc_exec_replacement_validate(tx->receipt) &&
                           kproc_exec_image_sealable(tx->bundle) &&
                           kproc_exec_replacement_selected(tx->receipt) == tx->target)) &&
-        task->cleanup_ticket == tx->cleanup.ticket &&
+        task->cleanup.ticket == tx->cleanup.ticket &&
         proc_exec_stack_snapshot(&launcher, &syscall) &&
         launcher == tx->launcher && syscall == tx->old_syscall;
 }
@@ -846,7 +845,7 @@ LONG ksched_exec_handoff_test(const THREAD_STARTUP_ARGS *args, UWORD failure)
 #endif
     if (task && task->cancel_delivering) return EACCDN;
     if (!ksched_spawn_allowed() || task->nested || task->nested_prepared ||
-        task->replacement || task->cleanup_depth || task->completion_owner || task->dependents ||
+        task->replacement || task->cleanup.depth || task->completion_owner || task->dependents ||
         execution_cpu.pending_exec || !kproc_exec_handoff_allowed(task->process, task->thread, FALSE) ||
         !proc_exec_stack_snapshot(&launcher, &syscall)) return EACCDN;
     if (next_identity == ~(UQUAD)0 || task->test_handoffs == ~(ULONG)0) return EAGAIN;
@@ -961,7 +960,7 @@ LONG ksched_exec_replace(KPROC_EXEC_REPLACEMENT **receipt, KPROC_EXEC_IMAGE **bu
     if (task && task->nested && scheduler.active) return exec_replace_nested(task, receipt, bundle);
     if (task && task->cancel_delivering) return EACCDN;
     if (!ksched_spawn_allowed() || task->nested || task->nested_prepared ||
-        task->replacement || task->exec_retired || task->cleanup_depth != 1 ||
+        task->replacement || task->exec_retired || task->cleanup.depth != 1 ||
         task->completion_owner || task->dependents || execution_cpu.pending_exec ||
         !kproc_exec_handoff_allowed(task->process, task->thread, TRUE) ||
         kproc_exec_replacement_validate(*receipt) || !kproc_exec_image_sealable(*bundle) ||
@@ -1084,7 +1083,7 @@ static void exec_handoff_on_root(void)
     task = tx->task;
     if (tx->state != HANDOFF_TRANSFERRED || execution_cpu.current || execution_cpu.inflight ||
         task->execution.on_cpu || task->replacement != tx || task->state != TASK_REPLACING ||
-        task->cleanup_depth || task->cleanup_ticket || execution_cpu.loaded_launcher)
+        task->cleanup.depth || task->cleanup.ticket || execution_cpu.loaded_launcher)
         panic("exec handoff: missing root acknowledgment");
     tx->state = HANDOFF_QUIESCENT;
     if (!thread_startup_take_stacks(tx->startup, &stacks) ||
@@ -1451,36 +1450,80 @@ KTHREAD *ksched_exit_thread(PD *pd)
         return NULL;
     return owner_thread(task, pd);
 }
+
+#if CONF_WITH_VOLUMEFS
+/* The caller holds PROCESS membership during this nonblocking sample. */
+const char *ksched_thread_state(const KTHREAD *thread)
+{
+    KERNEL_TASK *task;
+    RUNQUEUE_GUARD guard;
+    const char *state = "unmanaged";
+
+    runqueue_enter(&guard);
+    for (task = scheduler.tasks; task; task = task->next_task) {
+        KSCHED_NESTED *frame;
+
+        for (frame = task->nested; frame; frame = frame->outer)
+            if (frame->thread == thread) break;
+        if (!frame && task->thread != thread) continue;
+        if (task->nested && frame != task->nested) state = "suspended";
+        else if (task->state == TASK_BLOCKED) state = "blocked";
+        else if (task == execution_cpu.current && task->state == TASK_RUNNING) state = "running";
+        else state = "runnable";
+        break;
+    }
+    runqueue_leave(&guard);
+    return state;
+}
+#endif
 /* Identity and termination-hook state of the validated logical owner. The
  * carrier's own PROCESS fields are never used on behalf of a nested child. */
 static KPROC *owner_process(const KERNEL_TASK *task)
 {
     return task->nested ? task->nested->process : task->process;
 }
-static ULONG *owner_cleanup_depth(KERNEL_TASK *task)
+static KSCHED_CLEANUP_STATE *owner_cleanup(KERNEL_TASK *task)
 {
-    return task->nested ? &task->nested->cleanup_depth : &task->cleanup_depth;
-}
-static UQUAD *owner_cleanup_serial(KERNEL_TASK *task)
-{
-    return task->nested ? &task->nested->cleanup_serial : &task->cleanup_serial;
-}
-static UQUAD *owner_cleanup_ticket(KERNEL_TASK *task)
-{
-    return task->nested ? &task->nested->cleanup_ticket : &task->cleanup_ticket;
+    return task->nested ? &task->nested->cleanup : &task->cleanup;
 }
 static BOOL *owner_cancel_delivering(KERNEL_TASK *task)
 {
     return task->nested ? &task->nested->cancel_delivering : &task->cancel_delivering;
 }
 
+static KSCHED_CLEANUP_STATE *current_cleanup(const KTHREAD *thread)
+{
+    return thread ? owner_cleanup(execution_cpu.current) : kproc_legacy_cleanup(run, NULL);
+}
+
+void ksched_console_break(void)
+{
+    KSCHED_CLEANUP_STATE *state = current_cleanup(ksched_exit_thread(run));
+
+    if (state && state->depth) {
+        state->console_break = TRUE;
+        return;
+    }
+    xterm(-32);
+}
+
+BOOL ksched_console_break_pending(void)
+{
+    const KSCHED_CLEANUP_STATE *state = current_cleanup(ksched_exit_thread(run));
+
+    return state && state->console_break;
+}
+
 BOOL ksched_cleanup_active(void)
 {
-    return ksched_exit_thread(run) && *owner_cleanup_depth(execution_cpu.current) != 0;
+    const KSCHED_CLEANUP_STATE *state = current_cleanup(ksched_exit_thread(run));
+
+    return state && state->depth != 0;
 }
 void ksched_cleanup_begin(KSCHED_CLEANUP_SCOPE *scope)
 {
     KTHREAD *thread;
+    KSCHED_CLEANUP_STATE *state;
     uintptr_t flags = native_sched_irq_save();
     if (!scope || scope->active) panic("cleanup scope entered twice");
     memset(scope,0,sizeof(*scope));
@@ -1488,20 +1531,29 @@ void ksched_cleanup_begin(KSCHED_CLEANUP_SCOPE *scope)
     thread=ksched_exit_thread(run);
     if (thread) {
         KERNEL_TASK *task=execution_cpu.current;
-        if (!task->execution.identity || !owner_process(task) || owner_process(task)!=kthread_process(thread) ||
-            *owner_cleanup_depth(task)==0xffffffffUL || *owner_cleanup_serial(task)==~(UQUAD)0) panic("cleanup execution ownership invalid");
+        if (!task->execution.identity || !owner_process(task) || owner_process(task)!=kthread_process(thread))
+            panic("cleanup execution ownership invalid");
         scope->thread=thread; scope->process=owner_process(task);
         scope->execution=task->execution.identity; scope->tid=kthread_tid(thread);
-        scope->depth=++*owner_cleanup_depth(task);
-        scope->parent_ticket=*owner_cleanup_ticket(task);
-        scope->ticket=++*owner_cleanup_serial(task);
-        *owner_cleanup_ticket(task)=scope->ticket;
+        state = owner_cleanup(task);
+    } else {
+        state = kproc_legacy_cleanup(run, &scope->execution);
+    }
+    if (state) {
+        if (state->depth == UINT32_MAX || state->serial == ~(UQUAD)0)
+            panic("cleanup scope counter exhausted");
+        scope->depth = ++state->depth;
+        scope->parent_ticket = state->ticket;
+        scope->ticket = ++state->serial;
+        state->ticket = scope->ticket;
     }
     native_sched_irq_restore(flags);
 }
 void ksched_cleanup_end(KSCHED_CLEANUP_SCOPE *scope)
 {
     KTHREAD *thread;
+    KSCHED_CLEANUP_STATE *state;
+    UQUAD execution;
     uintptr_t flags = native_sched_irq_save();
     if (!scope || !scope->active || scope->caller!=run) panic("cleanup scope release ownership invalid");
     thread=ksched_exit_thread(run);
@@ -1509,12 +1561,19 @@ void ksched_cleanup_end(KSCHED_CLEANUP_SCOPE *scope)
         KERNEL_TASK *task=execution_cpu.current;
         if (thread!=scope->thread || !task || owner_process(task)!=scope->process ||
             kthread_process(thread)!=scope->process || kthread_tid(thread)!=scope->tid ||
-            task->execution.identity!=scope->execution || *owner_cleanup_depth(task)!=scope->depth ||
-            *owner_cleanup_ticket(task)!=scope->ticket || !scope->ticket || !scope->depth) panic("cleanup scope release is not nested in its execution");
-        --*owner_cleanup_depth(task);
-        *owner_cleanup_ticket(task)=scope->parent_ticket;
-    } else if (thread || scope->process || scope->tid || scope->depth || scope->execution ||
-               scope->ticket || scope->parent_ticket) panic("unmanaged cleanup changed execution");
+            task->execution.identity!=scope->execution) panic("cleanup scope release changed execution");
+        state = owner_cleanup(task);
+    } else {
+        state = kproc_legacy_cleanup(run, &execution);
+        if (thread || scope->process || scope->tid || execution != scope->execution)
+            panic("unmanaged cleanup changed execution");
+    }
+    if (state) {
+        if (state->depth != scope->depth || state->ticket != scope->ticket || !scope->ticket || !scope->depth)
+            panic("cleanup scope release is not nested in its execution");
+        --state->depth;
+        state->ticket = scope->parent_ticket;
+    }
     memset(scope,0,sizeof(*scope));
     native_sched_irq_restore(flags);
 }
@@ -1524,10 +1583,17 @@ void ksched_cleanup_end(KSCHED_CLEANUP_SCOPE *scope)
 void ksched_cancel_point(void)
 {
     KTHREAD *thread = ksched_exit_thread(run);
+    KSCHED_CLEANUP_STATE *state = current_cleanup(thread);
     UWORD status;
-    if (scheduler.stopping) return;
-    if (thread && !ksched_cleanup_active() && !*owner_cancel_delivering(execution_cpu.current) &&
-        kproc_group_status(kthread_process(thread), &status)) xterm(status);
+    if (!state || state->depth) return;
+    if (thread) {
+        if (scheduler.stopping || *owner_cancel_delivering(execution_cpu.current)) return;
+        if (kproc_group_status(kthread_process(thread), &status)) xterm(status);
+    }
+    if (state->console_break) {
+        state->console_break = FALSE;
+        xterm(-32);
+    }
 }
 void ksched_enter_exit(PD *pd)
 {
@@ -1875,7 +1941,7 @@ BOOL ksched_nested_leave(KPROC *process)
     if (task->state != TASK_RUNNING || frame->carrier != task ||
         frame->carrier_execution != task->execution.identity ||
         frame->state != NESTED_STOPPED || !kthread_is_stopped(frame->thread) ||
-        task->nested_prepared || *owner_cleanup_depth(task) ||
+        task->nested_prepared || owner_cleanup(task)->depth ||
         run != frame->enclosing || kproc_live_pd(frame->enclosing_process) != run ||
         execution_cpu.loaded_launcher != frame->enclosing_launcher)
         panic("scheduler: nested exit restored the wrong enclosing execution");
@@ -1934,7 +2000,7 @@ static BOOL nested_exec_matches(KERNEL_TASK *task, const NESTED_EXEC *nx,
         frame->program == run && kproc_live_pd(frame->process) == run &&
         ksched_exit_thread(run) == frame->thread && kthread_process(frame->thread) == frame->process &&
         kthread_is_executing(frame->thread) && !frame->cancel_delivering &&
-        frame->cleanup_depth == 1 && !ksched_cancellation_pending() &&
+        frame->cleanup.depth == 1 && !ksched_cancellation_pending() &&
         !kproc_exec_replacement_validate(receipt) && kproc_exec_image_sealable(bundle) &&
         kproc_exec_replacement_selected(receipt) == nx->target &&
         kproc_exec_handoff_allowed(frame->process, frame->thread, TRUE) &&
@@ -2321,6 +2387,9 @@ void ksched_exited_identity(KPROC *process, PD *pd)
                 owned=task->deferred_owner_identity;
                 task->deferred_owner_identity=NULL;
                 check_task_thread(task,5);
+#if CONF_WITH_SIGNALS
+                kproc_job_publish(task->process);
+#endif
                 task->state=TASK_NEW;
                 break;
             }
@@ -2477,6 +2546,27 @@ static BOOL block_observed(BOOL (*ready)(void *), void *argument,
 }
 BOOL ksched_block(BOOL (*ready)(void *), void *argument)
 { return block_observed(ready,argument,NULL); }
+
+#if CONF_WITH_SIGNALS
+void ksched_job_changed(void)
+{
+    ksched_wake_sequence(&process_events);
+}
+
+static BOOL job_can_run(void *process)
+{
+    return !kproc_job_stopped(process);
+}
+
+void ksched_job_checkpoint(void)
+{
+    KTHREAD *thread = ksched_exit_thread(run);
+    KPROC *process = thread ? kthread_process(thread) : NULL;
+    while (kproc_job_stopped(process) && !ksched_cleanup_active() &&
+           ksched_block(job_can_run,process))
+        ksched_cancel_point();
+}
+#endif
 
 BOOL ksched_cancellation_pending(void)
 {
@@ -2807,6 +2897,15 @@ LONG ksched_process_prepare(PD *pd, BOOL deferred, void **slot)
     if (owner) kproc_release(owner);
     return result;
 }
+void ksched_process_detach(void *reservation)
+{
+    KERNEL_TASK *task = reservation;
+    if (!task || task->state != TASK_RESERVED || !task->process || task->deferred_owner_identity)
+        panic("detach without a prepared asynchronous child");
+    task->parent = NULL;
+    kproc_suppress_child_exit(task->process);
+}
+
 LONG ksched_process_publish(void **slot)
 {
     KERNEL_TASK *task;
@@ -2868,12 +2967,24 @@ LONG ksched_spawn(PD *pd)
     return result;
 }
 
-typedef struct { PD *parent; WORD pid; UQUAD owner; ULONG tid; } CHILD_WAIT;
+typedef struct {
+    PD *parent;
+    WORD pid, options;
+    UQUAD owner, group;
+    ULONG tid;
+} CHILD_WAIT;
 static BOOL process_wait_target(const KERNEL_TASK *task,const CHILD_WAIT *wait)
 {
-    return task->asynchronous && !task->completion_owner &&
-        task->state!=TASK_UNUSED && task->state!=TASK_RESERVED && task->state!=TASK_RETIRING &&
-        task->parent==wait->parent && (wait->pid<0 || task->pid==wait->pid);
+    if (!task->asynchronous || task->completion_owner || task->parent!=wait->parent ||
+        task->state==TASK_UNUSED || task->state==TASK_RESERVED || task->state==TASK_RETIRING)
+        return FALSE;
+#if CONF_WITH_SIGNALS
+    if (!wait->pid || wait->pid < -1) {
+        KPROC_JOB job = kproc_job(task->process);
+        return wait->group ? job.group == wait->group : job.pgid == -(LONG)wait->pid;
+    }
+#endif
+    return wait->pid<0 || task->pid==wait->pid;
 }
 static BOOL process_wait_claim_available(const KERNEL_TASK *task,const CHILD_WAIT *wait)
 {
@@ -2921,6 +3032,9 @@ static BOOL child_ready_owned(void *argument)
         if(!process_wait_target(task,wait) || !process_wait_claim_available(task,wait)) continue;
         found=TRUE;
         if(child_deliverable(task)) return TRUE;
+#if CONF_WITH_SIGNALS
+        if (task->state != TASK_ZOMBIE && kproc_job_wait_status(task->process,wait->options,NULL)) return TRUE;
+#endif
     }
     return !found;
 }
@@ -2959,7 +3073,7 @@ LONG ksched_test_process_waiters(WORD pid)
 
 LONG ksched_test_process_zombie(WORD pid)
 {
-    CHILD_WAIT wait={run,pid,0,0};
+    CHILD_WAIT wait={ .parent = run, .pid = pid };
     KERNEL_TASK *task;
     BOOL zombie=FALSE;
     RUNQUEUE_GUARD guard;
@@ -2979,22 +3093,29 @@ LONG ksched_test_process_zombie(WORD pid)
 
 static LONG wait_process(WORD pid, WORD options, UQUAD address,PROCESS_COMPLETION *completion,LONG *raw)
 {
-    CHILD_WAIT wait;
+    CHILD_WAIT wait = {0};
     uintptr_t flags;
     KERNEL_TASK *task;
     ULONG waiter=kthread_tid(ksched_exit_thread(run));
     KPROC *wait_owner=kproc_retain(run);
     UQUAD wait_number=kproc_ref_number(wait_owner);
+#if CONF_WITH_SIGNALS
+    static const ULONG job_usage[2];
+    if (!pid) wait.group = kproc_job(wait_owner).group;
+#endif
     kproc_release(wait_owner);
     BOOL exact=completion || raw;
     if (scheduler.stopping) return EACCDN;
+#if CONF_WITH_SIGNALS
+    if (options & ~(PTOS_WAIT_NOHANG | PTOS_WAIT_UNTRACED | PTOS_WAIT_CONTINUED)) return EINVAL;
+#else
     if (options & ~3) return EINVAL;
-    /* No process-group or stopped-process model is implemented yet. */
     if (!pid || pid < -1) return EINVFN;
+#endif
     if (!scheduler.active) return EFILNF;
     if(exact && (!wait_number || pid<1)) return EINVFN;
     if(exact) ksched_cancel_point(); /* caller owns no uncommitted launch resources */
-    wait.parent = run; wait.pid = pid; wait.owner=wait_number;wait.tid=waiter;
+    wait.parent = run; wait.pid = pid; wait.options = options; wait.owner=wait_number;wait.tid=waiter;
     flags = native_sched_irq_save();
     for (;;) {
         BOOL found = FALSE,contended=FALSE;
@@ -3003,6 +3124,10 @@ static LONG wait_process(WORD pid, WORD options, UQUAD address,PROCESS_COMPLETIO
         ksched_sequence_observe(&process_events,&observation);
         for (task = async_tasks(); task; task = task->next_task) {
             ULONG status;
+#if CONF_WITH_SIGNALS
+            UWORD job_status = 0;
+            UQUAD job_change = 0;
+#endif
             if(!process_wait_target(task,&wait)) continue;
             if(!process_wait_claim_available(task,&wait)) {
                 contended=TRUE;
@@ -3011,6 +3136,13 @@ static LONG wait_process(WORD pid, WORD options, UQUAD address,PROCESS_COMPLETIO
             }
             found=TRUE;
             if(exact) { task->synchronous_wait_process=wait_number;task->synchronous_waiter=waiter; }
+#if CONF_WITH_SIGNALS
+            if (pid < -1 && !wait.group) wait.group = kproc_job(task->process).group;
+            if (!exact && task->state != TASK_ZOMBIE)
+                job_status = kproc_job_wait_status(task->process,options,&job_change);
+            if (job_status) task->result_delivering = TRUE;
+            else
+#endif
             if(!process_wait_pin(task,&wait))continue;
             kowner_leave(&scan);
             /* Pin the canonical zombie/slot before fallible copy. Recursive
@@ -3022,7 +3154,11 @@ static LONG wait_process(WORD pid, WORD options, UQUAD address,PROCESS_COMPLETIO
                 LONG copied=kproc_user_copy_begin(&copy,(VADDR)address,sizeof(task->usage),TRUE);
                 BOOL cancelled=cancelable && ksched_cancellation_pending();
                 if(!copied && cancelled)copied=EACCDN;
-                if(!copied && !kproc_user_copy_write(&copy,task->usage))copied=EIMBA;
+                if (!copied && !kproc_user_copy_write(&copy,
+#if CONF_WITH_SIGNALS
+                    job_status ? job_usage :
+#endif
+                    task->usage)) copied=EIMBA;
                 kproc_user_copy_end(&copy);
                 if(copied) {
                     RUNQUEUE_GUARD guard; runqueue_enter(&guard);
@@ -3037,6 +3173,19 @@ static LONG wait_process(WORD pid, WORD options, UQUAD address,PROCESS_COMPLETIO
                 }
             }
             native_sched_irq_disable();
+#if CONF_WITH_SIGNALS
+            if (job_status) {
+                RUNQUEUE_GUARD guard; runqueue_enter(&guard);
+                status = task->parent == wait.parent ?
+                    ((ULONG)(UWORD)task->pid << 16) | job_status : (ULONG)EACCDN;
+                if (task->parent == wait.parent) kproc_job_wait_consume(task->process,job_change);
+                task->result_delivering = FALSE;
+                ksched_wake_sequence(&process_events);
+                runqueue_leave(&guard);
+                native_sched_irq_restore(flags);
+                return (LONG)status;
+            }
+#endif
             if(task->parent!=wait.parent || task->state!=TASK_ZOMBIE) {
                 RUNQUEUE_GUARD guard; runqueue_enter(&guard);
                 task->result_delivering=FALSE;
@@ -3235,7 +3384,10 @@ static LONG run_group(PD * const *programs,UWORD count,LONG *results,BOOL take_o
         if(prepare) adopt_task_execution(slots[i]);
         else if(!attach_task_thread(slots[i])) goto failed;
     }
-    for(i=0;i<count;i++) slots[i]->state=TASK_NEW; /* no-fail serialized publication */
+    for(i=0;i<count;i++) {
+        void *slot = slots[i];
+        ksched_task_publish(&slot); /* no-fail serialized publication */
+    }
     return dispatch_group(count,results);
 failed:
     for(i=0;i<count;i++) {
@@ -3343,6 +3495,9 @@ static void scheduler_root_entry(void)
             if (task->state == TASK_DRAINING) { pending = TRUE; continue; }
             pending = TRUE;
             if (task->state == TASK_DEFERRED) continue;
+#if CONF_WITH_SIGNALS
+            if (kproc_job_stopped(task->nested ? task->nested->process : task->process)) continue;
+#endif
             if (task->state == TASK_BLOCKED &&
                 !(task->observation.source && ksched_sequence_changed(&task->observation)) &&
 #if CONF_WITH_SIGNALS
@@ -3499,14 +3654,21 @@ void ksched_task_cancel(void **slot)
 }
 static void publish_task(void **slot, TASK_STATE state)
 {
-    RUNQUEUE_GUARD guard; runqueue_enter(&guard);
     KERNEL_TASK *task = *slot;
+#if CONF_WITH_SIGNALS
+    uintptr_t flags = native_sched_irq_save();
+    if (state == TASK_NEW) kproc_job_publish(task->process);
+#endif
+    RUNQUEUE_GUARD guard; runqueue_enter(&guard);
     if(scheduler.stopping) panic("scheduler: publication after shutdown");
     *slot = NULL;
     __asm__ volatile ("" ::: "memory");
     task->state = state;
     ksched_wake_sequence(&process_events);
     runqueue_leave(&guard);
+#if CONF_WITH_SIGNALS
+    native_sched_irq_restore(flags);
+#endif
 }
 void ksched_task_publish(void **slot) { publish_task(slot, TASK_NEW); }
 BOOL ksched_startup_reclaimable(const THREAD_STARTUP_DRAFT *startup)
@@ -3631,6 +3793,7 @@ void ksched_clone_commit(void *slot, KPROC *process, KTHREAD *thread, THREAD_STA
 #if CONF_WITH_X86_64_MEMTEST
     task->prepared_tid = kthread_tid(thread);
 #endif
+    kthread_set_user_pointer(thread, thread_startup_thread_pointer(startup));
     kthread_clone_commit(thread, &task->execution, reclaim_task_execution);
     if (!kthread_start(thread)) panic("clone activation invariant");
     /* Still TASK_RESERVED: no dispatcher can observe the bound context. */

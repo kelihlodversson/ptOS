@@ -25,9 +25,9 @@
 #include "../launch.h"
 #include "../entry_args.h"
 #include <mint/osbind.h>
+#include <mint/mintbind.h>
 #include "include/mmapcall.h"
 #if defined(__m68k__) && defined(TEST_WITH_USER_ASPACE)
-#include <mint/mintbind.h>
 #include "../../include/psetunimpl.h"
 #include "../../include/gemerror.h"
 #endif
@@ -188,6 +188,38 @@ int main(int argc, char **argv)
     case 's':
         *p = v;
         break;
+#if defined(TEST_WITH_USER_ASPACE) && defined(TEST_WITH_MMAP)
+    case 'g':                        /* private guest page zero in a new image */
+    {
+        if (sys6(GEMDOS_MMAP, 0, MM_PAGE, PROT_READ | PROT_WRITE,
+                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) != 0)
+            return BROKEN;
+        if (mm_read_low_word() != 0)
+            return BROKEN;
+        mm_write_low_word((unsigned short)v);
+        if (mm_read_low_word() != (unsigned short)v)
+            return BROKEN;
+#ifdef TEST_WITH_FORK
+        {
+            /* Keep this fork out of the long-lived test harness. Its
+             * remaining COW mappings are retired when this probe exits. */
+            long pid = Pfork();
+
+            if (pid == 0) {
+                if (mm_read_low_word() != (unsigned short)v)
+                    return BROKEN;
+                mm_write_low_word(0x9abc);
+                return mm_read_low_word() == 0x9abc ? 0 : BROKEN;
+            }
+            if (pid <= 0 || Pwaitpid((short)pid, 0, 0) != (pid << 16))
+                return BROKEN;
+            if (mm_read_low_word() != (unsigned short)v)
+                return BROKEN;
+        }
+#endif
+        return SURVIVED;
+    }
+#endif
 #if defined(__m68k__) && defined(TEST_WITH_USER_ASPACE)
     case 'T':                        /* unbound software-trap class */
         if (v)

@@ -14,7 +14,7 @@
 #include <stdarg.h>
 #include "doprintf.h"
 /* the ROM build's sprintf() comes from util/string.c; the standalone
-   build has no such thing and needs pt/libc's real one instead */
+   build has no such thing and needs ptLibc's real one instead */
 #include <stdio.h>
 
 typedef struct {
@@ -22,6 +22,17 @@ typedef struct {
     long value;
 } COOKIE;
 
+
+LONG emucon_bios_key(void)
+{
+    const LONG bios_eof = 0x0000ff1aL;
+    LONG key;
+
+    do {
+        key = Bconin(2);
+    } while (key == EINTR);
+    return key < 0 || key == bios_eof ? EMUCON_CONSOLE_CLOSED : key;
+}
 
 /*
  *  output a 2-byte escape sequence to console
@@ -411,6 +422,6 @@ COOKIE *jar, *c;
 /*
  * strlen()/strcpy()/memcpy()/memset()/toupper()/strncasecmp() used to be
  * hand-rolled here (needed only because the standalone build was
- * -nostdlib); the standalone build now links against pt/libc, whose
+ * -nostdlib); the standalone build now links against ptLibc, whose
  * <string.h>/<ctype.h> (included by cmd.h) provide all of them.
  */

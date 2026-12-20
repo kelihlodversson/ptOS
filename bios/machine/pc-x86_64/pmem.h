@@ -43,15 +43,8 @@
  * any way to know this OS is still using: [reserved1_base, reserved1_end)
  * -- this image's own load span (code, data, bss, boot stack and page
  * tables) plus the saved memory map buffer itself -- [reserved2_base,
- * reserved2_end) -- a conservative margin below the caller's own load
- * span, historically the low system-vector page pgtable.c's
- * x86_64_map_low_vectors() identity-mapped directly; that function now
- * maps virtual address 0 to an ordinary allocated page instead (see its
- * own comment on why: physical address 0 is not guaranteed to be usable
- * RAM on real PC firmware), so nothing actually requires this range to
- * stay unallocated any more, but leaving it reserved costs nothing and
- * avoids handing out low addresses some other firmware quirk might still
- * treat specially -- and [reserved3_base, reserved3_end) -- the EFI GOP
+ * reserved2_end) -- a conservative margin reserved for legacy firmware
+ * use -- and [reserved3_base, reserved3_end) -- the EFI GOP
  * framebuffer's own aperture (bios/machine/pc-x86_64/gop.c's
  * gop_reserved_range(), read before this call), which this
  * allocator would otherwise be free to hand out to something else: GOP's

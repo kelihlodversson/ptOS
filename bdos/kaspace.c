@@ -515,6 +515,24 @@ BOOL kaspace_copy_valid(const KASPACE_LEASE *lease)
     return valid;
 }
 
+BOOL kaspace_copy_hold_mapping(KASPACE_LEASE *lease)
+{
+    KOWNER_GUARD guard;
+    BOOL held;
+
+    kowner_enter(&guard,KOWNER_MAPPING);
+    held=lease && lease->copying && !lease->revoked &&
+         lease->copy_actor==mapping_actor() && lease->access==ASPACE_PROT_USER &&
+         !lease->space->mutating && !lease->space->reaping;
+    if (held) {
+        lease->copying=FALSE;
+        lease->copy_actor=0;
+        lease->held=TRUE;
+    }
+    kowner_leave(&guard);
+    return held;
+}
+
 #if CONF_WITH_PREEMPTION
 LONG kaspace_irq_reserve(KASPACE_LEASE **out)
 {
@@ -2116,6 +2134,24 @@ BOOL kaspace_mmap_protection(KASPACE *space, UQUAD address, UWORD *protection)
     return TRUE;
 }
 
+#if ARCH_M68K
+UQUAD kaspace_unbound_mmap_identity(KASPACE *space, const MMAP_REGION *region, VADDR end)
+{
+    UQUAD identity = region->reservation;
+    VADDR cursor = region->address;
+
+    if (!identity) return 0;
+    /* Mprot may split a reservation without changing its allocation identity. */
+    for (; region && region->address == cursor; region = region->next) {
+        if (region->reservation != identity || region->block_base ||
+            !mapping_live(space,region->scope,identity,region->address,region->length)) return 0;
+        cursor += region->length;
+        if (cursor >= end) return identity;
+    }
+    return 0;
+}
+#endif
+
 BOOL kaspace_file_overlaps(const KASPACE *space, const void *identity, ULONG from, ULONG to,
                           VADDR address, ULONG bytes)
 {
@@ -2157,7 +2193,7 @@ void kaspace_sample_shared(ULONG budget)
         }
         address = shared_scan.address;
         if (address < region->address) address = region->address;
-        if (address - region->address >= region->length || !fileback_is_shared(region->backing)) {
+        if (address - region->address >= region->length || !fileback_sample_shared(region->backing)) {
             shared_scan.region = region->next;
             continue;
         }

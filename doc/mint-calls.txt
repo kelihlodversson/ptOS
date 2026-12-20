@@ -1,7 +1,7 @@
-MiNT / MagiC system calls in pTOS (the audit of #454)
+MiNT / MagiC system calls in pt/OS (the audit of #454)
 =====================================================
 
-What pTOS has now that it had no way to give before: per-process address
+What ptOS has now that it had no way to give before: per-process address
 spaces with page-level permissions (include/procmem.h, ASPACE_PROT_*), lazy
 memory, per-process limits (Psetlimit), checked user pointers
 (bdos/uaccess.c), a kernel-side process record (bdos/kproc.c). Reference:
@@ -17,7 +17,7 @@ names.
 Memory
 ------
 
-  call              no.     MiNT                      pTOS today                          decision
+  call              no.     MiNT                      ptOS today                          decision
   Mxalloc(amt,mode) 0x44    mode word: bits 0-2 RAM   generic path (m68k, and ARM and    DONE (group 2): on the private heap
                             kind (ST/TT), bit 3       x86-64 for the kernel and for a      the RAM kind and 0x2000 (zeroed) are
                             "change the protection    process without its own space):      accepted; private (0x10) is the
@@ -53,7 +53,7 @@ Memory
                                                                                            private would have to be EINVFN, so
                                                                                            there is nothing to read them for
   Sconfig(mode,f)   0x33    MagiC: read or set        not there                           EINVFN: nothing to configure
-                            kernel configuration                                         (pTOS has no such flags)
+                            kernel configuration                                         (ptOS has no such flags)
 
 File-sharing flags on native FAT
 --------------------------------
@@ -81,7 +81,7 @@ Information
                                                                                               0 _SC_MEMR_MAX         unlimited (0x7fffffff)
                                                                                               1 _SC_ARG_MAX          127, the command tail
                                                                                               2 _SC_OPEN_MAX         75, the file table
-                                                                                              3 _SC_NGROUPS_MAX      0, there are no users
+                                                                                              3 _SC_NGROUPS_MAX      8 supplementary groups
                                                                                               4 _SC_CHILD_MAX        unlimited
                                                                                               5 _SC_CLK_TCK          200, the system tick
                                                                                               6 _SC_PAGE_SIZE        4096
@@ -117,12 +117,12 @@ Information
                                                                                            (MiNT cuts); __VERSION__
                             S_CDEFINES, S_COPTIM      compiler definitions, flags          EINVFN: the build does not record them
                             S_DEBUG*                  MiNT's debug settings                EINVFN
-                            S_CONSOLE_DIM (0xfffe)    pTOS only                            DONE earlier
-                            S_MEMINFO (0xfffd)        pTOS only: page size, physical      DONE (group 4): same protocol as
+                            S_CONSOLE_DIM (0xfffe)    ptOS only                            DONE earlier
+                            S_MEMINFO (0xfffd)        ptOS only: page size, physical      DONE (group 4): same protocol as
                                                       and free pages, process records     S_CONSOLE_DIM (size, struct grows)
-                            S_DESKINFO (0xfffc)       pTOS only: what EmuDesk read      DONE (#643): same protocol; the boot flags,
+                            S_DESKINFO (0xfffc)       ptOS only: what EmuDesk read      DONE (#643): same protocol; the boot flags,
                                                       from kernel variables             caches, VIDEL, TT shifter, ... of CONF_EXTERNAL_DESK
-                            S_DESKSET (0xfffb)        pTOS only: critical error alert,  DONE (#643): arg1 the item, arg2 the value
+                            S_DESKSET (0xfffb)        ptOS only: critical error alert,  DONE (#643): arg1 the item, arg2 the value
                                                       AES background, CPU caches
 
 Cookies (readable with Ssystem(S_GETCOOKIE))
@@ -150,22 +150,24 @@ Process calls
   Pgetpid                    0x10b     DONE (group 5): the pid of the process record, 1..32767, never reused
                                        while it lives (or an unread managed-child status remains); 0 for the kernel
   Pgetppid                   0x10c     DONE: the logical parent pid, 0 for a kernel controller; see managed groups below
-  Pgetuid, Pgeteuid,         0x10f     DONE: 0, there are no users (every process is root's)
-  Pgetgid, Pgetegid          0x114
-                             0x138/9
-  Pgetauid, Psetauid         0x145/6   DONE: 0; Psetauid(0) is accepted, any other id is EINVAL (there is no
-                                       other user; MiNT lets it be set once)
+  Pgetuid, Pgetgid           0x10f/114   DONE: real IDs of the caller's PROCESS
+  Pgeteuid, Pgetegid         0x138/9     DONE: effective IDs of the caller's PROCESS
+  Psetuid, Psetgid           0x110/115   DONE: set real, effective and saved ID and return that ID
+  Pseteuid, Psetegid         0x143/4     DONE: set effective ID and return that ID
+  Pgetgroups, Psetgroups     0x147/8     DONE: get or replace the supplementary group list
+  Psetreuid, Psetregid       0x14e/f     DONE: set real/effective IDs together and return E_OK
+  Pgetauid, Psetauid         0x145/6     DONE: audit compatibility stub, 0 with EINVAL for nonzero setters
   Pgetpriority,              0x158/9   DONE, kept and without effect (scheduling is cooperative): FreeMiNT's
   Psetpriority                         values (20 minus the priority, clamped to -20..20); the process, its
-                                       group (itself alone) and the user (root) can be named, by 0 or by
+                                       group (itself alone) and its effective user can be named by 0 or by
                                        their own number, any other is ESRCH
   Prusage                    0x11e     DONE: milliseconds since the record was made less what its children
                                        used, as user time ([1]); the children's ([3]); the memory in bytes
                                        of its private pages ([4]); the system times and [5..7] are 0
   Dgetcwd                    0x13b     DONE: Dgetpath's string with a size (ERANGE when it does not fit)
                                        Drive 0 uses the active alias. See xfs-source-compatibility.txt.
-  Pnice, Pumask              0x10a     EINVFN: there is no scheduler to nice, and no permission bits to mask
-                             0x133
+  Pnice                      0x10a     EINVFN
+  Pumask                     0x133     DONE: replace the PROCESS creation mask and return the previous mask
   Dlock                      0x135     EINVFN: there is no other process to lock out
   Mvalidate(pid...)          0x141     the own pid is accepted now, as 0 is
   Dpathconf, Fcntl           0x124     OUT: file systems and devices (Dcntl, XFS)
@@ -175,12 +177,84 @@ Process calls
   configurations of ARM and m68k); without a record a process has no pid, and the
   calls are EINVFN like any other call beyond the table.
 
+PROCESS credentials (#1028)
+---------------------------
+
+  IDs are unsigned 16-bit values returned in a long. The m68k trap uses the
+  original MiNT word arguments and packed pointers. ARM and x32 use native
+  syscall slots with the same function numbers and group-array element size.
+
+  Effective UID 0 authorizes arbitrary ID changes and replacement of the
+  supplementary group list. Otherwise Psetuid and Psetgid can set the ID to
+  the corresponding current real ID. Psetreuid and Psetregid can change the
+  real ID to the old real or effective ID and the effective ID to the old
+  real, effective or saved ID. An explicit real-ID argument updates the saved
+  ID to the resulting effective ID. Both arguments are checked before either
+  change is applied. 0xffff leaves the respective field untouched in a paired
+  call, and leaves the effective ID untouched in Pseteuid/Psetegid. A denied
+  transition returns EACCDN.
+
+  Sysconf(3) reports eight supplementary groups. Pgetgroups with a capacity
+  of zero returns the count. With sufficient capacity it copies the list as
+  unsigned words and returns the count.
+  Psetgroups replaces the list and returns its new count, including zero to
+  clear it. A negative count, insufficient capacity or a set count above
+  eight returns -64 (FreeMiNT EBADARG). The kernel validates user buffers
+  before copying and commits new groups only after the full input is read.
+
+  The boot PROCESS starts at UID/GID 0 with an empty supplementary group
+  list. Threads in the same PROCESS share credentials. Fork, vfork and a
+  new-PROCESS clone copy them, including the saved IDs. A freshly launched
+  executable inherits the launcher's real and effective IDs and groups.
+  Starting an executable, including successful Pexec(200) image replacement,
+  copies effective IDs to the saved IDs. A failed replacement leaves the
+  credentials intact. This is the ordinary exec policy from FreeMiNT. Set-ID
+  executable bits, filesystem and signal authorization, and desktop login
+  identity belong to their respective policies.
+
+  Reference: FreeMiNT sys/syscalls.master, sys/k_prot.c, sys/k_fork.c and
+  sys/k_exec.c at 154de4db8361027b9861fc51aecfdfa5740b4488.
+
+Filesystem permissions (#1180)
+------------------------------
+
+  XFS checks ownership and mode bits on mounts that declare authoritative
+  Unix attributes. The effective UID selects the owner bits first, then the
+  effective or supplementary GID selects the group bits, otherwise the
+  other bits apply. Effective UID 0 bypasses these checks as in FreeMiNT.
+  The provider continues to enforce its own read-only and sharing rules.
+
+  Path components require directory search access, including a cached CWD
+  and paths expanded through symbolic links. Opening a directory for
+  GEMDOS enumeration requires read and search access. File opens check the
+  requested access, and program opens check execution access. An open file
+  description retains its access across later mode or identity changes.
+  Namespace mutations require write and search access on each parent.
+  Removing or replacing an entry in a sticky directory also requires
+  authority over the entry or its parent.
+
+  RAMFS records the creator's effective UID and GID. A setgid directory
+  supplies its group and passes setgid to new subdirectories. Creation
+  applies Pumask to the configured mode, initially 0666 for files and 0777
+  for directories. Each
+  PROCESS begins with a zero mask at boot and carries the mask across
+  forks, clones and exec, sharing it between its own threads.
+
+  Fchmod (0x132) follows links and allows the owner or UID 0 to set mode
+  bits. Directory modes support sticky and setgid. Fchown (0x131) acts on
+  the named entry, with 0xffff leaving the corresponding ID unchanged.
+  Owners can select their effective or supplementary group. UID 0 can
+  transfer ownership. Denied operations return EACCDN. PTOS.INI can enable
+  FAT permission checks with mount-wide ownership and mode defaults and can
+  configure RAMFS creation and root modes. See doc/binfmt.txt for the keys.
+  Remote mounts retain provider authorization.
+
 Private mapping extensions (#660)
 ---------------------------------
 
   CONF_WITH_MMAP initially exposes Mmap (0x17e) and Munmap (0x17f), slots
   reserved but undefined by FreeMiNT, plus Mprot at the currently unassigned
-  0x17c as a pTOS extension. Maccess (0x17d) remains an access query.
+  0x17c as a ptOS extension. Maccess (0x17d) remains an access query.
   Initially available only on x32 with isolated MMU-backed address spaces,
   these support lazy private anonymous pages (MAP_PRIVATE | MAP_ANONYMOUS)
   and readable native FAT file-backed mappings (MAP_PRIVATE), with shared
@@ -210,17 +284,20 @@ Native PROCESS waits (#711, #909)
 ---------------------------------
 The scheduler uses the same PROCESS wait implementation on x32, ARM and m68k. CUIS and external libaes are optional. Pwait (0x109)
 uses Pwaitpid(-1, 2, NULL) and Pwait3 (0x11c) uses Pwaitpid(-1, flags, usage).
-Pwaitpid (0x13a) accepts a positive direct-child PID or -1 for any direct
-child. Process-group selectors return EINVFN. Flag bit 0 is WNOHANG and
-returns zero when an eligible child is still running. Bit 1 is accepted
-for ABI compatibility with stopped-child reporting. pTOS has no stopped
-child states. Other flag bits return EINVAL. No matching unreaped child
+Pwaitpid (0x13a) accepts a positive direct-child PID, -1 for any direct
+child, 0 for the caller's process group, or a value below -1 for the
+group numbered by its absolute value. Group selectors require
+CONF_WITH_SIGNALS. Flag bit 0 is WNOHANG. It returns zero when no matching
+status is available. Bit 1 includes stopped children, and bit 2 includes
+continued children. Unknown flag bits return EINVAL. No matching unreaped child
 returns EFILNF. An exact wait on a child claimed by another waiter returns
 EACCDN. A wait for any child can still deliver an unclaimed child.
 
 The final THREAD or a PROCESS group exit completes the PROCESS. The return
 value packs the PID in bits 16-31, normal exit status in bits 0-7 and fault
-signal in bits 8-15. Optional usage occupies two 32-bit LONGs in milliseconds
+signal in bits 8-15. Stopped status packs the stop signal in bits 8-15 and
+0x7f in the low byte. Continued status uses 0xffff. Optional usage occupies
+two 32-bit LONGs in milliseconds
 using the scheduler's approximate child accounting. The second word is zero.
 An attempt that cannot deliver status leaves the usage buffer alone. Invalid
 output returns EIMBA, and backing preparation can report its own error.
@@ -234,6 +311,29 @@ orphan can continue and is reclaimed when it exits. CUIS CH_EXIT uses its
 own retained completion record, so an earlier public wait preserves the
 GUI notification. FreeMiNT references are sys/k_exit.c and
 doc/programmer/man/man2/Pwait3.2.
+
+Real-time alarms (#1182)
+------------------------------
+CONF_WITH_SIGNALS enables Talarm (0x120) and Tmalarm (0x13d). They share a
+PROCESS one-shot timer and take seconds and milliseconds respectively.
+Each call returns the previous remaining time rounded up in its own unit.
+A negative argument queries the timer. Zero disarms it.
+
+Tsetitimer (0x149) supports ITIMER_REAL (0) with a separate PROCESS timer.
+Its four pointer arguments refer to signed 32-bit millisecond values:
+reload interval, initial delay, previous reload interval and previous
+remaining delay. Null pointers skip the corresponding update or readback.
+A zero initial delay disarms the timer. A zero interval makes it one-shot.
+Negative durations are invalid. An unsupported selector returns EINVFN.
+
+Both timers use the monotonic 200 Hz tick. The first deadline includes the
+partial tick at arming, and reloads round up to a multiple of 5 ms. Expiry
+uses the process signal path. An unmasked default SIGALRM requests process
+termination through the scheduler. Masked expiries coalesce. An unmasked
+caught signal can interrupt supported blocking calls
+and runs at the next eligible return from a system call. Timers survive
+executable replacement, are not inherited by a new PROCESS and are removed
+on process completion.
 
 Ssystem(S_PROCNAME = -7, buffer, capacity)
   Generic current PROCESS loaded-image basename, available with KPROC. Returns
@@ -287,7 +387,7 @@ commits same-PROCESS/PID Pexec(200) executable replacement (on ARM/x32, after
 #1008, the equivalent Pexecve(200) commit). Failed exec, another
 PROCESS's completion/launch or a THREAD-only exit cannot release that parent.
 
-Unlike FreeMiNT Pvfork, pTOS MMU Pvfork does NOT share ordinary private memory:
+Unlike FreeMiNT Pvfork, ptOS MMU Pvfork does NOT share ordinary private memory:
 child writes to private/anonymous memory and its private user stack are not
 visible in parent private memory. Explicitly shared mappings retain their
 semantics; public MAP_SHARED currently remains unsupported. This difference is

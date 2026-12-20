@@ -43,6 +43,7 @@
 #define ENHNDL  -35L    /* too many open files (no handles left)         4 */
 #define EACCDN  -36L    /* access denied                                 5 */
 #define EIHNDL  -37L    /* invalid handle                                6 */
+#define EPERM   -38L    /* operation not permitted (FreeMiNT) */
 
 #define ENSMEM  -39L    /* insufficient memory                           8 */
 #define EIMBA   -40L    /* invalid memory block address                  9 */
@@ -63,6 +64,7 @@
 #define EINVAL       -25L  /* Invalid argument */
 #define EDEADLK    -22L  /* Resource deadlock would occur (FreeMiNT) */
 #define ESRCH      -20L  /* No such process (FreeMiNT's number) */
+#define EOVERFLOW -122L  /* Value too large for the ABI */
 #define EINTR     -128L  /* Interrupted function call */
 #define EPIPE      -81L  /* Broken pipe */
 #define ELOOP      -80L  /* Too many symbolic links */

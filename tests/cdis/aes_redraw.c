@@ -46,17 +46,43 @@ static int edit_occluded_window(AESGLOBAL *aes, short rear, short front)
     VERIFY(!mt_wind_draw_end(&rear_scope,aes));
     VERIFY(mt_wind_draw_end(&front_scope,aes));
     VERIFY(scene_workstation_pixel(userdef_handle,x,y) == GREEN);
+    VERIFY(mt_wind_update(BEG_UPDATE,aes));
     VERIFY(mt_wind_get_grect(front,WF_FIRSTXYWH,&visible,aes));
     VERIFY(scene_workstation_pixel(userdef_handle,x,y) == BLUE);
+    VERIFY(mt_wind_update(END_UPDATE,aes));
+    VERIFY(scene_workstation_pixel(userdef_handle,x,y) == GREEN);
     VERIFY(mt_wind_draw_end(&rear_scope,aes));
     VERIFY(scene_workstation_pixel(userdef_handle,x,y) == -1);
+    return 0;
+}
+
+static int replaced_window_paint(AESGLOBAL *aes)
+{
+    AES_WINDOW_SCOPE paint = {0};
+    GRECT work;
+    short window = mt_wind_create(0,30,50,80,70,aes);
+
+    VERIFY(window > 0 && mt_wind_open(window,30,50,80,70,aes));
+    VERIFY(mt_wind_get_grect(window,WF_WORKXYWH,&work,aes));
+    VERIFY(mt_wind_draw_begin(window,&paint,aes));
+    VERIFY(paint_colour(aes,&work,GREEN));
+    VERIFY(mt_wind_set(window,WF_CURRXYWH,30,50,90,80,aes));
+    VERIFY(scene_workstation_pixel(userdef_handle,work.g_x+1,work.g_y+1) == GREEN);
+    VERIFY(!mt_wind_draw_end(&paint,aes) && !paint.token);
+    VERIFY(mt_wind_draw_begin(window,&paint,aes));
+    VERIFY(scene_workstation_pixel(userdef_handle,work.g_x+1,work.g_y+1) == WHITE);
+    VERIFY(paint_colour(aes,&work,RED));
+    VERIFY(mt_wind_close(window,aes));
+    VERIFY(scene_workstation_pixel(userdef_handle,work.g_x+1,work.g_y+1) == RED);
+    VERIFY(!mt_wind_draw_end(&paint,aes) && !paint.token);
+    VERIFY(mt_wind_delete(window,aes));
     return 0;
 }
 
 struct retired_redraw {
     AESGLOBAL *aes;
     short window;
-    int fault;
+    int fault, staged;
     volatile int entered;
 };
 
@@ -64,23 +90,34 @@ static void abandon_redraw(void *argument)
 {
     struct retired_redraw *worker = argument;
     GRECT bounds;
-    if (!mt_wind_update(BEG_UPDATE,worker->aes) ||
-        !mt_wind_get_grect(worker->window,WF_FIRSTXYWH,&bounds,worker->aes) || bounds.g_w <= 0)
-        Pterm(1);
-    if (!worker->fault && !scene_timer_scope(userdef_handle,bounds.g_x+1,bounds.g_y+1,BLUE))
-        Pterm(2);
+    if (worker->staged) {
+        AES_WINDOW_SCOPE paint = {0};
+        if (!mt_wind_get_grect(worker->window,WF_WORKXYWH,&bounds,worker->aes) ||
+            !mt_wind_draw_begin(worker->window,&paint,worker->aes) ||
+            !paint_colour(worker->aes,&bounds,GREEN)) Pterm(1);
+    } else {
+        unsigned int i, depth = worker->fault ? 16 : 1;
+        for (i = 0; i < depth; i++) {
+            if (!mt_wind_update(BEG_UPDATE,worker->aes) ||
+                !mt_wind_get_grect(worker->window,WF_FIRSTXYWH,&bounds,worker->aes) || bounds.g_w <= 0)
+                Pterm(1);
+        }
+        if (!worker->fault && !scene_timer_scope(userdef_handle,bounds.g_x+1,bounds.g_y+1,BLUE))
+            Pterm(2);
+    }
     worker->entered = 1;
     if (worker->fault) __builtin_trap();
     Pterm(0);
 }
 
-static int retired_thread_redraw(AESGLOBAL *aes, short window, GRECT *region, int fault)
+static int retired_thread_redraw(AESGLOBAL *aes, short window, GRECT *region, int fault, int staged)
 {
     enum { stack_bytes = 16384 };
-    struct retired_redraw worker = {aes, window, fault, 0};
+    struct retired_redraw worker = {aes, window, fault, staged, 0};
     struct ptos_clone_args clone = {0};
     int32_t status = -1;
     long tid, stack = Malloc(stack_bytes);
+    AES_WINDOW_SCOPE paint = {0};
     VERIFY(stack > 0);
     clone.flags = CLONE_VM | CLONE_SAME_PROCESS;
     clone.entry = abandon_redraw;
@@ -90,6 +127,10 @@ static int retired_thread_redraw(AESGLOBAL *aes, short window, GRECT *region, in
     tid = sys6(GEMDOS_PCLONE,(long)&clone,sizeof(clone),0,0,0,0);
     VERIFY(tid > 0 && !sys6(GEMDOS_PTHJOIN,tid,(long)&status,0,0,0,0));
     VERIFY(worker.entered && ((status != 0) == fault) && !Mfree((void *)stack));
+    VERIFY(mt_wind_draw_begin(window,&paint,aes));
+    VERIFY(scene_workstation_pixel(userdef_handle,region->g_x+1,region->g_y+1) == BLUE);
+    VERIFY(mt_wind_draw_end(&paint,aes));
+    if (staged) return 0;
     VERIFY(mt_wind_update(BEG_UPDATE,aes));
     VERIFY(scene_workstation_pixel(userdef_handle,region->g_x+1,region->g_y+1) == -1);
     VERIFY(mt_wind_get_grect(window,WF_FIRSTXYWH,region,aes));
@@ -103,6 +144,20 @@ static int oversized_window(AESGLOBAL *aes)
     GRECT desktop, region, mark;
     short dx, window;
     VERIFY(mt_wind_get_grect(0,WF_WORKXYWH,&desktop,aes) && desktop.g_w >= 100);
+    /* The backing stays two screens wide. The last two columns become
+     * work pixels on growth and must use the newly selected fill pen. */
+    dx = desktop.g_w;
+    window = mt_wind_create(0,-dx,100,2*dx-1,140,aes);
+    VERIFY(window > 0 && mt_wind_open(window,-dx,100,2*dx-1,140,aes));
+    VERIFY(mt_wind_set(window,WF_COLOR,W_WORK,0x1172,0x1172,0,aes));
+    VERIFY(mt_wind_set(window,WF_CURRXYWH,-dx,100,2*dx+1,140,aes));
+    VERIFY(mt_wind_update(BEG_UPDATE,aes));
+    VERIFY(mt_wind_get_grect(window,WF_FIRSTXYWH,&region,aes));
+    VERIFY(scene_workstation_pixel(userdef_handle,dx-3,110) == WHITE);
+    VERIFY(scene_workstation_pixel(userdef_handle,dx-2,110) == RED);
+    VERIFY(scene_workstation_pixel(userdef_handle,dx-1,110) == RED);
+    VERIFY(mt_wind_update(END_UPDATE,aes) && mt_wind_delete(window,aes));
+
     dx = desktop.g_w * 3 / 4;
     VERIFY(dx + 12 < desktop.g_w);
     window = mt_wind_create(0,-30000,100,32767,140,aes);
@@ -145,6 +200,7 @@ int test_aes_redraw(void)
     VERIFY(scene_workstation_pixel(userdef_handle,front_region.g_x,front_region.g_y) == -1);
     VERIFY(mt_wind_update(BEG_UPDATE,&aes));
     VERIFY(mt_wind_get_grect(rear,WF_FIRSTXYWH,&rear_region,&aes) && rear_region.g_w > 2);
+    VERIFY(scene_workstation_pixel(userdef_handle,rear_region.g_x+1,rear_region.g_y+1) == WHITE);
     VERIFY(paint_colour(&aes,&rear_region,RED));
     VERIFY(scene_workstation_pixel(userdef_handle,rear_region.g_x+1,rear_region.g_y+1) == RED);
     VERIFY(mt_wind_get_grect(front,WF_CURRXYWH,&ignored,&aes));
@@ -165,16 +221,22 @@ int test_aes_redraw(void)
     VERIFY(mt_wind_update(END_UPDATE,&aes));
     VERIFY(scene_workstation_pixel(userdef_handle,rear_region.g_x+1,rear_region.g_y+1) == -1);
     VERIFY(!edit_occluded_window(&aes,rear,front));
-    VERIFY(!retired_thread_redraw(&aes,front,&front_region,0));
-    VERIFY(!retired_thread_redraw(&aes,front,&front_region,1));
+    VERIFY(!replaced_window_paint(&aes));
+    VERIFY(!retired_thread_redraw(&aes,front,&front_region,0,0));
+    VERIFY(!retired_thread_redraw(&aes,front,&front_region,1,0));
+    VERIFY(!retired_thread_redraw(&aes,front,&front_region,1,1));
 
     VERIFY(mt_wind_set(front,WF_CURRXYWH,400,110,180,180,&aes));
     VERIFY(mt_wind_update(BEG_UPDATE,&aes));
     VERIFY(mt_wind_get_grect(front,WF_FIRSTXYWH,&front_region,&aes));
     VERIFY(scene_workstation_pixel(userdef_handle,front_region.g_x+1,front_region.g_y+1) == BLUE);
+    VERIFY(mt_wind_set(front,WF_COLOR,W_WORK,0x1172,0x1172,0,&aes));
     VERIFY(mt_wind_set(front,WF_CURRXYWH,400,110,200,170,&aes));
     VERIFY(scene_workstation_pixel(userdef_handle,front_region.g_x+1,front_region.g_y+1) == -1);
     VERIFY(mt_wind_get_grect(front,WF_FIRSTXYWH,&front_region,&aes));
+    VERIFY(scene_workstation_pixel(userdef_handle,front_region.g_x+1,front_region.g_y+1) == BLUE);
+    VERIFY(scene_workstation_pixel(userdef_handle,579,160) == RED); /* old frame */
+    VERIFY(scene_workstation_pixel(userdef_handle,590,160) == RED);
     VERIFY(paint_colour(&aes,&front_region,BLUE));
     VERIFY(scene_workstation_pixel(userdef_handle,front_region.g_x+1,front_region.g_y+1) == BLUE);
     VERIFY(mt_wind_close(front,&aes));
@@ -191,6 +253,7 @@ int test_aes_redraw(void)
 int test_independent_aes(int child)
 {
     AESGLOBAL aes = {0};
+    AES_WINDOW_SCOPE paint = {0};
     GRECT bounds = child ? (GRECT){32,24,48,48} : (GRECT){8,8,56,48};
     GRECT region;
     short window, workstation, initial;
@@ -200,18 +263,23 @@ int test_independent_aes(int child)
     VERIFY(workstation > 0);
     window = mt_wind_create(0,bounds.g_x,bounds.g_y,bounds.g_w,bounds.g_h,&aes);
     VERIFY(window > 0 && mt_wind_open(window,bounds.g_x,bounds.g_y,bounds.g_w,bounds.g_h,&aes));
-    VERIFY(mt_wind_update(BEG_UPDATE,&aes));
-    VERIFY(mt_wind_get_grect(window,WF_FIRSTXYWH,&region,&aes) && region.g_w > 2);
+    VERIFY(mt_wind_get_grect(window,WF_WORKXYWH,&region,&aes) && region.g_w > 2);
+    VERIFY(mt_wind_draw_begin(window,&paint,&aes));
     initial = scene_workstation_pixel(workstation,region.g_x+3,region.g_y+3);
-    VERIFY(initial == BLACK || initial == 255);
+    VERIFY(initial == WHITE);
     VERIFY(paint_colour(&aes,&region,child ? BLUE : RED));
     VERIFY(scene_workstation_pixel(workstation,region.g_x+3,region.g_y+3) == (child ? BLUE : RED));
-    VERIFY(mt_wind_update(END_UPDATE,&aes));
+    VERIFY(mt_wind_draw_end(&paint,&aes));
     if (child) {
         (void)Cconws("CDIS independent GEM windows ready\r\n");
         (void)sys6(GEMDOS_FPOLL_TIME64,0,0,0,1800,0,0);
     } else {
+        /* The host samples the red committed parent and the newly published
+         * blue child while the parent's second paint is still green. */
+        VERIFY(mt_wind_draw_begin(window,&paint,&aes));
+        VERIFY(paint_colour(&aes,&region,GREEN));
         VERIFY(!sys6(GEMDOS_PEXECVE,0,(long)args[0],(long)args,(long)(args+2),0,0));
+        VERIFY(mt_wind_draw_end(&paint,&aes));
     }
     VERIFY(mt_wind_delete(window,&aes));
     (void)scene_virtual_workstation(workstation,0);

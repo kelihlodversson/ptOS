@@ -5,12 +5,15 @@
 #include "kproc.h"
 #include "kaspace.h"
 #include "kthread.h"
+#include "ksched.h"
 #include "kowner.h"
 #include "ksched_sequence.h"
 #include "ksignal.h"
 #include "fs.h"
 #include "proc.h"
 #include "gemerror.h"
+#include "hosted_runtime.h"
+#include "bdosstub.h"
 #include "string.h"
 #if CONF_WITH_CUIS
 #include "../aes/cuis.h"
@@ -45,6 +48,10 @@ static void completion_put(struct thread_completion *record)
 
 struct kthread {
     ULONG tid;
+    ULONG thread_pointer;
+#if CONF_WITH_VOLUMEFS
+    UQUAD procfs_identity;
+#endif
     KPROC *process;             /* owning identity reference */
     KASPACE *space;             /* owning mapping reference */
     KTHREAD *process_next;      /* borrowed process membership */
@@ -78,6 +85,9 @@ KSIGNAL_THREAD *kthread_signals(KTHREAD *thread)
 
 /* Never reuse a TID during a boot. Exhaustion fails closed. */
 static ULONG last_tid;
+#if CONF_WITH_VOLUMEFS
+static UQUAD last_procfs_identity;
+#endif
 #if CONF_WITH_X86_64_MEMTEST || CONF_WITH_EXIT_HANDOFF_TEST || CONF_WITH_PRIVATE_CLONE_TEST
 static UWORD fail_attach_after;
 static ULONG live_threads;
@@ -107,7 +117,11 @@ static KTHREAD *create_thread(KPROC *process,KASPACE *space,BOOL identity_only)
     thread->completion->refs=1;thread->completion->thread=thread;
     thread->state=THREAD_NEW;thread->identity_only=identity_only;
     kowner_enter(&guard,KOWNER_PROCESS);
-    if(last_tid!=~(ULONG)0) {
+    if (last_tid != ~(ULONG)0
+#if CONF_WITH_VOLUMEFS
+        && last_procfs_identity != ~(UQUAD)0
+#endif
+        ) {
         attached=kproc_thread_attach_space(process,space,thread,&thread->process,
                                            &thread->space,&thread->process_next,identity_only);
         accepted=attached;
@@ -116,6 +130,9 @@ static KTHREAD *create_thread(KPROC *process,KASPACE *space,BOOL identity_only)
 #endif
         if(accepted) {
             thread->attached=TRUE;thread->tid=++last_tid;
+#if CONF_WITH_VOLUMEFS
+            thread->procfs_identity = ++last_procfs_identity;
+#endif
 #if CONF_WITH_X86_64_MEMTEST || CONF_WITH_EXIT_HANDOFF_TEST || CONF_WITH_PRIVATE_CLONE_TEST
             live_threads++;
 #endif
@@ -260,6 +277,7 @@ void kthread_exec_rebind_nested(KTHREAD *thread, KASPACE **space)
         panic("exec relaunch: unauthenticated THREAD rebind");
     old = thread->space;
     thread->space = *space;
+    thread->thread_pointer = 0;
     *space = old;
 }
 /* Pexec(200) only: the same executing THREAD adopts the committed root. The
@@ -273,6 +291,7 @@ void kthread_exec_rebind(KTHREAD *thread, const KSCHED_EXEC_HANDOFF *handoff, KA
         panic("exec handoff: unauthenticated THREAD rebind");
     old = thread->space;
     thread->space = *space;
+    thread->thread_pointer = 0;
     *space = old;
 }
 #endif
@@ -409,7 +428,78 @@ void kthread_destroy(KTHREAD *thread)
     kthread_reap(thread);
 }
 
+ULONG kthread_user_pointer(const KTHREAD *thread)
+{
+    return thread ? thread->thread_pointer : 0;
+}
+
+void kthread_set_user_pointer(KTHREAD *thread, ULONG pointer)
+{
+    thread->thread_pointer = pointer;
+}
+
+void kthread_load_user_pointer(const KTHREAD *thread)
+{
+#if ARCH_X86_64 || (ARCH_ARM && CONF_WITH_PROCESS_ASPACES)
+    arch_set_user_thread_pointer(kthread_user_pointer(thread));
+#else
+    (void)thread;
+#endif
+}
+
+LONG gemdos_set_thread_pointer(uintptr_t address)
+{
+    KTHREAD *thread = ksched_exit_thread(run);
+    KPROC_USER_COPY pointer = {0};
+    LONG error;
+
+    if (!thread || !kthread_aspace(thread))
+        return EINVFN;
+    if (address > UINT32_MAX || (address & 3))
+        return EINVAL;
+    if (address) {
+        error = kproc_user_copy_begin(&pointer, address, sizeof(ULONG), TRUE);
+        if (error < 0)
+            return error;
+    }
+    kthread_set_user_pointer(thread, address);
+    kthread_load_user_pointer(thread);
+    kproc_user_copy_end(&pointer);
+    return E_OK;
+}
+
+LONG gemdos_get_thread_pointer(uintptr_t address)
+{
+    KTHREAD *thread = ksched_exit_thread(run);
+    ULONG pointer;
+
+    if (!thread || !kthread_aspace(thread))
+        return EINVFN;
+    pointer = kthread_user_pointer(thread);
+    return kproc_copy_to_user_checked(address, &pointer, sizeof(pointer));
+}
+
 ULONG kthread_tid(const KTHREAD *thread) { return thread ? thread->tid : 0; }
+BOOL kthread_peer_alive(const KTHREAD *caller, ULONG tid)
+{
+    const struct thread_completion *record;
+    BOOL alive = FALSE;
+    KOWNER_GUARD guard;
+
+    if (!caller || !tid) return FALSE;
+    kowner_enter(&guard,KOWNER_PROCESS);
+    for (record = completions; record; record = record->next) {
+        if (record->tid == tid && record->process == caller->process) {
+            alive = kthread_is_executing(record->thread);
+            break;
+        }
+    }
+    kowner_leave(&guard);
+    return alive;
+}
+#if CONF_WITH_VOLUMEFS
+UQUAD kthread_procfs_identity(const KTHREAD *thread) { return thread->procfs_identity; }
+#endif
 KPROC *kthread_process(const KTHREAD *thread) { return thread ? thread->process : NULL; }
 KASPACE *kthread_aspace(const KTHREAD *thread) { return thread ? thread->space : NULL; }
 #if CONF_WITH_FORK_CORE

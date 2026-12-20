@@ -3,10 +3,12 @@
  * Current operation/extension support is listed in doc/libaes-compatibility.md. */
 #ifndef PTOS_LIBAES_H
 #define PTOS_LIBAES_H
+#define PTOS_AES_NATIVE_MESSAGES 1
 #include "obdefs.h"
 #include "aesglobal.h"
 #include "rsdefs.h"
 #include "gemmenu.h"
+#include "fpoll_abi.h"
 #define AES_GEM_TYPES
 #include "mform.h"
 #undef AES_GEM_TYPES
@@ -71,6 +73,7 @@ extern "C" {
 #define AES_PROCESS 4
 #define AES_PCGEM 5
 #define AES_INQUIRE 6
+#define AES_WDIALOG 7
 #define AES_SHELL 10
 #define AES_MESSAGE 12
 #define AES_OBJECT 13
@@ -84,6 +87,36 @@ extern "C" {
 #define MU_M2 0x0008
 #define MU_MESAG 0x0010
 #define MU_TIMER 0x0020
+#define MU_IO 0x10000UL
+#define MU_KEYBD_EXT 0x20000UL
+#include "aes_key_event.h"
+#define AES_LEGACY_BYTES 0x10000UL /* Name of an opaque legacy stream fragment. */
+#define AES_LEGACY_BYTES 0x10000UL /* Name of an opaque legacy stream fragment. */
+
+struct AES_MESSAGE_INFO {
+    uint32_t name;
+    int16_t sender;
+    size_t size;
+};
+
+struct EVNT_MULTI_RECT {
+    int16_t x, y, width, height;
+    uint16_t leave;
+};
+
+struct EVNT_MULTI_OPTS {
+    int64_t milliseconds;
+    uint16_t clicks, button_mask, button_state;
+    struct EVNT_MULTI_RECT rect[2];
+    PTOS_POLLFD *fds;
+    size_t fd_count;
+};
+
+struct EVNT_MULTI_OUTPUT {
+    int16_t x, y, buttons, modifiers, key, clicks;
+    struct AES_MESSAGE_INFO message;
+    AES_KEY_EVENT keyboard;
+};
 #ifndef MO_ENTER
 #define MO_ENTER 0
 #define MO_LEAVE 1
@@ -134,18 +167,38 @@ short mt_appl_yield(AESGLOBAL *global_aes);
 short mt_evnt_timer(unsigned long interval, AESGLOBAL *global_aes);
 short mt_appl_getinfo(short type, short *out1, short *out2, short *out3, short *out4, AESGLOBAL *global_aes);
 short mt_appl_find(const char *name, AESGLOBAL *global_aes);
-short mt_appl_write(short id, short length, void *buffer, AESGLOBAL *global_aes);
-short mt_appl_read(short id, short length, void *buffer, AESGLOBAL *global_aes);
-short mt_evnt_mesag(short message[8], AESGLOBAL *global_aes);
+/* Resolve a live AES ID to its non-recycled endpoint, or a negative GEMDOS error. */
+int32_t mt_appl_peer_endpoint(int16_t id, AESGLOBAL *global);
+int32_t mt_appl_write(int16_t id, uint32_t name, const uint8_t *data, size_t size, AESGLOBAL *global);
+int32_t mt_appl_read(uint8_t *data, size_t capacity, AESGLOBAL *global);
+int32_t mt_appl_broadcast(uint32_t name, const uint8_t *data, size_t size, AESGLOBAL *global);
+int32_t mt_evnt_mesag(struct AES_MESSAGE_INFO *message, AESGLOBAL *global);
+int32_t mt_evnt_key_state(KBD_STATE *state, AESGLOBAL *global);
+int32_t mt_evnt_key_global(const KBD_STATE *chord, int enable, AESGLOBAL *global);
+int32_t mt_evnt_multi(uint32_t flags, const struct EVNT_MULTI_OPTS *opts,
+                     struct EVNT_MULTI_OUTPUT *out, AESGLOBAL *global);
+/* Classic trap adapters call these entry points independently of the
+ * signatures selected for native GEM source. */
+short mt_appl_write_16(short id, short length, void *buffer, AESGLOBAL *global_aes);
+short mt_appl_read_16(short id, short length, void *buffer, AESGLOBAL *global_aes);
+short mt_appl_broadcast_16(const void *message, AESGLOBAL *global);
+short mt_evnt_mesag_16(short message[8], AESGLOBAL *global_aes);
 short mt_evnt_keybd(AESGLOBAL *global_aes);
 short mt_evnt_button(short clicks, short mask, short state, short *mx, short *my, short *buttons, short *modifiers, AESGLOBAL *global_aes);
 short mt_evnt_mouse(short leave, short x, short y, short width, short height, short *mx, short *my, short *buttons, short *modifiers, AESGLOBAL *global_aes);
 short mt_evnt_dclick(short rate, short set, AESGLOBAL *global_aes);
-short mt_evnt_multi(short events, short clicks, short button_mask, short button_state,
-                    short m1_leave, short m1_x, short m1_y, short m1_w, short m1_h,
-                    short m2_leave, short m2_x, short m2_y, short m2_w, short m2_h,
-                    short message[], unsigned long interval, short *mx, short *my,
-                    short *buttons, short *modifiers, short *key, short *click_count, AESGLOBAL *global_aes);
+short mt_evnt_multi_16(short events, short clicks, short button_mask, short button_state,
+                       short m1_leave, short m1_x, short m1_y, short m1_w, short m1_h,
+                       short m2_leave, short m2_x, short m2_y, short m2_w, short m2_h,
+                       short message[], unsigned long interval, short *mx, short *my,
+                       short *buttons, short *modifiers, short *key, short *click_count, AESGLOBAL *global_aes);
+#if defined(AES_LEGACY_API) && !defined(GEMLIB_BUILDING_BINDINGS)
+#define mt_appl_write mt_appl_write_16
+#define mt_appl_read mt_appl_read_16
+#define mt_appl_broadcast mt_appl_broadcast_16
+#define mt_evnt_mesag mt_evnt_mesag_16
+#define mt_evnt_multi mt_evnt_multi_16
+#endif
 short mt_graf_handle(short *wchar, short *hchar, short *wbox, short *hbox, AESGLOBAL *global);
 /* Native VDI clients select surface-backed redraws before opening windows. */
 short mt_graf_surface_handle(AESGLOBAL *global);
@@ -212,7 +265,10 @@ short mt_graf_mkstate(short *mx, short *my, short *buttons, short *modifiers, AE
 #endif
 short mt_wind_update(short code, AESGLOBAL *global);
 /* An application-owned work area, including occluded pixels. Pair these
- * calls on one thread when an edit needs both drawing and readback. */
+ * calls on one thread when an edit needs both drawing and readback. With
+ * no enclosing update grant, the edit is published when the scope ends.
+ * A concurrent edit of the same backing may fail to start. An edit whose
+ * backing or geometry changed may fail to publish. */
 typedef struct { LONG token; unsigned int depth; } AES_WINDOW_SCOPE;
 short mt_wind_draw_begin(short id, AES_WINDOW_SCOPE *scope, AESGLOBAL *global);
 short mt_wind_draw_end(AES_WINDOW_SCOPE *scope, AESGLOBAL *global);
@@ -453,6 +509,48 @@ short mt_shel_writeve(short mode, short graphical, short execution, const void *
                       char *const argv[], char *const envp[], AESGLOBAL *global);
 short mt_shel_find(char *path, AESGLOBAL *global);
 short mt_shel_envrn(char **result, const char *prefix, AESGLOBAL *global);
+/* MagiC extended file selector. Capacities include the terminating NUL. */
+typedef struct _fslx_dialog XFSL_DIALOG;
+typedef struct {
+    short mwhich, mx, my, mbutton, kstate, key, mclicks, reserved[9], msg[16];
+} EVNT;
+typedef struct {
+    uint16_t mode;
+    int32_t index;
+    uint16_t dev, rdev, nlink, uid, gid;
+    int32_t size, blksize, nblocks;
+    uint16_t mtime, mdate, atime, adate, ctime, cdate;
+    int16_t attr, reserved2;
+    int32_t reserved3[2];
+} XFSL_XATTR;
+/* Classic PRG filters always receive three stack arguments. */
+#if defined(__m68k__) && defined(__FASTCALL__)
+typedef short (__attribute__((__cdecl__)) *XFSL_FILTER)(char *path, char *name, XFSL_XATTR *attr);
+#else
+typedef short (*XFSL_FILTER)(char *path, char *name, XFSL_XATTR *attr);
+#endif
+#define SORTDEFAULT (-1)
+#define SORTBYNAME 0
+#define SORTBYDATE 1
+#define SORTBYSIZE 2
+#define SORTBYTYPE 3
+#define SORTBYNONE 4
+#define DOSMODE 1
+#define NFOLLOWSLKS 2
+#define GETMULTI 8
+#define SHOW8P3 1
+XFSL_DIALOG *mt_fslx_open(const char *title, short x, short y, short *handle,
+    char *path, short pathlen, char *name, short namelen, const char *patterns,
+    XFSL_FILTER filter, char *paths, short sort, short flags, AESGLOBAL *global);
+short mt_fslx_close(XFSL_DIALOG *dialog, AESGLOBAL *global);
+short mt_fslx_getnxtfile(XFSL_DIALOG *dialog, char *name, AESGLOBAL *global);
+short mt_fslx_evnt(XFSL_DIALOG *dialog, EVNT *event, char *path, char *name,
+    short *button, short *nfiles, short *sort, char **pattern, AESGLOBAL *global);
+XFSL_DIALOG *mt_fslx_do(const char *title, char *path, short pathlen, char *name,
+    short namelen, const char *patterns, XFSL_FILTER filter, char *paths, short *sort,
+    short flags, short *button, short *nfiles, char **pattern, AESGLOBAL *global);
+short mt_fslx_set_flags(short flags, short *old, AESGLOBAL *global);
+
 short mt_fsel_input(char *path, char *selection, short *button, AESGLOBAL *global);
 short mt_fsel_exinput(char *path, char *selection, short *button, const char *title, AESGLOBAL *global);
 short mt_wind_create(short kind, short x, short y, short w, short h, AESGLOBAL *global);

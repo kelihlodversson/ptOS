@@ -4,8 +4,30 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "libaes_classic.h"
 
 namespace classic_gem {
+
+struct MemoryView {
+    const libaes_classic_memory &memory;
+    uint32_t bytes_at(uint32_t at, uint32_t limit) const
+    {
+        for (const auto &span : memory.ram)
+            if (at >= span.start && at < span.end)
+                return limit < span.end - at ? limit : span.end - at;
+        for (const auto &span : memory.transient)
+            if (at >= span.start && at < span.end)
+                return limit < span.end - at ? limit : span.end - at;
+        return 0;
+    }
+
+    void *span(uint32_t at, uint32_t length) const
+    {
+        const uint32_t available = bytes_at(at, length ? length : 1);
+        return available && length <= available ? reinterpret_cast<void *>(uintptr_t(at)) : nullptr;
+    }
+
+};
 
 struct BigWord {
     uint8_t bytes[2];
@@ -62,6 +84,21 @@ struct GuestPointer {
 struct GuestCode {
     BigLong encoded;
 };
+
+struct alignas(2) ClassicEvent {
+    BigWord which, x, y, button, state, key, clicks, reserved[9], message[16];
+
+    template<class Event>
+    void read(Event &event) const
+    {
+        event.mwhich = which.value();
+        event.mx = x.value(); event.my = y.value();
+        event.mbutton = button.value(); event.kstate = state.value();
+        event.key = key.value(); event.mclicks = clicks.value();
+        for (int i = 0; i < 8; ++i) event.msg[i] = message[i].value();
+    }
+};
+static_assert(sizeof(ClassicEvent) == 64 && offsetof(ClassicEvent,message) == 32);
 
 struct alignas(2) ClassicObject {
     BigWord next, head, tail, type, flags, state;

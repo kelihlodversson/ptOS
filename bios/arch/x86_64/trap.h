@@ -17,11 +17,9 @@
  * kernel through the `syscall` instruction, not an `int`-based gate: real
  * m68k hardware (and ARM's own simulation of it, bios/arch/arm/
  * vectorsasm.S) gives each its own CPU trap number (1/13/14) with a
- * shared low-memory vector table steering them to
- * gemtrap()/biostrap()/xbiostrap(); x86-64 has no such hardware table to
- * populate, and nothing here reads back what bios_init() (bios/bios.c)
- * writes into it (VEC_GEM/VEC_BIOS/VEC_XBIOS, bios/vectors.h) -- see
- * x86_64_map_low_vectors() (pgtable.c). `syscall` is also the mechanism
+ * vector table steering them to gemtrap()/biostrap()/xbiostrap(). On
+ * x86-64, the Setexc() compatibility table is separate from the IDT
+ * and from syscall dispatch. `syscall` is also the mechanism
  * #333's real ring-3 user processes (#334) will need, so this builds the
  * genuine entry/exit mechanism now (folded into #349 rather than left for
  * #333 to redo) instead of an `int`-based one that would just need

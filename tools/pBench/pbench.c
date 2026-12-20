@@ -39,6 +39,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <mint/mintbind.h>
 #include <mint/osbind.h>
 #include "gem.h"
 
@@ -816,8 +817,9 @@ int main(int argc, char **argv)
         }
     if (native_vdi) {
         v_clsvwk(vh);
-        con("pBench native VDI drawing: PASS\r\n");
-        return 0;
+        emit("pBench native VDI drawing: PASS");
+        save_report();
+        return Sync() != 0;
     }
     show_report();
     v_show_c(vh, 0);

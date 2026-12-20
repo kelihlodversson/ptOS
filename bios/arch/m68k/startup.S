@@ -482,7 +482,10 @@ valid_st_mmu_config:
 // Note: LisaEm doesn't properly implement movec/pmove illegal instructions,
 // so we just avoid them on MACHINE_LISA.
 
-#if !defined(__mcoldfire__) && !defined(MACHINE_LISA)
+#if CONF_WITH_PROCESS_ASPACES
+        move.l  #C_SYM(m68k_vectors),d0
+        MOVEC_D0_VBR
+#elif !defined(__mcoldfire__) && !defined(MACHINE_LISA)
         // first, reset the VBR
         // it may have been modified before emutos-ram or soft reset
         move.l  #vbr_ok,16     // must be 68000 if we get illegal instrn error
@@ -500,7 +503,7 @@ vbr_ok:
 
 #if CONF_ATARI_HARDWARE
         // on Falcon, we need special care around the reset instruction
-        move.l  #not_falcon,8  // can't be Falcon if we get bus error
+        move.l  #not_falcon,KERNEL_VECTOR(8)  // can't be Falcon if we get bus error
 
         // special Falcon reset
         tst.w   0xffff8006.w   // magic: must access this before & after the reset
@@ -549,7 +552,7 @@ nodiag:
  * disable the instruction/data caches
  */
 #if !defined(__mcoldfire__) && !defined(MACHINE_LISA)
-        move.l  #cache_done,0x10   // must be 68000 if we get illegal instrn error
+        move.l  #cache_done,KERNEL_VECTOR(0x10)   // illegal instruction on 68000
         move.l  #0x00000808,d0     // clear & disable instruction/data caches on
         MOVEC_D0_CACR              //  68020-60 (even though bit usage differs!)
 cache_done:
@@ -584,13 +587,13 @@ mmu_done:
 
 resetvec:
 #ifdef __mcoldfire__
-       move.l   C_SYM(resvalid).w, d0
+       move.l   KERNEL_SYSVAR(C_SYM(resvalid)), d0
        cmpi.l   #0x31415926, d0         // Jump to resetvector?
 #else
-       cmpi.l   #0x31415926, C_SYM(resvalid).w // Jump to resetvector?
+       cmpi.l   #0x31415926, KERNEL_SYSVAR(C_SYM(resvalid)) // Jump to resetvector?
 #endif
        jne      noreset                 // No --> noreset
-       move.l   C_SYM(resvector).w, d0         // Yes: old resvec to d0
+       move.l   KERNEL_SYSVAR(C_SYM(resvector)), d0         // Yes: old resvec to d0
        jeq      noreset                 // Address null? Yes --> noreset
        btst     #0, d0                  // Address odd ?
        jne      noreset                 // Yes --> noreset

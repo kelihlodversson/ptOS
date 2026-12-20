@@ -40,8 +40,9 @@
 # the emulator is stopped then).  The run also stops at once, with the text, when
 # the kernel panics: its handler waits for a key, and the text is on the emulated
 # screen only, unless Hatari gets --natfeats on, when kprintf() (which the panic
-# uses too) sends it to the log. On a TT, the runner reads the screen or, with
-# ROM halt and panic addresses, the test file from the guest disk after halt.
+# uses too) sends it to the log. With the higher-half ROM configurations,
+# supply --halt and --panic from the ROM map. The runner reads the test file
+# from the guest disk after the ROM acknowledges halt.
 # Exit status: 0 if every test passed, 1 if one
 # failed, the kernel panicked, the run timed out or
 # did not finish, 2 if text_blit or
@@ -163,9 +164,8 @@ def main():
     if a.require_irq_restart and (a.require_native_preemption or a.mode not in
                                   ('f030a', 'tta', 'f040a', 'tt040a')):
         ap.error('B2 requires an independent MMU shell run')
-    tt_log = (a.mode in ('tta', 'tt040a') and
-              (a.require_native_preemption or a.halt is not None or a.panic is not None))
-    file_evidence = bool(a.require_irq_restart) or tt_log
+    file_evidence = (bool(a.require_irq_restart) or a.halt is not None or a.panic is not None or
+                     a.require_native_preemption)
     if file_evidence and (a.halt is None or a.panic is None or
                           min(a.halt, a.panic) < 0x80000000 or a.halt == a.panic):
         ap.error('file evidence requires distinct higher-half source ROM --halt/--panic addresses')
@@ -219,7 +219,7 @@ def main():
         cmd += ['--avirecord'] + (['true'] if '--avirecord <bool>' in help_text else [])
         cmd += ['--avi-vcodec', 'png', '--avi-file', avi]
     if file_evidence:
-        cmd += ['--natfeats', 'off'] # TT higher-half NatFeat pointers are not supported
+        cmd += ['--natfeats', 'off'] # Hatari does not translate higher-half stack pointers
         # The existing testlib log retains all verdicts. A screen is only a
         # rolling viewport and can lose them between polls. Quit at the real
         # ROM halt boundary, after the harness has closed its log, so Hatari

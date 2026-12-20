@@ -11,8 +11,7 @@
  * Supexec() (the usual way real TOS programs would do this) isn't
  * supported.
  *
- * S_CONSOLE_DIM is the one mode here that isn't part of that MiNT
- * protocol -- see its own comment in ssystem.h and issue #235.
+ * The pTOS extension modes are documented alongside their selectors.
  *
  * The *VAL modes never touch raw memory: the "address" argument is the
  * documented TOS address of the variable, looked up in one of three
@@ -28,6 +27,7 @@
 #include "config.h"
 #include "portab.h"
 #include "ssystem.h"
+#include "drive_abi.h"
 #include "gemerror.h"
 #include "tosvars.h"
 #include "cookie.h"
@@ -43,6 +43,11 @@
 #endif
 #include "string.h"
 #include "has.h"           /* has_alt_ram */
+#include "xfs_namespace.h"
+#if CONF_WITH_VOLUMEFS
+#include "pty_abi.h"
+#include "../fs/pty_xfs.h"
+#endif
 
 /* not in tosvars.h -- only bios/arch/arm/vectors.c otherwise uses it */
 extern volatile LONG vbclock;
@@ -495,6 +500,9 @@ static LONG ssystem_console_dim(long arg1, LONG arg2)
 {
     struct console_dim dim;
     LONG n;
+#if CONF_WITH_VOLUMEFS
+    struct ptos_winsize window;
+#endif
 
     if (arg2 == -1)
         return (LONG)sizeof(dim);
@@ -506,6 +514,16 @@ static LONG ssystem_console_dim(long arg1, LONG arg2)
     dim.height = bios_console.last_row + 1;
     dim.cell_width = 8;
     dim.cell_height = bios_console.cell_height;
+#if CONF_WITH_VOLUMEFS
+    if (pty_console_winsize(&window)) {
+        dim.width = window.cols;
+        dim.height = window.rows;
+        if (window.xpixel >= window.cols)
+            dim.cell_width = window.xpixel / window.cols;
+        if (window.ypixel >= window.rows)
+            dim.cell_height = window.ypixel / window.rows;
+    }
+#endif
 
     n = arg2 < (LONG)sizeof(dim) ? arg2 : (LONG)sizeof(dim);
     svar_copy((void *)arg1, &dim, n);
@@ -696,6 +714,7 @@ static BOOL ssystem_has_mode(WORD mode)
     case S_CONSOLE_DIM:
     case S_DESKINFO:
     case S_DESKSET:
+    case S_DRIVE_REMOVABLE:
 #if CONF_WITH_MMU_PROBE
     case S_MMUPROBE:
 #endif
@@ -728,7 +747,7 @@ LONG xsysconf(WORD which)
     case SC_OPEN_MAX:
         return INT16_MAX + 1L;           /* descriptor count in the classic ABI */
     case SC_NGROUPS_MAX:
-        return 0;                       /* there are no users, so no groups */
+        return CONF_WITH_KPROC ? KPROC_GROUPS_MAX : 0;
     case SC_CHILD_MAX:
         return SYSCONF_UNLIMITED;       /* only memory limits the processes */
     case SC_CLK_TCK:
@@ -844,6 +863,9 @@ LONG xssystem(WORD mode, long arg1, long arg2)
 
     case S_DESKSET:
         return ssystem_deskset(arg1, arg2);
+
+    case S_DRIVE_REMOVABLE:
+        return arg1 >= 0 && arg1 < BLKDEVNUM ? xfs_drive_removable((WORD)arg1) : EDRIVE;
 
     default:
         return EINVFN;

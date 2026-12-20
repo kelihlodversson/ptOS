@@ -1,8 +1,9 @@
 #include "../x32_probe/exec.h"
 /* Exercise standard MiNT process calls; no custom scheduling syscall. */
 #include "config.h"
-#include "stream_probe.h"
+#include "message_probe.h"
 #include "gemerror.h"
+#include "job_control.h"
 #include "sysconf.h"
 #include "bdosdefs.h"
 #include "../elf_client.h"
@@ -65,7 +66,7 @@ int main(int argc, char **argv, char **envp)
     char command[20];
     (void)envp;
     CHECK(argc == 2);
-    session = probe_session_open(); me = call(0x10b, 0, 0, 0, 0);
+    session = probe_message_session_open(); me = call(0x10b, 0, 0, 0, 0);
     CHECK(session >= 0 && me > 0);
 #if CONF_WITH_USER_CALLBACKS
     if (argv[1][0] == 'b') {
@@ -109,8 +110,14 @@ int main(int argc, char **argv, char **envp)
         return 0; /* Orphan a new child or an unreaped zombie. */
     }
     CHECK(waitpid(-1, 1, ~0ULL) == EFILNF);
-    CHECK(waitpid(-1, 4, 0) == EINVAL);
-    CHECK(waitpid(0, 0, 0) == EINVFN); /* process groups are not implemented */
+    CHECK(waitpid(-1, 8, 0) == EINVAL);
+#if CONF_WITH_SIGNALS
+    CHECK(waitpid(-1, PTOS_WAIT_CONTINUED, 0) == EFILNF);
+    CHECK(waitpid(0, 0, 0) == EFILNF);
+#else
+    CHECK(waitpid(-1, PTOS_WAIT_CONTINUED, 0) == EINVAL);
+    CHECK(waitpid(0, 0, 0) == EINVFN);
+#endif
     /* #1018: x32 has no staged Pexec modes */
     CHECK(call(0x4b, 104, 0, 0, 0) == EINVFN);
     CHECK(call(0x4b, 106, 0, 0, 0) == EINVFN);

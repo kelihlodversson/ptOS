@@ -68,7 +68,7 @@ struct dsp {
 
 /* DSP interrupt vector - use the same one as TOS4.04 */
 #define DSP_INTNUM  0xff
-#define VEC_DSP     (*(volatile PFVOID*)(DSP_INTNUM*sizeof(LONG)))
+#define VEC_DSP     VEC_AT(DSP_INTNUM * sizeof(LONG))
 
 /* time (in ticks) to assert DSP RESET signal */
 #define DSP_RESET_TIME  2

@@ -14,6 +14,8 @@
 #define GEMDOS_DREWINDDIR 0x12a
 #define GEMDOS_DCLOSEDIR  0x12b
 #define GEMDOS_DCNTL      0x130
+#define GEMDOS_FCHOWN     0x131
+#define GEMDOS_FCHMOD     0x132
 #define GEMDOS_DXREADDIR  0x142
 #define GEMDOS_DREADLABEL 0x152
 #define GEMDOS_DWRITELABEL 0x153
@@ -47,6 +49,8 @@ LONG kdos_opendir(const char *path, WORD flags);
 LONG kdos_closedir(LONG handle);
 LONG kdos_read_short(LONG handle, char *name);
 LONG kdos_readlabel(const char *path, char *label, WORD size);
+LONG gemdos_stat64(WORD, const void *);
+LONG gemdos_symlink_call(WORD, const void *);
 long directory_call(WORD fn, const void *frame);
 #if defined(CONF_WITH_MMAP) && CONF_WITH_MMAP
 long directory_legacy_query(WORD fn, const void *frame);

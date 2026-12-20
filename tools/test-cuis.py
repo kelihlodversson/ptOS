@@ -98,6 +98,15 @@ with tempfile.TemporaryDirectory(prefix="ptos-cuis-") as temp:
                     "-c", "lib/aes/object_tree.cpp",
                     "-o", object_tree], check=True)
 
+    selectors = []
+    for name in ("fslx_classic", "fnts_classic"):
+        target = str(work / (name + ".o"))
+        subprocess.run(shlex.split(os.environ.get("HOSTCXX", "c++")) +
+                       ["-std=gnu++17", "-Wall", "-Wextra", "-Werror", "-fno-exceptions",
+                        "-fno-rtti", "-Iinclude", "-c", f"lib/aes/{name}.cpp",
+                        "-o", target], check=True)
+        selectors.append(target)
+
     resource_fix = str(work / "resource-fix.o")
     subprocess.run(shlex.split(os.environ.get("HOSTCXX", "c++")) +
                    ["-std=gnu++17", "-Wall", "-Wextra", "-Werror", "-fno-exceptions",
@@ -118,6 +127,8 @@ with tempfile.TemporaryDirectory(prefix="ptos-cuis-") as temp:
     subprocess.run([str(work / "classic-rcfix")], check=True)
 
     def compile_native(command):
+        if "lib/aes/events.c" in command:
+            command.append("lib/kbd_input.c")
         if "lib/aes/objects.c" in command:
             command.append(object_tree)
         if any("_BINDINGS=" in str(arg) for arg in command) or any(str(arg).startswith("lib/aes/") and str(arg).endswith(".c") for arg in command):
@@ -138,6 +149,10 @@ with tempfile.TemporaryDirectory(prefix="ptos-cuis-") as temp:
                 "-o", str(work / "format-context")]
     compile_native(command)
     subprocess.run([str(work / "format-context")], check=True)
+    subprocess.run(shlex.split(os.environ.get("HOSTCC", "cc")) +
+                   ["-std=gnu90", "-Wall", "-Wextra", "-Werror", "-Iinclude",
+                    "tests/cuis/poll_wait.c", "-o", str(work / "poll-wait")], check=True)
+    subprocess.run([str(work / "poll-wait")], check=True)
     subprocess.run([sys.executable, "tools/test-libaes-state.py"], check=True)
 
     geometry = shlex.split(os.environ.get("HOSTCC", "cc"))
@@ -189,6 +204,17 @@ with tempfile.TemporaryDirectory(prefix="ptos-cuis-") as temp:
         command += ["-Wl,--gc-sections", "-o", str(work / "sessions")]
         compile_native(command)
         subprocess.run([str(work / "sessions")], check=True)
+    for keyboard in ("ps2", "usb"):
+        program = str(work / f"{keyboard}-keyboard")
+        platform = ["-DMACHINE_RPI=1", "-DTARGET_RPI2=1", "-Wno-unused-parameter",
+                    "-Iinclude/arch/arm", "-Iinclude/machine/raspi"] if keyboard == "usb" else []
+        subprocess.run(shlex.split(os.environ.get("HOSTCC", "cc")) +
+                       ["-std=gnu90", "-O2", "-Wall", "-Wextra", "-Werror", "-fno-builtin",
+                        "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
+                        "-I" + str(hosted_cuis), "-Iinclude/arch/x86_64", "-Iinclude",
+                        "-Ibios/arch/x86_64", "-Ibios"] + platform +
+                       [f"tests/cuis/{keyboard}_keyboard.c", "-o", program], check=True)
+        subprocess.run([program], check=True)
     # Compile the real loader, termination, scheduler and close wrapper. Use the
     # hosted setjmp ABI so an injected disk longjmp also works under ASan.
     rollback = work / "deferred-rollback"
@@ -375,10 +401,11 @@ with tempfile.TemporaryDirectory(prefix="ptos-cuis-") as temp:
     compile_native(command)
     subprocess.run([str(work / "shell-metadata")], check=True)
     command = shlex.split(os.environ.get("HOSTCC", "cc"))
-    command += ["-std=gnu90", "-O2", "-Wall", "-Wextra", "-Werror", "-fno-builtin",
+    command += ["-std=gnu99", "-O2", "-Wall", "-Wextra", "-Werror", "-fno-builtin",
                 "-I" + temp, "-Iinclude", "-Iinclude/arch/x86_64", "-Iaes", "-Iaes/shared", "-Ilib/aes",
                 "-DAES_RESOURCE_FSEL", "-DAES_RESOURCE_STRINGS_LOCAL", '-DAES_FSEL_BINDINGS="fsel_bindings.h"',
-                '-DAES_EDIT_BINDINGS="edit_bindings.h"', "tests/cuis/file_selector.c", "lib/aes/directory_alias.c", "lib/aes/fsel.c",
+                '-DAES_EDIT_BINDINGS="edit_bindings.h"', "tests/cuis/file_selector.c", "lib/aes/fsel.c",
+                "lib/aes/fslx.c", "lib/aes/fnts.c", "fs/vfs_encoding.c", *selectors, "-no-pie",
                 "aes/shared/gemfslib.c", str(work / "gem_rsc.c"), "aes/shared/gemlayout.c",
                 "aes/shared/gemobjtree.c", "aes/shared/gemobjbounds.c", "aes/shared/gemobjwalk.c", "aes/shared/gemedit.c",
                 "util/rectfunc.c", "util/doprintf.c", "util/optimize.c", "util/miscutil.c", "util/string.c", "-ffunction-sections", "-fdata-sections",
@@ -410,4 +437,4 @@ with tempfile.TemporaryDirectory(prefix="ptos-cuis-") as temp:
                 "-Wl,--gc-sections,--wrap=ob_offset", "-o", str(work / "draw")]
     compile_native(command)
     subprocess.run([str(work / "draw")], check=True)
-print("CUIS sessions/streams/events, GEM API/object contracts and Kconfig tests passed.")
+print("CUIS sessions, AES messages and events, GEM API/object contracts and Kconfig tests passed.")

@@ -11,6 +11,8 @@
 #define CUIS_SESSION_START 0UL
 #define CUIS_SESSION_NEW 1UL /* START argument: fresh endpoint, same owning PROCESS. */
 #define CUIS_SESSION_BE_WORDS 2UL /* Encode typed stream payloads as big-endian words. */
+#define CUIS_SESSION_CONTEXT 4UL /* Claim the primary endpoint once, then create distinct contexts. */
+#define CUIS_SESSION_EXCHANGE 8UL /* Private, directly addressed reply endpoint with a reusable AES ID. */
 #define CUIS_SESSION_QUERY 1UL
 #define CUIS_SESSION_END 2UL
 #define CUIS_WINDOW_CREATE 3UL
@@ -22,17 +24,18 @@
 #define CUIS_WINDOW_LOWER 9UL
 #define CUIS_FOCUS_QUERY 15UL
 #define CUIS_ENDPOINT_PUBLISH 26UL
-#define CUIS_STREAM_WRITE 30UL
-#define CUIS_STREAM_READ 31UL
-/* STREAM_READ mode 2 polls and copies a LONG indicating whether the exact
- * transfer came from a receipt committed to its own endpoint. */
-#define CUIS_STREAM_READ_ORIGIN 2UL
-/* Length flag for STREAM_WRITE, NOTICE_PUBLISH and receipt publication.
- * The supplied bytes represent native-order 16-bit words. CUIS converts
- * them once for the destination endpoint. Unmarked data stays opaque. */
-#define CUIS_STREAM_WORDS 0x80000000UL
+/* Selectors 30 and 31 were the retired CUIS byte transport. */
 #define CUIS_PROCESS_WAIT_MAX 16UL /* Fixed-width PROCESS rights in a poll request. */
 #define CUIS_INPUT_STATE 33UL
+/* Optional sixth INPUT_STATE argument. The low nibble remains the BIOS
+ * Shift, Control and Alternate state. The focused or capturing session can
+ * also read the extended physical modifier bits. */
+#define CUIS_INPUT_EXTENDED_MODIFIERS 1UL
+#define CUIS_MOD_LEGACY_MASK 0x0fUL
+#define CUIS_MOD_LEFT_ALT  0x100UL
+#define CUIS_MOD_RIGHT_ALT 0x200UL
+#define CUIS_MOD_META      0x400UL
+#define CUIS_MOD_CAPS      0x800UL
 #define CUIS_DISPLAY_LOCK 35UL
 #define CUIS_REGION_INFO 36UL
 #define CUIS_REGION_BACKGROUND 0x80000000UL
@@ -56,6 +59,10 @@ typedef char CUIS_RECT_LAYOUT[sizeof(CUIS_RECT) == 16 ? 1 : -1];
 #define CUIS_POINTER_STYLE 58UL
 #define CUIS_WINDOW_AT 59UL
 #define CUIS_BACKGROUND 60UL
+/* Claim pending background damage under the display grant. The painter
+ * can abort without the grant. Publishing a completed image settles it. */
+#define CUIS_BACKGROUND_PAINT_BEGIN 5UL
+#define CUIS_BACKGROUND_PAINT_ABORT 6UL
 #define CUIS_DISPLAY_INFO 62UL
 /* DISPLAY_INFO copies one authorized snapshot to a four-byte aligned address. */
 typedef struct {
@@ -69,23 +76,43 @@ typedef struct {
 } __attribute__((aligned(4))) CUIS_WINDOW_STATE;
 typedef char CUIS_WINDOW_STATE_LAYOUT[sizeof(CUIS_WINDOW_STATE) == 16 ? 1 : -1];
 #define CUIS_WINDOWS_RESET 63UL
-#define CUIS_STREAM_RECEIPT 94UL
+/* Keep one display grant while the client clears its window metadata. */
+#define CUIS_WINDOWS_RESET_KEEP_DISPLAY 1UL
+#define CUIS_CHILD_RECEIPT 94UL
 #define CUIS_KEYMAP_LOOKUP 71UL
+#define CUIS_KEY_REPEAT_CONFIG 101UL
 #define CUIS_ENTRY_PUBLISH 72UL
 #define CUIS_ENTRY_INFO 74UL
 #define CUIS_PEER_QUERY 76UL
 #define CUIS_PEER_RAISE 78UL
 #define CUIS_ENDPOINT_BARRIER 95UL
-#define CUIS_STREAM_BATCH 96UL
+#define CUIS_SHUTDOWN_BATCH 96UL
 #define CUIS_WINDOW_SURFACE 98UL /* Own window, surface fd, and backing x/y offsets. */
 /* The owner has completed a redraw of the entire retained drawable area. */
 #define CUIS_SURFACE_DRAWN 1UL
 /* A clipped redraw may leave occluded content stale. */
 #define CUIS_SURFACE_PARTIAL 2UL
+/* Replace a backing of the same drawable area, retaining its coverage state. */
+#define CUIS_SURFACE_REPLACE 3UL
+/* Finish a background paint claim. E_CHNG means it is no longer current. */
+#define CUIS_SURFACE_BACKGROUND_PAINT 4UL
 #define CUIS_SURFACE_DETACH 0xffffffffUL
 #define CUIS_ENDPOINT_FD 97UL /* Query or acquire the GEMDOS wait descriptor. */
 #define CUIS_POINTER_UPDATE 99UL /* Session, operation, optional form. */
 #define CUIS_WINDOW_MOVE_PREVIEW 100UL /* Own window, x, y, state. */
+/* PRESENT takes a managed window, a SHOW/RAISE/LOWER operation and a focus
+ * policy. An unfocused managed window still requests activation on click. */
+#define CUIS_WINDOW_PRESENT 102UL
+#define CUIS_WINDOW_NO_ACTIVATE 1UL
+/* SHOW/RAISE only. Give a window focus within the already active session. */
+#define CUIS_WINDOW_ACTIVATE_IF_FOCUSED 2UL
+/* TRACKING_PREVIEW replaces the session's outline during its primary-button
+ * capture. Arguments are session, CDIS invert-mask fd, x, y. Pass
+ * CUIS_SURFACE_DETACH and zero coordinates to clear only the outline. */
+#define CUIS_TRACKING_PREVIEW 103UL
+/* Read an owned window's queued pointer sample into CUIS_POINTER_STATE.
+ * Returns 1 for a sample, 0 for an empty queue, or ERANGE after lost samples. */
+#define CUIS_WINDOW_POINTER_READ 104UL
 #define CUIS_MOVE_CANCEL  0UL
 #define CUIS_MOVE_DRAG    1UL
 #define CUIS_MOVE_RELEASE 2UL
@@ -124,6 +151,7 @@ typedef char CUIS_BATCH_STATUS_LAYOUT[sizeof(CUIS_BATCH_STATUS) == 32 ? 1 : -1];
 #define CUIS_PEER_ACTIVE 3UL
 #define CUIS_PEER_BY_LABEL 4UL
 #define CUIS_PEER_AFTER 5UL
+#define CUIS_PEER_LATEST 6UL /* Upper endpoint bound for an ordered enumeration. */
 #define CUIS_LABEL_MAX 32UL
 /* START can install initial metadata and a wait descriptor together.
  * PUBLISH updates the selected fields of an existing endpoint. */
@@ -145,6 +173,7 @@ typedef char CUIS_PEER_STATE_LAYOUT[sizeof(CUIS_PEER_STATE) == 60 &&
 #define CUIS_PEER_HAS_SURFACE 1UL
 #define CUIS_PEER_HAS_BACKGROUND 2UL
 #define CUIS_PEER_BACKGROUND_FRONT 4UL
+#define CUIS_PEER_MESSAGE_SOCKET 8UL
 /* Session-owned opaque directory entries, independent of GEM policy. */
 #define CUIS_ENTRY_LIMIT 64UL
 #define CUIS_ENTRY_BYTES 128UL
@@ -155,6 +184,7 @@ typedef struct {
 } __attribute__((aligned(4))) CUIS_ENTRY_STATE;
 typedef char CUIS_ENTRY_STATE_LAYOUT[sizeof(CUIS_ENTRY_STATE) == 136 ? 1 : -1];
 #define CUIS_READY_CHILD 2048UL
+#define CUIS_READY_CAPTURE_LOST 8192UL /* A primary-button capture was cancelled. */
 #define CUIS_READY_CONTROL 512UL
 #define CUIS_READY_SERVICE 1024UL
 #define CUIS_MOUSE_FRESH 2UL
@@ -168,12 +198,11 @@ typedef char CUIS_ENTRY_STATE_LAYOUT[sizeof(CUIS_ENTRY_STATE) == 136 ? 1 : -1];
 #define CUIS_SURFACE_PEEK 0UL
 #define CUIS_SURFACE_CLAIM 1UL
 #define CUIS_SURFACE_SETTLE 2UL
-#define CUIS_READY_KEY 8UL
 #define CUIS_READY_BUTTON 16UL
 #define CUIS_READY_RECT1 32UL
 #define CUIS_READY_RECT2 64UL
-#define CUIS_READY_INPUT (CUIS_READY_KEY | CUIS_READY_BUTTON | CUIS_READY_RECT1 | CUIS_READY_RECT2)
-#define CUIS_READY_ALL (CUIS_READY_INPUT | CUIS_READY_NOTICE | CUIS_READY_STREAM | CUIS_READY_TIMER | CUIS_READY_SURFACE | CUIS_READY_DISPLAY | CUIS_READY_CONTROL | CUIS_READY_SERVICE | CUIS_READY_CHILD | CUIS_READY_BATCH)
+#define CUIS_READY_INPUT (CUIS_READY_BUTTON | CUIS_READY_RECT1 | CUIS_READY_RECT2)
+#define CUIS_READY_ALL (CUIS_READY_INPUT | CUIS_READY_NOTICE | CUIS_READY_MESSAGE | CUIS_READY_TIMER | CUIS_READY_SURFACE | CUIS_READY_DISPLAY | CUIS_READY_CONTROL | CUIS_READY_SERVICE | CUIS_READY_CHILD | CUIS_READY_BATCH | CUIS_READY_CAPTURE_LOST)
 #define CUIS_READY_NOTICE 4UL
 #define CUIS_NOTICE_REDRAW 1UL
 #define CUIS_NOTICE_ACTIVATE 2UL
@@ -182,15 +211,18 @@ typedef struct {
     UQUAD sequence;
 } __attribute__((aligned(4))) CUIS_NOTICE_STATE;
 typedef char CUIS_NOTICE_STATE_LAYOUT[sizeof(CUIS_NOTICE_STATE) == 16 ? 1 : -1];
-#define CUIS_READY_STREAM 1UL
+#define CUIS_READY_MESSAGE 1UL
 #define CUIS_READY_TIMER 2UL
-#define CUIS_STREAM_MAX 32767UL
 #define CUIS_EVENT_CONTROL 16UL
-#define CUIS_EVENT_KEY 1UL
 #define CUIS_EVENT_POINTER 2UL
 #define CUIS_EVENT_REDRAW 4UL
 #define CUIS_POINTER_CHANGED 3UL
 #define CUIS_POINTER_INSIDE 4UL
+typedef struct {
+    LONG x, y;
+    ULONG buttons, flags, modifiers;
+} __attribute__((aligned(4))) CUIS_POINTER_STATE;
+typedef char CUIS_POINTER_STATE_LAYOUT[sizeof(CUIS_POINTER_STATE) == 20 ? 1 : -1];
 /* Bound each session's kernel allocations independently of available RAM. */
 #define CUIS_WINDOWS_PER_SESSION 64UL
 

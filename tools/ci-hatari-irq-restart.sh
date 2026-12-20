@@ -13,8 +13,8 @@ CONFIG_= python3 - <<'PYCONFIG'
 import kconfiglib
 k = kconfiglib.Kconfig()
 k.load_config()
-for name in ('OPTIMIZE_SIZE', 'CONF_WITH_EXIT_HANDOFF_TEST',
-             'CONF_WITH_PRIVATE_CLONE_TEST'):
+for name in ('TARGET_1024', 'OPTIMIZE_SIZE', 'CONF_WITH_EXIT_HANDOFF_TEST',
+             'CONF_WITH_PRIVATE_CLONE_TEST', 'CONF_WITH_ROM_DATA_TEST'):
     k.syms[name].set_value(2)
     assert k.syms[name].str_value == 'y', name
 for name in ('CONF_WITH_MFASTCALL', 'CONF_WITH_PREEMPTION', 'CONF_WITH_FORK',
@@ -36,7 +36,7 @@ halt=$(awk '/^ +0x[0-9a-f]+ +halt$/ { print $1; exit }' emutos.map)
 panic=$(awk '/^ +0x[0-9a-f]+ +dopanic$/ { print $1; exit }' emutos.map)
 test -n "$halt"
 test -n "$panic"
-python3 tools/run-hatari-tests.py --tos ptos512k.img --disk test-hd-shell.img \
+python3 tools/run-hatari-tests.py --tos ptos1024k.img --disk test-hd-shell.img \
     --mode "$mode" --timeout 1200 --require-irq-restart "$profile" \
     --halt "$halt" --panic "$panic" >"logs/hatari-b2-$mode.log" 2>&1 || {
     tail -45 "logs/hatari-b2-$mode.log"

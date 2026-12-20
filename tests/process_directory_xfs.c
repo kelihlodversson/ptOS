@@ -13,9 +13,11 @@ PD *run = &parent;
 static FS_ERROR_STATE test_disk_error;
 FS_ERROR_STATE *fs_error_current(void) { return &test_disk_error; }
 LONG drvbits;
+LONG drvrem;
+BLKDEV blkdev[BLKDEVNUM];
 static UBYTE parent_dirs[NUMCURDIR], child_dirs[NUMCURDIR], grandchild_dirs[NUMCURDIR];
 static unsigned char live[4096];
-static BOOL release_reentry, removing;
+static BOOL release_reentry, removing, mount_alias_test;
 static unsigned acquired, released, heap_objects;
 static LONG lookup_error;
 static unsigned fault_kind, root_calls;
@@ -84,12 +86,43 @@ void ksched_cleanup_end(KSCHED_CLEANUP_SCOPE *scope)
     CHECK(scope->active);
     scope->active = FALSE;
 }
+enum { TEST_ALIAS_DRIVE = 'T' - 'A' };
 static FILESYS model_fs, second_fs;
 static struct ptos_xfs_mount model_mount, second_mount;
 static UWORD second_attr = FA_SUBDIR | FA_HIDDEN;
 static const char *absolute_target = "/TARGET\\A";
 const struct ptos_xfs_mount *mint_fat_mount(void) { return &model_mount; }
 LONG mint_fat_check(const fcookie *cookie) { CHECK(cookie->fs); return E_OK; }
+#if CONF_WITH_XFS_BIO && CONF_WITH_VOLUMEFS
+static WORD invalidated_media = -1;
+BOOL xfs_bio_media_invalidated(WORD drive) { return drive == invalidated_media; }
+#endif
+
+#if XFS_BIO_PARTITION_SLOTS
+static BOOL private_media_present;
+
+LONG xfs_bio_check_media(WORD drive)
+{
+    return drive == BLKDEVNUM && private_media_present ? E_OK : E_CHNG;
+}
+
+#if CONF_WITH_GPT_SUPPORT
+static const UBYTE test_partition_guid[16] = { 1 };
+BOOL xfs_bio_mounted_guid_matches(WORD drive, const UBYTE guid[16])
+{
+    return drive == BLKDEVNUM && private_media_present && !memcmp(guid,test_partition_guid,16);
+}
+#endif
+
+LONG xfs_bio_volume(WORD drive, BOOL probe, XFS_BIO_VOLUME *volume)
+{
+    CHECK(!probe);
+    if (drive != BLKDEVNUM || !private_media_present)
+        return EDRIVE;
+    volume->removable = TRUE;
+    return E_OK;
+}
+#endif
 
 void *kalloc(ULONG size)
 {
@@ -213,6 +246,11 @@ static long _cdecl model_lookup(fcookie *dir, const char *name, fcookie *out)
 {
     long rc;
 
+    if (mount_alias_test && (!strcmp(name, "Long name") || !strcasecmp(name,"SHADOW~1"))) {
+        model_cookie(dir->fs, dir->dev, out);
+        out->aux = !strcmp(name, "Shadow~1") ? 7 : 6;
+        return E_OK;
+    }
     if (!strcmp(name, "MOUNT")) {
         model_cookie(&second_fs, 3, out);
         out->aux = 5;
@@ -226,7 +264,7 @@ static long _cdecl model_lookup(fcookie *dir, const char *name, fcookie *out)
     if (dir->aux == 5 && !strcmp(name, ".."))
         return test_root(2, out);
     if (!strcmp(name, "REBIND"))
-        CHECK(xfs_rebind_drive(20, &second_mount, 3) == E_OK);
+        CHECK(xfs_rebind_drive(TEST_ALIAS_DRIVE, &second_mount, 3) == E_OK);
 
     rc = lookup(dir, name, out);
     if (rc < 0)
@@ -315,15 +353,41 @@ static DEVDRV * _cdecl model_getdev(fcookie *fc, long *special)
     return &unpublished_device;
 }
 
+/* The fixture allocates a different cookie for every lookup, like 9p. */
+static long _cdecl model_directory_identity(const fcookie *cookie, UQUAD *identity)
+{
+    CHECK(live[cookie->index]);
+    *identity = cookie->aux;
+    return E_OK;
+}
+
+static long _cdecl model_component_names(fcookie *parent, fcookie *child, const char *input,
+                                         char *canonical, char *alias)
+{
+    if (!strcmp(input, "Attached")) CHECK(parent->fs == child->fs);
+    if (mount_alias_test && child->aux == 6) {
+        strcpy(canonical, "Long name");
+        strcpy(alias, "SHADOW~1");
+        return E_OK;
+    }
+    strcpy(canonical, input);
+    if (xfs_short_component(input)) strcpy(alias, input);
+    return E_OK;
+}
+
 static const struct ptos_xfs_extensions model_extensions = {
     .version = PTOS_XFS_EXT_VERSION,
     .size = sizeof(model_extensions),
+    .directory_identity = model_directory_identity,
+    .component_names = model_component_names,
     .attrib_by_name = fault_chattr
 };
 
 static struct ptos_xfs_extensions second_extensions = {
     .version = PTOS_XFS_EXT_VERSION,
-    .size = sizeof(second_extensions)
+    .size = sizeof(second_extensions),
+    .directory_identity = model_directory_identity,
+    .component_names = model_component_names
 };
 
 static void check_mounted_open(const char *path, BOOL create, WORD device)
@@ -341,6 +405,7 @@ static void check_mounted_open(const char *path, BOOL create, WORD device)
 static void test_link_path_capacity(void)
 {
     const char *previous_target = absolute_target;
+    GEMDOS_STAT64 stat;
     char target[VFS_PATH_MAX];
     char path[LEN_ZPATH];
 
@@ -348,6 +413,10 @@ static void test_link_path_capacity(void)
     target[VFS_PATH_MAX - 2] = 'B';
     target[VFS_PATH_MAX - 1] = 0;
     absolute_target = target;
+    CHECK(xfs_do_stat64("C:/ABS", TRUE, &stat) == E_OK &&
+          (stat.mode & XFS_IFMT) == XFS_IFLNK);
+    CHECK(xfs_do_stat64("C:/ABS", FALSE, &stat) == E_OK &&
+          (stat.mode & XFS_IFMT) == XFS_IFDIR);
     CHECK(xfs_do_chdir("C:/ABS") == E_OK);
     CHECK(xfs_do_chdir("C:/ABS/X") == ERANGE);
     CHECK(xfs_do_getdir(path, 3) == E_OK && !strcmp(path, "\\B"));
@@ -382,6 +451,53 @@ static long _cdecl secondary_sync(void)
     return E_OK;
 }
 
+static void test_drive_removability(void)
+{
+    unsigned before;
+
+    blkdev[2].flags = blkdev[3].flags = DEVICE_VALID;
+    drvrem = 1UL << 3;
+    before = root_calls;
+    CHECK(xfs_drive_removable(2) == 0);
+    CHECK(xfs_drive_removable(3) == 1);
+    CHECK(xfs_drive_removable(4) == EDRIVE);
+    CHECK(xfs_drive_removable(ROOTFS_DRIVE) == EDRIVE);
+    CHECK(root_calls == before);
+
+    CHECK(xfs_bind_system_root(2,FALSE,NULL) == E_OK && xfs_alias_drive(22, 3) == E_OK);
+    CHECK(xfs_rebind_drive(23, &second_mount, 3) == E_OK);
+    before = root_calls;
+    CHECK(xfs_drive_removable(ROOTFS_DRIVE) == 0);
+    CHECK(xfs_drive_removable(22) == 1);
+    CHECK(xfs_drive_removable(23) == EINVFN);
+    CHECK(root_calls == before);
+    CHECK(xfs_unbind_drive(ROOTFS_DRIVE) == E_OK && xfs_unbind_drive(22) == E_OK &&
+          xfs_unbind_drive(23) == E_OK);
+#if XFS_BIO_PARTITION_SLOTS
+    private_media_present = TRUE;
+#if CONF_WITH_GPT_SUPPORT
+    {
+        static const UBYTE wrong_guid[16] = { 2 };
+
+        CHECK(xfs_bind_system_root(BLKDEVNUM,TRUE,wrong_guid) == E_CHNG);
+        CHECK(!xfs_system_root_present());
+        CHECK(xfs_bind_system_root(BLKDEVNUM,TRUE,test_partition_guid) == E_OK);
+        CHECK(xfs_bind_system_root(BLKDEVNUM,TRUE,wrong_guid) == E_CHNG);
+    }
+#else
+    CHECK(xfs_bind_system_root(BLKDEVNUM,TRUE,NULL) == E_OK);
+#endif
+    CHECK(xfs_drive_removable(ROOTFS_DRIVE) == 1);
+    private_media_present = FALSE;
+    xfs_invalidate_fat_drive(BLKDEVNUM);
+    CHECK(xfs_drive_removable(ROOTFS_DRIVE) == EDRIVE);
+    CHECK(xfs_unbind_drive(ROOTFS_DRIVE) == E_OK);
+#endif
+    CHECK(acquired == released && !heap_objects);
+    blkdev[2].flags = blkdev[3].flags = 0;
+    drvrem = 0;
+}
+
 static void test_alias_paths(void)
 {
     static const char *const roots[] = { "C:/BASE", "C:\\BASE", "/BASE", "\\BASE" };
@@ -392,8 +508,8 @@ static void test_alias_paths(void)
     unsigned i;
 
     CHECK(parent_drive == 2);
-    parent.p_curdrv = 20; /* Writing the basepage never changes path resolution. */
-    CHECK(xfs_alias_drive(20, 2) == E_OK && (drvbits & (1UL << 20)));
+    parent.p_curdrv = TEST_ALIAS_DRIVE; /* Writing the basepage never changes path resolution. */
+    CHECK(xfs_alias_drive(TEST_ALIAS_DRIVE, 2) == E_OK && (drvbits & (1UL << TEST_ALIAS_DRIVE)));
     CHECK(xfs_rebind_drive(3, &second_mount, 3) == E_OK);
     fault_code = EWRITF;
     fail_primary_sync = TRUE;
@@ -406,10 +522,10 @@ static void test_alias_paths(void)
     }
     CHECK(xfs_do_chdir("C:SUB/./\\DEEP") == E_OK &&
           xfs_do_getdir(name, 3) == E_OK && !strcmp(name, "\\BASE\\SUB\\DEEP"));
-    CHECK(xfs_do_chdir("u:/OTHER\\MORE/..") == E_OK && parent_drive == 2 &&
-          xfs_do_getdir(name, 21) == E_OK && !strcmp(name, "\\OTHER"));
-    previous = ptos_xfs_dir_cookie(&xfs_dirtbl[parent_dirs[20]].cwd)->index;
-    CHECK(xfs_do_chdir("U:NEXT") == E_OK && last_device == 2 &&
+    CHECK(xfs_do_chdir("t:/OTHER\\MORE/..") == E_OK && parent_drive == 2 &&
+          xfs_do_getdir(name, TEST_ALIAS_DRIVE + 1) == E_OK && !strcmp(name, "\\OTHER"));
+    previous = ptos_xfs_dir_cookie(&xfs_dirtbl[parent_dirs[TEST_ALIAS_DRIVE]].cwd)->index;
+    CHECK(xfs_do_chdir("T:NEXT") == E_OK && last_device == 2 &&
           last_start == previous);
     CHECK(xfs_do_chdir("../NEW") == E_OK &&
           xfs_do_getdir(name, 0) == E_OK && !strcmp(name, "\\BASE\\SUB\\NEW"));
@@ -484,23 +600,23 @@ static void test_alias_paths(void)
               !strcmp(name, "\\TARGET\\CHILD"));
     }
     CHECK(xfs_cwd_inherit(&child, &parent) == E_OK && child_drive == parent_drive);
-    CHECK(parent_dirs[20] && parent_dirs[20] == child_dirs[20]);
-    CHECK(xfs_set_process_directory("U:/CHILD", &child) == E_OK &&
-          parent_dirs[20] != child_dirs[20] && child_drive == 20 && parent_drive == 2);
-    fd = xfs_do_open("U:/ABS", RW_MODE);
+    CHECK(parent_dirs[TEST_ALIAS_DRIVE] && parent_dirs[TEST_ALIAS_DRIVE] == child_dirs[TEST_ALIAS_DRIVE]);
+    CHECK(xfs_set_process_directory("T:/CHILD", &child) == E_OK &&
+          parent_dirs[TEST_ALIAS_DRIVE] != child_dirs[TEST_ALIAS_DRIVE] && child_drive == TEST_ALIAS_DRIVE && parent_drive == 2);
+    fd = xfs_do_open("T:/ABS", RW_MODE);
     CHECK(fd == NUMSTD && file_owner.f_xfs);
-    CHECK(xfs_do_chdir("U:REBIND") == E_CHNG);
-    CHECK(xfs_do_getdir(name, 21) == E_OK && !*name &&
+    CHECK(xfs_do_chdir("T:REBIND") == E_CHNG);
+    CHECK(xfs_do_getdir(name, TEST_ALIAS_DRIVE + 1) == E_OK && !*name &&
           xfs_do_getdir(name, 3) == E_OK && !strcmp(name, "\\TARGET\\CHILD"));
     CHECK(xfs_read(file_owner.f_xfs, 1, &value) == 1 && value == 2);
-    CHECK(xfs_unbind_drive(20) == E_OK && !(drvbits & (1UL << 20)));
+    CHECK(xfs_unbind_drive(TEST_ALIAS_DRIVE) == E_OK && !(drvbits & (1UL << TEST_ALIAS_DRIVE)));
     CHECK(xfs_close_file(file_owner.f_xfs) == E_OK);
     memset(&file_owner, 0, sizeof(file_owner));
-    CHECK(xfs_alias_drive(20, 2) == E_OK && xfs_do_chdir("U:/MEDIA") == E_OK);
+    CHECK(xfs_alias_drive(TEST_ALIAS_DRIVE, 2) == E_OK && xfs_do_chdir("T:/MEDIA") == E_OK);
     xfs_invalidate_fat_drive(2);
     CHECK(xfs_do_getdir(name, 3) == E_OK && !*name &&
-          xfs_do_getdir(name, 21) == E_OK && !*name);
-    CHECK(xfs_unbind_drive(20) == E_OK);
+          xfs_do_getdir(name, TEST_ALIAS_DRIVE + 1) == E_OK && !*name);
+    CHECK(xfs_unbind_drive(TEST_ALIAS_DRIVE) == E_OK);
     fd = xfs_do_open("D:/A", RW_MODE);
     CHECK(fd == NUMSTD && file_owner.f_xfs);
     CHECK(xfs_unbind_drive(3) == E_OK);
@@ -516,6 +632,87 @@ static void test_alias_paths(void)
     CHECK(acquired == released && !heap_objects);
 }
 
+static void test_system_root_binding(void)
+{
+    CHECK(xfs_alias_drive(ROOTFS_DRIVE,2) == EACCDN);
+    CHECK(xfs_alias_drive(3,2) == E_OK);
+    lookup_error = EFILNF;
+    CHECK(xfs_open_boot_config(3,FALSE) == EFILNF && last_device == 2);
+    CHECK(xfs_open_boot_config(3,TRUE) == EFILNF && last_device == 3);
+    lookup_error = 0;
+    CHECK(xfs_bind_system_root(3,TRUE,NULL) == E_OK);
+    CHECK(xfs_rebind_drive(ROOTFS_DRIVE,&second_mount,3) == EACCDN);
+    CHECK(xfs_do_chdir("U:/SUB") == E_OK && last_device == 3);
+    xfs_invalidate_fat_drive(3);
+    CHECK(xfs_do_chdir("U:/REPLACEMENT") == EDRIVE);
+    CHECK(xfs_bind_root_alias(3,FALSE) == E_OK);
+    CHECK(xfs_do_chdir("U:/SUB") == E_OK && last_device == 2);
+    CHECK(xfs_unbind_drive(ROOTFS_DRIVE) == E_OK);
+    CHECK(xfs_unbind_drive(3) == E_OK);
+    CHECK(acquired == released && !heap_objects);
+}
+
+static void check_attachment_alias(const char *path, WORD device)
+{
+    XFS_RESOLVED target = {0};
+
+    CHECK(xfs_resolve_path(run,path,XFS_STAT_PATH,FALSE,&target) == E_OK);
+    CHECK(ptos_xfs_dir_cookie(&target.next)->dev == device);
+    xfs_release_path(&target);
+}
+
+static void test_directory_attachments(void)
+{
+    const XFS_JUNCTION_SOURCE spec = { .path = "D:/", .readonly = TRUE };
+    const XFS_JUNCTION_SOURCE bind = { .path = "U:/Attached" };
+    const XFS_JUNCTION_SOURCE alternate = { .path = "C:/", .readonly = TRUE };
+    XFS_RESOLVED target = {0};
+    XFS_FILE *file;
+    ULONG attachment, nested, copy, aliased;
+    char cwd[32];
+    UBYTE value;
+
+    CHECK(xfs_bind_system_root(2,FALSE,NULL) == E_OK);
+    CHECK(xfs_rebind_drive(3,&second_mount,3) == E_OK);
+    fault_kind = 1;
+    fault_code = EREADF;
+    CHECK(xfs_attach_directory("U:/UNREADABLE/Attached",&spec,&attachment) == EREADF);
+    CHECK(acquired == released && !heap_objects);
+    fault_kind = 0;
+    CHECK(xfs_attach_directory("U:/Attached",&spec,&attachment) == E_OK);
+    CHECK(xfs_attach_directory("U:/Attached",&spec,&copy) == EEXIST);
+    CHECK(xfs_attach_directory("U:/Attached/Nested",&bind,&nested) == E_OK);
+    CHECK(xfs_attach_directory("U:/Copy",&bind,&copy) == E_OK);
+    second_fs.fsflags |= FS_CASESENSITIVE;
+    mount_alias_test = TRUE;
+    CHECK(xfs_attach_directory("U:/Attached/Long name",&alternate,&aliased) == E_OK);
+    check_attachment_alias("U:/Attached/Long name",2);
+    check_attachment_alias("U:/Attached/shadow~1",2);
+    check_attachment_alias("U:/Attached/Shadow~1",3);
+    CHECK(xfs_detach_directory(aliased) == E_OK);
+    mount_alias_test = FALSE;
+    second_fs.fsflags &= ~FS_CASESENSITIVE;
+    CHECK(xfs_open_description("C:/Attached/A",RW_MODE,0,FALSE,&file) == E_OK);
+    CHECK(xfs_read(file,1,&value) == 1 && value == 2 && xfs_close_file(file) == E_OK);
+    CHECK(xfs_resolve_path(run,"U:/Attached/A",XFS_STAT_PATH,FALSE,&target) == E_OK);
+    CHECK(ptos_xfs_dir_cookie(&target.next)->dev == 3);
+    xfs_release_path(&target);
+    CHECK(xfs_open_description("U:/Copy/A",RW_MODE,0,FALSE,&file) == EWRPRO);
+    CHECK(xfs_do_mkdir("U:/Attached/Nested/Child") == EWRPRO);
+    CHECK(xfs_do_rmdir("U:/Attached") == EACCDN);
+    CHECK(xfs_do_chdir("U:/Attached/Nested/..") == E_OK);
+    CHECK(xfs_getcwd(cwd,ROOTFS_DRIVE+1,sizeof(cwd),FALSE) == E_OK && !strcmp(cwd,"\\Attached"));
+    xfs_invalidate_block_drive(&second_mount,3);
+    CHECK(xfs_getcwd(cwd,ROOTFS_DRIVE+1,sizeof(cwd),FALSE) == E_OK && !cwd[0]);
+    CHECK(xfs_detach_directory(attachment) == EFILNF && xfs_detach_directory(nested) == EFILNF &&
+          xfs_detach_directory(copy) == EFILNF);
+    CHECK(xfs_open_description("U:/Attached/A",RW_MODE,0,FALSE,&file) == E_OK);
+    CHECK(xfs_read(file,1,&value) == 1 && value == 2 && xfs_close_file(file) == E_OK);
+    CHECK(xfs_do_chdir("U:/") == E_OK);
+    CHECK(xfs_unbind_drive(3) == E_OK && xfs_unbind_drive(ROOTFS_DRIVE) == E_OK);
+    CHECK(acquired == released && !heap_objects);
+}
+
 #if CONF_WITH_VOLUMEFS
 static long _cdecl volume_test_label(fcookie *cookie, char *out, int size)
 {
@@ -526,6 +723,43 @@ static long _cdecl volume_test_label(fcookie *cookie, char *out, int size)
     if (cookie->dev == BLKDEVNUM + 2) return EFILNF;
 #endif
     return strlcpy(out,label,size) < (size_t)size ? E_OK : ERANGE;
+}
+
+static void test_covered_volume_retirement(void)
+{
+    const XFS_JUNCTION_SOURCE catalogue = { .path = "V:/" };
+    const XFS_JUNCTION_SOURCE replacement = { .path = "C:/", .readonly = TRUE };
+    ULONG view, mount;
+    char cwd[32];
+
+    CHECK(xfs_bind_system_root(2,FALSE,NULL) == E_OK);
+    CHECK(xfs_attach_directory("U:/View",&catalogue,&view) == E_OK);
+    CHECK(xfs_attach_directory("U:/View/D",&replacement,&mount) == E_OK);
+    check_attachment_alias("U:/View/Shared Disk~D/A",2);
+    CHECK(xfs_do_chdir("U:/View/D") == E_OK);
+    CHECK(xfs_rebind_drive(3,&second_mount,4) == E_OK);
+    CHECK(xfs_detach_directory(mount) == EFILNF);
+    CHECK(xfs_getcwd(cwd,ROOTFS_DRIVE+1,sizeof(cwd),FALSE) == E_OK && !cwd[0]);
+    check_attachment_alias("U:/View/D/A",4);
+    CHECK(xfs_rebind_drive(3,&second_mount,3) == E_OK);
+    CHECK(xfs_attach_directory("U:/View/D",&replacement,&mount) == E_OK);
+    xfs_invalidate_block_drive(&second_mount,3);
+    CHECK(xfs_detach_directory(mount) == EFILNF);
+#if CONF_WITH_XFS_BIO
+    {
+        const XFS_JUNCTION_SOURCE other = { .path = "D:/", .readonly = TRUE };
+        XFS_RESOLVED target = {0};
+
+        CHECK(xfs_attach_directory("U:/View/C",&other,&mount) == E_OK);
+        invalidated_media = 2;
+        CHECK(xfs_resolve_path(run,"U:/View/C/A",XFS_STAT_PATH,FALSE,&target) == E_CHNG);
+        CHECK(xfs_detach_directory(mount) == EFILNF);
+        invalidated_media = -1;
+    }
+#endif
+    CHECK(xfs_detach_directory(view) == E_OK);
+    CHECK(xfs_do_chdir("U:/") == E_OK);
+    CHECK(xfs_unbind_drive(ROOTFS_DRIVE) == E_OK);
 }
 
 static void test_volume_paths(void)
@@ -550,7 +784,7 @@ static void test_volume_paths(void)
     CHECK((drvbits & (1UL << VOLUMEFS_DRIVE)) &&
           xfs_rebind_drive(3,&second_mount,3) == E_OK);
     CHECK(xfs_alias_drive(VOLUMEFS_DRIVE,3) == EACCDN);
-    CHECK(open_iterator("V:/",0,&dir) == E_OK);
+    CHECK(open_iterator("V:/",0,&dir,NULL) == E_OK);
     CHECK(xfs_next_entry(&dir,name,sizeof(name),&entry) > 0 && !strcmp(name + 4,"Shared Disk~C"));
     CHECK(xfs_entry_attributes(&entry,&attr) == E_OK && (attr.mode & XFS_IFMT) == XFS_IFDIR);
     xfs_drop_entry(&entry);
@@ -568,7 +802,7 @@ static void test_volume_paths(void)
     CHECK(xfs_next_entry(&dir,name,sizeof(name),&entry) == ENMFIL);
     CHECK(xfs_close_directory(&clone) == E_OK && xfs_close_directory(&dir) == E_OK);
 
-    CHECK(open_iterator("V:/",TOS_SEARCH,&dir) == E_OK);
+    CHECK(open_iterator("V:/",TOS_SEARCH,&dir,NULL) == E_OK);
     CHECK(xfs_next_entry(&dir,name,sizeof(name),&entry) > 0 && !strcmp(name,"C"));
     xfs_drop_entry(&entry);
     CHECK(xfs_next_entry(&dir,name,sizeof(name),&entry) > 0 && !strcmp(name,"D"));
@@ -580,6 +814,7 @@ static void test_volume_paths(void)
     CHECK(xfs_next_entry(&dir,name,sizeof(name),&entry) == ENMFIL);
     CHECK(xfs_close_directory(&dir) == E_OK);
 
+    test_covered_volume_retirement();
     CHECK(xfs_do_chdir("V:/shared disk~d/SUB") == E_OK && last_device == 3);
     CHECK(xfs_getcwd(name,drive,sizeof(name),FALSE) == E_OK && !strcmp(name,"\\Shared Disk~D\\SUB"));
     CHECK(xfs_do_getdir(name,drive) == E_OK && !strcmp(name,"\\D\\SUB"));
@@ -874,8 +1109,11 @@ int main(void)
     drvbits = (1L << 2) | (1L << 3) | (1L << 4);
     CHECK(xfs_do_open("A:/MISSING.TOS", RO_MODE) == EDRIVE);
     parent_drive = child_drive = 2;
+    test_drive_removability();
     test_link_path_capacity();
     test_alias_paths();
+    test_system_root_binding();
+    test_directory_attachments();
 #if CONF_WITH_VOLUMEFS
     test_volume_paths();
 #endif

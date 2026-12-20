@@ -13,7 +13,6 @@
 /* Note: this linker script is preprocessed,
  * to allow #include, #define, #if, etc. */
 #include "include/config.h"
-#include "include/m68k_lowmem.h"
 
 /* Match the C compiler's spelling of externally visible symbols. */
 #define C_SYM1(prefix, name) prefix ## name
@@ -95,16 +94,12 @@ ENTRY(C_SYM(os_entry))
 MEMORY
 {
 #if CONF_M68K_ROM_WINDOW
-    /* the TOS low memory, at its fixed addresses (the ROM is in the window as
-     * well, and the rest of the RAM) */
+    /* The window contains RAM and the ROM image. */
     stram : ORIGIN = 0x00000000, LENGTH = 32K
     window : ORIGIN = 0x80000000, LENGTH = 14M
 #elif CONF_WITH_HIGHER_HALF && defined(MACHINE_VIRT_M68K)
-    /* the TOS low memory, at its fixed addresses: the vectors, the system
-     * variables, the BIOS stack and the low ST-RAM variables */
     stram : ORIGIN = 0x00000000, LENGTH = 32K
-    /* the rest of the kernel: the RAM, from its first byte, at the
-     * window (bios/machine/virt-m68k/virt_mmu.h) */
+    /* RAM from its first byte (bios/machine/virt-m68k/virt_mmu.h). */
     window : ORIGIN = 0x80000000, LENGTH = 1024M
 #elif CONF_WITH_HIGHER_HALF
     /* the physical-memory window: the RAM, from its first byte, at
@@ -182,11 +177,14 @@ REGION_ALIAS("REGION_READ_WRITE", REGION_RAM)
 # define LMA_LOW(section) LMA_AT(section)
 #elif (CONF_WITH_HIGHER_HALF && defined(MACHINE_VIRT_M68K)) || CONF_M68K_ROM_WINDOW
 /* virt-m68k: the RAM is at physical 0, so the window is 0x80000000 above
- * where the bytes are loaded.  The TOS low memory is at its physical
- * addresses, and has no LMA_AT.  The Atari ROM: the same, for the ROM, which
- * is loaded where it is, 0x00e00000. */
+ * the load address. ROM-window builds use the same displacement for the
+ * ROM. Managed m68k BIOS state is addressed through this window. */
 # define LMA_AT(section) AT(ADDR(section) - 0x80000000)
-# define LMA_LOW(section)
+# if ARCH_M68K && CONF_WITH_PROCESS_ASPACES
+#  define LMA_LOW(section) LMA_AT(section)
+# else
+#  define LMA_LOW(section)
+# endif
 #else
 # define LMA_AT(section)
 # define LMA_LOW(section)
@@ -199,12 +197,18 @@ REGION_ALIAS("REGION_READ_WRITE", REGION_RAM)
 # define NO_LOW_MEMORY 0
 #endif
 
+#if ARCH_M68K && CONF_WITH_PROCESS_ASPACES
+# define LOW_STRAM_REGION window
+#else
+# define LOW_STRAM_REGION stram
+#endif
+
 SECTIONS
 {
-    /* First section in ST-RAM */
+    /* Early system and crash state in the first physical RAM page. */
     .first_stram : LMA_LOW(.first_stram)
     {
-        /* System variables are located at fixed addresses */
+        /* Reserve the firmware layout used during physical startup. */
 #include "tosvars.ld"
 #if NO_LOW_MEMORY
         /* ... except in a higher-half kernel, which has none: the region
@@ -215,7 +219,17 @@ SECTIONS
          . = 0x800; /* Extend sysvars area upto end of supervisor-only RAM */
          C_SYM(sysvars_end) = .;
 #endif
-    } >stram
+    } >LOW_STRAM_REGION
+
+#if ARCH_M68K && CONF_WITH_PROCESS_ASPACES
+    /* VBR selects a separate table, outside the physical reset vectors
+     * and the preserved system and crash state in .first_stram. */
+    .kernel_vectors : LMA_LOW(.kernel_vectors) ALIGN(1024)
+    {
+        C_SYM(m68k_vectors) = .;
+        . += 1024;
+    } >LOW_STRAM_REGION
+#endif
 
 #if CONF_WITH_STATIC_ALT_RAM
     /* First section in static Alt-RAM */
@@ -240,7 +254,7 @@ SECTIONS
         . += 16K;
          C_SYM(stktop) = .;
 #if (CONF_WITH_HIGHER_HALF && defined(MACHINE_VIRT_M68K)) || CONF_M68K_ROM_WINDOW
-    } >stram                    /* in the low memory, like the rest of it */
+    } >LOW_STRAM_REGION
 #else
     } >REGION_READ_WRITE
 #endif
@@ -274,16 +288,14 @@ SECTIONS
          __low_stram_start = .;
          obj/lowstram.o(.bss COMMON)
          __low_stram_end = .;
-#if !NO_LOW_MEMORY
+#if !NO_LOW_MEMORY && !(ARCH_M68K && CONF_WITH_PROCESS_ASPACES)
          ASSERT(ABSOLUTE(C_SYM(shifty)) < 0x8000, "error: bad _shifty address");
 #endif
         ASSERT((ABSOLUTE(C_SYM(dskbuf)) & 3) == 0, "error: bad _dskbuf alignment");
-#if ARCH_M68K
-        ASSERT(ABSOLUTE(__low_stram_end) <= M68K_LOW_KERNEL_LIMIT, "kernel low RAM overlaps private mappings");
-#elif !NO_LOW_MEMORY
+#if !NO_LOW_MEMORY && !(ARCH_M68K && CONF_WITH_PROCESS_ASPACES)
         ASSERT(ABSOLUTE(__low_stram_end) <= 0x8000, "error: .low_stram section extends beyond 32k");
 #endif
-    } >stram
+    } >LOW_STRAM_REGION
 
     /* The TEXT segment contains EmuTOS executable code and read-only data.
      * It is always read-only, so it can safely live in ROM.
@@ -292,7 +304,7 @@ SECTIONS
      .text ROM_ORIGIN : LMA_AT(.text) MIN_SUBALIGN
 #elif CONF_WITH_HIGHER_HALF && defined(MACHINE_VIRT_M68K)
      /* in the window, right after the low memory: the same physical bytes */
-     .text (0x80000000 + ALIGN(__low_stram_end, 4)) : LMA_AT(.text) MIN_SUBALIGN
+     .text ALIGN(__low_stram_end, 4) : LMA_AT(.text) MIN_SUBALIGN
 #else
      .text : LMA_AT(.text) MIN_SUBALIGN
 #endif
@@ -309,36 +321,49 @@ SECTIONS
          C_SYM(_etext) = __etext;
     } >REGION_READ_ONLY =0x4afc
 
-    /* FIXME: Our DATA segment is currently read-only.
-     * It currently lives in the ROM, just after the TEXT segment.
-     * This means that initialized global variables can't be modified.
-     * Since a read-only DATA segment is useless, we try to keep it empty by
-     * making all initialized variables const, so they go to the TEXT segment.
-     */
-    .data : LMA_AT(.data) MIN_SUBALIGN
-    {
-        __data = .;
-        C_SYM(_data) = __data;
-        *(.data)
-        __edata = .;
-        C_SYM(_edata) = __edata;
-    } >REGION_READ_ONLY
-
 #if CONF_M68K_ROM_WINDOW
-    /* The static MMU tree of the ROM (bios/arch/m68k/atari_mmu.S).  Its own
-     * section, because the tables must be on 16-byte boundaries. */
+    /* The static MMU tree is needed before RAM initialization. Keep it
+     * in ROM, with the alignment required by the 68030 and 68040 tables. */
     .mmutree : LMA_AT(.mmutree) ALIGN(16)
     {
         *(.mmutree)
     } >REGION_READ_ONLY
 #endif
 
+#if EMUTOS_LIVES_IN_RAM
+    .data : LMA_AT(.data) MIN_SUBALIGN
+#elif CONF_M68K_ROM_WINDOW
+    .data ALIGN(__low_stram_end, 4) :
+        AT(ALIGN(LOADADDR(.mmutree) + SIZEOF(.mmutree), 4)) MIN_SUBALIGN
+#else
+    .data : AT(ALIGN(LOADADDR(.text) + SIZEOF(.text), 4)) MIN_SUBALIGN
+#endif
+    {
+        __data = .;
+        C_SYM(_data) = __data;
+        *(.data .data.*)
+        __edata = .;
+        C_SYM(_edata) = __edata;
+    } >REGION_READ_WRITE
+
+#if !EMUTOS_LIVES_IN_RAM
+    /* The image uses physical load addresses. meminit reads through the
+     * same ROM mapping as .text, which can be in the higher half. */
+    __rom_data = ADDR(.text) + (LOADADDR(.data) - LOADADDR(.text));
+    ASSERT(__rom_data >= __etext && __rom_data + SIZEOF(.data) <= ORIGIN(rom) + LENGTH(rom),
+           "initialized data exceeds ROM")
+    ASSERT(__data >= ORIGIN(REGION_READ_WRITE) &&
+           __edata <= ORIGIN(REGION_READ_WRITE) + LENGTH(REGION_READ_WRITE),
+           "initialized data exceeds RAM")
+#endif
+
     /* The BSS segment contains uninitialized global variables.
      * It will be cleared by the startup code.
      */
 #if CONF_M68K_ROM_WINDOW
-    /* in the window, right after the low memory: the same physical bytes */
-    .bss (0x80000000 + ALIGN(__low_stram_end, 4)) : LMA_AT(.bss) MIN_SUBALIGN
+    .bss ALIGN(__edata, 4) : LMA_AT(.bss) MIN_SUBALIGN
+#elif !EMUTOS_LIVES_IN_RAM
+    .bss : AT(ADDR(.bss)) MIN_SUBALIGN
 #else
     .bss : LMA_AT(.bss) MIN_SUBALIGN
 #endif

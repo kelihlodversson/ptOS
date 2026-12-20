@@ -67,20 +67,14 @@ extern WORD trap_save_area[];
 #ifdef __arm__
 volatile PFVOID *vector_address(ULONG address);
 #define VEC_AT(address) (*vector_address(address))
-#elif defined(__LP64__)
-/* This whole table is a fixed, historical 32-bit-per-slot layout (see
- * #351): setexc()'s generic path (bios/bios.c) reads and writes every
- * one of these cells -- and every other Setexc()-addressable vector
- * number, e.g. 0x8c/4=0x23, right next to VEC_GEM/VEC_TRAP2 at 0x88 --
- * as a plain 4-byte LONG. A native x86-64 function pointer is 8 bytes;
- * storing one directly through a PFVOID-typed cell, as the generic
- * fallback below does, spans two adjacent 4-byte slots and corrupts
- * whatever real, distinct GEMDOS vector lives in the next one. Every
- * VEC_LEVEL1..7/VEC_DIVNULL/VEC_GEM/VEC_BIOS/VEC_XBIOS write vecs_init()
- * (bios.c) does on this arch hits exactly this hazard, since they are
- * all spaced only 4 bytes apart. Keep the cell 4 bytes wide here too --
- * see SET_VEC() below for the matching write side. */
-#define VEC_AT(address) (*(volatile LONG *)(address))
+#elif ARCH_M68K && CONF_WITH_PROCESS_ASPACES
+extern volatile PFVOID m68k_vectors[256];
+#define VEC_AT(address) (m68k_vectors[(address) / 4])
+#elif ARCH_X86_64
+/* Keep the 32-bit Setexc() slots in kernel data. The IDT and native trap
+ * dispatch do not use these compatibility slots. */
+extern volatile LONG x86_64_tos_vectors[256];
+#define VEC_AT(address) (x86_64_tos_vectors[(address) / 4])
 #else
 #define VEC_AT(address) (*(volatile PFVOID *)(address))
 #endif
@@ -98,7 +92,7 @@ volatile PFVOID *vector_address(ULONG address);
  * read-back still gets *something* plausible-looking rather than
  * always-zero, matching every other slot's own convention, without
  * ever touching the next slot the way a full 8-byte store would. */
-#if defined(__LP64__)
+#if ARCH_X86_64
 #define SET_VEC(cell, fn) ((cell) = (LONG)(long)(fn))
 #else
 #define SET_VEC(cell, fn) ((cell) = (fn))
@@ -122,19 +116,19 @@ volatile PFVOID *vector_address(ULONG address);
 #define VEC_UNIMPINT VEC_AT(0xf4) /* unimplemented integer instruction exception vector */
 
 /* MFP interrupt vectors */
-#define VEC_MFP6   (*(volatile PFVOID*)0x118) /* MFP level 6 interrupt vector */
+#define VEC_MFP6    VEC_AT(0x118) /* MFP level 6 interrupt vector */
 
 #if CONF_WITH_SCC
 /* SCC interrupt vectors, default addresses */
-#define VEC_SCCB_TBE (*(volatile PFVOID*)0x180) /* Channel B, transmit buffer empty */
-#define VEC_SCCB_EXT (*(volatile PFVOID*)0x188) /* Channel B, external status change */
-#define VEC_SCCB_RXA (*(volatile PFVOID*)0x190) /* Channel B, receive character available */
-#define VEC_SCCB_SRC (*(volatile PFVOID*)0x198) /* Channel B, special receive condition */
+#define VEC_SCCB_TBE VEC_AT(0x180) /* Channel B, transmit buffer empty */
+#define VEC_SCCB_EXT VEC_AT(0x188) /* Channel B, external status change */
+#define VEC_SCCB_RXA VEC_AT(0x190) /* Channel B, receive character available */
+#define VEC_SCCB_SRC VEC_AT(0x198) /* Channel B, special receive condition */
 
-#define VEC_SCCA_TBE (*(volatile PFVOID*)0x1a0) /* Channel A, transmit buffer empty */
-#define VEC_SCCA_EXT (*(volatile PFVOID*)0x1a8) /* Channel A, external status change */
-#define VEC_SCCA_RXA (*(volatile PFVOID*)0x1b0) /* Channel A, receive character available */
-#define VEC_SCCA_SRC (*(volatile PFVOID*)0x1b8) /* Channel A, special receive condition */
+#define VEC_SCCA_TBE VEC_AT(0x1a0) /* Channel A, transmit buffer empty */
+#define VEC_SCCA_EXT VEC_AT(0x1a8) /* Channel A, external status change */
+#define VEC_SCCA_RXA VEC_AT(0x1b0) /* Channel A, receive character available */
+#define VEC_SCCA_SRC VEC_AT(0x1b8) /* Channel A, special receive condition */
 #endif
 
 /* Atari hardware interrupt mapping */

@@ -109,10 +109,13 @@ static LONG provider_call(WORD fn, LONG arg, char *path, void *data, WORD len)
         return xfs_do_pathconf(path, (WORD)arg);
     case GEMDOS_DCNTL:
         return xfs_do_fs_info(path,data);
+    case GEMDOS_FCHMOD:
+    case GEMDOS_FCHOWN:
+        return xfs_do_permissions(path, fn == GEMDOS_FCHOWN, (UWORD)arg, (UWORD)len);
     case GEMDOS_DREADLABEL:
     case GEMDOS_DWRITELABEL:
         return directory_volume_label(path, data, len, fn == GEMDOS_DWRITELABEL,
-                                      MINT_SECURE_MODE, mint_effective_uid());
+                                      MINT_SECURE_MODE, kproc_effective_uid(run));
     default:
         return EINVFN;
     }
@@ -126,6 +129,8 @@ static LONG guarded_call(WORD fn, LONG arg, char *path, void *data, WORD len,
 
 static LONG dispatch(WORD fn,const void *frame,char *path,DISK_ERROR *disk)
 {
+    if (fn == GEMDOS_FCHOWN)
+        return guarded_call(fn, ARG_W(2,3), path, NULL, ARG_W(3,4), disk);
     if (fn == GEMDOS_DCNTL) {
         GEMDOS_FS_INFORMATION info = {0};
         DIR_OUTPUT out = {0};
@@ -195,7 +200,8 @@ long directory_call(WORD fn,const void *frame)
     ksched_cleanup_begin(&cleanup);
     if (fn == GEMDOS_DCNTL && (UWORD)ARG_W(1,1) != GEMDOS_FS_INFO) rc = EINVFN;
     if (!rc && (fn==GEMDOS_DPATHCONF || fn==GEMDOS_DCNTL ||
-                fn==GEMDOS_DREADLABEL || fn==GEMDOS_DWRITELABEL)) {
+                fn==GEMDOS_DREADLABEL || fn==GEMDOS_DWRITELABEL ||
+                fn==GEMDOS_FCHOWN || fn==GEMDOS_FCHMOD)) {
         uintptr_t address = fn == GEMDOS_DCNTL ? ARG_L(2,2) : ARG_L(1,1);
         path=dir_alloc(VFS_PATH_MAX);
         rc=path ? copy_string(path,address,VFS_PATH_MAX) : ENSMEM;
@@ -206,6 +212,97 @@ long directory_call(WORD fn,const void *frame)
     process_files_operation_end(&op);
     rc = finish_disk_call(rc, &disk);
     if (path) dir_free(path);
+    ksched_cleanup_end(&cleanup);
+    return rc;
+}
+
+
+LONG gemdos_stat64(WORD fn, const void *frame)
+{
+    char *path = NULL;
+    BOOL by_path = fn == GEMDOS_FSTAT64;
+    uintptr_t address = by_path ? ARG_L(3,4) : ARG_L(2,fn == GEMDOS_FFSTAT64 ? 2 : 3);
+    GEMDOS_STAT64 result = {0};
+    DISK_ERROR disk = {0};
+    DIR_OUTPUT out = {0};
+    PROCESS_FILE_OPERATION op = PROCESS_FILE_OPERATION_INIT;
+    KSCHED_CLEANUP_SCOPE cleanup = {0};
+    LONG fd = 0, rc;
+
+#if CONF_WITH_NATIVE_ABI
+    if (fn == GEMDOS_FFSTAT64 && (LONG)ARG_L(1,1) != ARG_W(1,1))
+        return EIHNDL;
+#endif
+    if (!by_path)
+        fd = fn == GEMDOS_FFSTAT64 ? ARG_W(1,1) : (LONG)ARG_L(1,1);
+
+    ksched_cleanup_begin(&cleanup);
+    rc = prepare_output(&out, address, sizeof(result));
+    if (!rc && by_path) {
+        path = dir_alloc(VFS_PATH_MAX);
+        rc = path ? copy_string(path, ARG_L(2,2), VFS_PATH_MAX) : ENSMEM;
+        if (!rc)
+            rc = process_files_search_begin(run, &op);
+    }
+    if (!rc)
+        rc = DISK_CALL_ERROR(by_path ? xfs_do_stat64(path, ARG_W(1,1) != 0, &result) :
+                                       xfs_fd_stat64(fd, &result), &disk);
+    if (!rc && !write_output(&out, &result, sizeof(result)))
+        rc = EIMBA;
+
+    process_files_operation_end(&op);
+    end_output(&out);
+    if (path)
+        dir_free(path);
+    rc = finish_disk_call(rc, &disk);
+    ksched_cleanup_end(&cleanup);
+    return rc;
+}
+
+
+static LONG change_link(WORD fn, const char *target, const char *path)
+{
+    return fn == GEMDOS_FLINK ? xfs_do_hardlink(target,path) : xfs_do_symlink(target,path);
+}
+
+LONG gemdos_symlink_call(WORD fn, const void *frame)
+{
+    DISK_ERROR disk = {0};
+    DIR_OUTPUT out = {0};
+    PROCESS_FILE_OPERATION op = PROCESS_FILE_OPERATION_INIT;
+    KSCHED_CLEANUP_SCOPE cleanup = {0};
+    BOOL read = fn == GEMDOS_FREADLINK;
+    WORD capacity = read ? ARG_W(1,1) : VFS_PATH_MAX;
+    char *path, *target;
+    LONG rc;
+
+    if (capacity <= 0)
+        return ERANGE;
+    ksched_cleanup_begin(&cleanup);
+    path = dir_alloc(VFS_PATH_MAX);
+    target = dir_alloc(capacity);
+    if (!path || !target)
+        rc = ENSMEM;
+    else {
+        rc = copy_string(path, read ? ARG_L(3,4) : ARG_L(2,3), VFS_PATH_MAX);
+        if (!rc)
+            rc = read ? prepare_output(&out, ARG_L(2,2), capacity)
+                      : copy_string(target, ARG_L(1,1), capacity);
+        if (!rc)
+            rc = process_files_search_begin(run, &op);
+        if (!rc)
+            rc = DISK_CALL_ERROR(read ? xfs_do_readlink(path, target, capacity)
+                                      : change_link(fn, target, path), &disk);
+        if (!rc && read && !write_output(&out, target, strlen(target) + 1))
+            rc = EIMBA;
+    }
+    process_files_operation_end(&op);
+    end_output(&out);
+    if (path)
+        dir_free(path);
+    if (target)
+        dir_free(target);
+    rc = finish_disk_call(rc, &disk);
     ksched_cleanup_end(&cleanup);
     return rc;
 }

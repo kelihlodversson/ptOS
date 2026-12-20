@@ -30,8 +30,8 @@
 #include "proc.h"
 #include "kproc.h"
 #include "process_files.h"
+#include "../lib/pt-libc/include/mint/fopen.h"
 #include "xfs_namespace.h"
-#include "mint_fat.h"
 #include "directory.h"
 #include "xfs_namespace.h"
 #include "../lib/pt-libc/include/mint/dreadents.h"
@@ -53,6 +53,7 @@
 #include "process_fd.h"
 #include "process_fd_abi.h"
 #include "native_fd_abi.h"
+#include "hosted_runtime.h"
 #include "uaccess.h"
 #include "bdosstub.h"
 #include "tosvars.h"
@@ -138,6 +139,7 @@ static const char double_nul[2] __attribute__ ((aligned (2))) = { 0, 0 };
 #endif
 
 
+#if !CONF_WITH_VOLUMEFS
 /*
  * SPECNAME - special name descriptor
  *
@@ -165,6 +167,7 @@ static const SPECNAME specname_table[] =
     { "prn:", 0x0000fffdL },
 };
 #define SN_ENTRIES  ARRAY_SIZE(specname_table)
+#endif
 
 
 /*
@@ -306,6 +309,8 @@ enum {
  * as the address for functions not implemented.
  */
 
+#define STDIO_WRITE 0x40
+
 static const FND funcs[] =
 {
 #define F(x) { (long (*)(void))(x) }    /* the first fncall member */
@@ -322,18 +327,19 @@ static const FND funcs[] =
      * console functions
      *
      * on these functions, the 0x80 flag indicates std file used
-     * 0x80 is std in, 0x81 is stdout, 0x82 is stdaux, 0x83 stdprn
+     * 0x80 is std in, 0x81 is stdout, 0x82 is stdaux, 0x83 stdprn.
+     * STDIO_WRITE also marks calls that need output access.
      */
 
     { F(xconin),   0x80, W_N(0,V) },   /* 0x01 */
-    { F(xconout),  0x81, W_N(1,W) },   /* 0x02 */
+    { F(xconout),  0x81 | STDIO_WRITE, W_N(1,W) },   /* 0x02 */
     { F(xauxin),   0x82, W_N(0,V) },   /* 0x03 */
-    { F(xauxout),  0x82, W_N(1,W) },   /* 0x04 */
-    { F(xprtout),  0x83, W_N(1,W) },   /* 0x05 */
+    { F(xauxout),  0x82 | STDIO_WRITE, W_N(1,W) },   /* 0x04 */
+    { F(xprtout),  0x83 | STDIO_WRITE, W_N(1,W) },   /* 0x05 */
     { F(xrawio),   0,    W_N(1,W) },   /* 0x06 */
     { F(xrawcin),  0x80, W_N(0,V) },   /* 0x07 */
     { F(xnecin),   0x80, W_N(0,V) },   /* 0x08 */
-    { F(xconws),   0x81, W_N(1,P) },   /* 0x09 */
+    { F(xconws),   0x81 | STDIO_WRITE, W_N(1,P) },   /* 0x09 */
     { F(xconrs),   0x80, W_N(1,P) },   /* 0x0A */
     { F(xconstat), 0x80, W_N(0,V) },   /* 0x0B */
 
@@ -356,10 +362,10 @@ static const FND funcs[] =
      * Here the 0x80 flag indicates std file used, as above
      */
 
-    { F(xconostat), 0x81, W_N(0,V) },  /* 0x10 */
-    { F(xprtostat), 0x83, W_N(0,V) },  /* 0x11 */
+    { F(xconostat), 0x81 | STDIO_WRITE, W_N(0,V) },  /* 0x10 */
+    { F(xprtostat), 0x83 | STDIO_WRITE, W_N(0,V) },  /* 0x11 */
     { F(xauxistat), 0x82, W_N(0,V) },  /* 0x12 */
-    { F(xauxostat), 0x82, W_N(0,V) },  /* 0x13 */
+    { F(xauxostat), 0x82 | STDIO_WRITE, W_N(0,V) },  /* 0x13 */
 
 #if CONF_WITH_ALT_RAM
     { F(xmaddalt),  0, W_N(2,PL) },    /* 0x14 */
@@ -610,8 +616,7 @@ LONG fs_media_changed(WORD drive)
 #endif
     if (drive < 0 || drive >= BLKDEVNUM)
         return EDRIVE;
-    mint_fat_retire(drive);
-    xfs_invalidate_fat_drive(drive);
+    xfs_retire_block_mounts(drive);
     if (!drvtbl[drive])
         return E_OK;
     if (drive < 0 || drive >= BLKDEVNUM || !drvtbl[drive])
@@ -787,8 +792,40 @@ restrt:
                              (ULONG)pwlong(pw, 5), (ULONG)pwlong(pw, 7));
 #endif
     }
-    if (fn == GEMDOS_DPATHCONF || fn == GEMDOS_DREADLABEL || fn == GEMDOS_DWRITELABEL || fn == GEMDOS_DCNTL)
+    if (fn == GEMDOS_DPATHCONF || fn == GEMDOS_DREADLABEL || fn == GEMDOS_DWRITELABEL ||
+        fn == GEMDOS_DCNTL || fn == GEMDOS_FCHOWN || fn == GEMDOS_FCHMOD)
         return directory_call(fn, pw);
+
+    if (fn == GEMDOS_FSTAT64 || fn == GEMDOS_FFSTAT64 || fn == GEMDOS_FFSTAT64_32)
+        return gemdos_stat64(fn, pw);
+    if (fn == GEMDOS_FLINK || fn == GEMDOS_FSYMLINK || fn == GEMDOS_FREADLINK)
+        return gemdos_symlink_call(fn, pw);
+
+#if CONF_WITH_NATIVE_ABI
+#define HOSTED_LONG(slot, word) ((uintptr_t)pw[slot])
+#else
+#define HOSTED_LONG(slot, word) ((ULONG)pwlong((const WORD *)pw, word))
+#endif
+    if (fn == GEMDOS_TGETTIMEOFDAY)
+        return gemdos_gettimeofday(HOSTED_LONG(1,1), HOSTED_LONG(2,3));
+    if (fn == GEMDOS_TSETTIMEOFDAY)
+        return gemdos_settimeofday(HOSTED_LONG(1,1), HOSTED_LONG(2,3));
+    if (fn == GEMDOS_TCLOCK_GETTIME64)
+        return gemdos_clock_gettime((WORD)pw[1], HOSTED_LONG(2,2));
+    if (fn == GEMDOS_PWAITWORD)
+        return gemdos_wait_word(HOSTED_LONG(1,1), (ULONG)HOSTED_LONG(2,3), HOSTED_LONG(3,5),
+#if CONF_WITH_NATIVE_ABI
+                                (WORD)pw[4]);
+#else
+                                pw[7]);
+#endif
+    if (fn == GEMDOS_PWAKEWORD)
+        return gemdos_wake_word(HOSTED_LONG(1,1), (ULONG)HOSTED_LONG(2,3));
+    if (fn == GEMDOS_PSETTHREADPTR)
+        return gemdos_set_thread_pointer(HOSTED_LONG(1,1));
+    if (fn == GEMDOS_PGETTHREADPTR)
+        return gemdos_get_thread_pointer(HOSTED_LONG(1,1));
+#undef HOSTED_LONG
 
     if (fn == GEMDOS_PFDOPEN)
         return xpfdopen();
@@ -1145,14 +1182,22 @@ restrt:
 
     if (typ && fn && ((fn<12) || ((fn>=16) && (fn<=19)))) /* std funcs */
     {
-        h = PD_UFT(run)[typ & 0x7f];
+        WORD standard = typ & 0x3f;
+
+        h = PD_UFT(run)[standard];
         redirected=h>0;
-        if (process_files_managed(run)) {
+        if (process_files_managed(run) || redirected) {
             FS_HANDLE handle;
-            if (fs_handle_lookup(typ & 0x7f,&handle) != E_OK) return EIHNDL;
-            /* The file operations take the local number, not an SFT index. */
-            redirected = !handle.bios;
-            h = redirected ? (typ & 0x7f) : handle.bios;
+            WORD bios;
+
+            if (fs_handle_lookup(standard, &handle) != E_OK) return EIHNDL;
+            bios = console_bios_access(&handle, (typ & STDIO_WRITE) != 0);
+            if (bios == EACCDN) return EACCDN;
+            /* The device driver reads available bytes without entering the
+             * classic blocking console or line editor. */
+            redirected = !bios || (!handle.bios && !(typ & STDIO_WRITE) &&
+                         (xfs_handle_status_flags(&handle) & GEMDOS_O_NDELAY));
+            if (process_files_managed(run)) h = standard;
         }
         if (redirected)
         {   /* handle standard device functions redirected to a file */
@@ -1232,13 +1277,12 @@ restrt:
 
     }
 
-    /*
-     * for Fopen(), Fcreate() we check for special names
-     */
     rc = 0;
     if ((fn == GEMDOS_FOPEN) || (fn == GEMDOS_FCREATE)) /* open, create */
     {
+#if !CONF_WITH_VOLUMEFS
         const SPECNAME *entry;
+#endif
 #if CONF_WITH_NATIVE_ABI
         WORD mode = (WORD)pw[2];
 #else
@@ -1249,6 +1293,17 @@ restrt:
 #else
         p = (char *)(uintptr_t)pwlong(pw, 1);
 #endif
+        if (fn == GEMDOS_FOPEN && !strncasecmp(p, "CON:", sizeof("CON:")) &&
+            process_files_binding_generation(run, PROCESS_CONSOLE_FD)) {
+            UBYTE fd_flags = 0;
+
+            if ((mode & MODE_FSM) == FO_DIRECTORY)
+                return EPTHNF;
+            if (mode & FO_NOINHERIT) fd_flags |= GEMDOS_FD_CLOEXEC;
+            if (mode & FO_CLOFORK) fd_flags |= GEMDOS_FD_CLOFORK;
+            return process_files_open_console(native_fd ? INT32_MAX : INT16_MAX, fd_flags);
+        }
+#if !CONF_WITH_VOLUMEFS
         for (i = 0, entry = specname_table; i < SN_ENTRIES; i++, entry++)
         {
             if (strcmp(p,entry->name) == 0)
@@ -1260,6 +1315,7 @@ restrt:
                 break;
             }
         }
+#endif
         if (fn == GEMDOS_FOPEN) {
             if (rc)
                 return native_fd && rc > 0

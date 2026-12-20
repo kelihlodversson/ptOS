@@ -143,6 +143,29 @@ LONG xfs_bio_check_media(WORD drive)
     return check_media(&devices[drive].di);
 }
 
+#if CONF_WITH_GPT_SUPPORT
+BOOL xfs_bio_mounted_guid_matches(WORD drive, const UBYTE guid[16])
+{
+    const BIO_DEVICE *dev;
+
+    if (drive < 0 || drive >= XFS_BIO_DEVICE_COUNT)
+        return FALSE;
+    dev = &devices[drive];
+    return dev->acquired && !dev->reserved && dev->di.valid &&
+           !memcmp(dev->volume.guid,guid,16);
+}
+#endif
+
+BOOL xfs_bio_media_invalidated(WORD drive)
+{
+    const BIO_DEVICE *dev;
+
+    if (drive < 0 || drive >= XFS_BIO_DEVICE_COUNT)
+        return FALSE;
+    dev = &devices[drive];
+    return dev->acquired && !dev->reserved && !dev->di.valid && !dev->closing;
+}
+
 BIO_CALLBACK(long, disk_transfer, (DI *di, ushort write, void *p, ulong size, ulong sector))
 {
     BIO_DEVICE *dev = (BIO_DEVICE *)di;
@@ -287,6 +310,19 @@ BOOL xfs_bio_owns_drive(WORD drive)
         const BIO_DEVICE *dev = &devices[i];
         if (dev->di.valid && !dev->reserved && dev->volume.unit == volume.unit &&
             overlaps(volume.start, volume.sectors, dev->volume.start, dev->volume.sectors))
+            return TRUE;
+    }
+    return FALSE;
+}
+
+BOOL xfs_bio_owns_unit(UWORD unit)
+{
+    WORD i;
+
+    for (i = 0; i < XFS_BIO_DEVICE_COUNT; i++) {
+        const BIO_DEVICE *dev = &devices[i];
+
+        if (dev->acquired && !dev->reserved && dev->di.valid && dev->volume.unit == unit)
             return TRUE;
     }
     return FALSE;

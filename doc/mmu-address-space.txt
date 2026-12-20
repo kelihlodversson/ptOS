@@ -1,4 +1,4 @@
-pTOS - address spaces on 32-bit ARM and m68k with an MMU
+pt/OS - address spaces on 32-bit ARM and m68k with an MMU
 ==================================================
 
 
@@ -119,7 +119,7 @@ The user half
 The user half is laid out exactly like x32's (the constants of
 include/procmem.h; #562 gives them 32-bit types):
 
-    0x00000000 - 0x0000ffff   kernel low mappings and null guard (below)
+    0x00000000 - 0x0000ffff   unmapped initially (available to exact Mmap)
     0x00010000 - 0x07ffffff   ELF images and private mappings
     0x08000000 - 0x0fffffff   reserved system window, including:
     0x0e000000 - 0x0e1fffff   basepage, environment and TPA blocks (window)
@@ -150,25 +150,20 @@ while a block is live.  Everything else is private: the image, the startup
 area, the Malloc() memory and the stack have the same virtual addresses in
 every process, and different physical pages behind them.
 
-Kernel low mappings. The lowest 64 KiB is reserved from private allocations.
+On m68k, the hardware uses a supervisor-only vector table in the kernel
+window, selected by VBR after the early CPU/MMU startup. Kernel system and
+crash state, the BIOS stack and the ST-RAM or Chip RAM disk buffer are
+addressed through that window as well. Physical reset vectors and the
+identity view used during boot and reset remain separate from process trees.
+On ARM, the system variables and vector tables live in the kernel image.
 
-  m68k: the exception vectors (0x000-0x3ff, at VBR 0) and the TOS system
-  variables (0x380-0x7ff), and the low ST-RAM sections that end at
-  __low_stram_end (at most 32 KiB, emutos.ld asserts it), are mapped at
-  their own addresses, supervisor-only, in every process, because the BDOS
-  and the BIOS reach them there while they serve the process's calls.
-  This is x32's "kernel low mappings".  A user-mode access faults, as it
-  does on a real ST, where the GLUE protects the first 2 KiB.  The rest of
-  the 64 KiB is the null guard.
-
-  ARM: nothing is mapped there. The system variables and both the native
-  and emulated vector tables live in the kernel image. The 64 KiB guard
-  remains unavailable to userspace.
-
-What a user program may read in the low guard: nothing.  A process stays in
-user mode (below), and reads the system variables it needs through
-Ssystem(), the documented way, which works from user mode (#221, #237).
-
+Processes start with no mapping below 0x10000. On ARM, m68k and x32,
+MAP_FIXED_NOREPLACE can use this range (doc/mmap.txt). Address zero
+requires private anonymous backing and is intended for direct memory
+access by compatibility runtimes. File I/O buffers must start above zero.
+These are ordinary process-owned pages. Ssystem interprets historical system
+variable addresses as selectors for checked kernel operations independently
+of any mapping at the corresponding address.
 
 Super() and Supexec()
 ----------------------
@@ -282,7 +277,7 @@ review):
     it the way bios/pmmu030.c does today (its tables for 0xfff00000 and up),
     supervisor-only and cache inhibited, outside the TT ranges that
     bios/arch/m68k/processor.S sets up.  A user-mode access finds the S bit
-    and faults.  The tree itself replaces the PMMU tree pTOS builds today for
+    and faults.  The tree itself replaces the PMMU tree ptOS builds today for
     the caches (CONF_WITH_68030_PMMU), which is not per process.
   - TT0 and TT1 are disabled in the MMU configuration.  Today
     processor_init() (bios/arch/m68k/processor.S, init_ttr0/init_ttr1) turns
@@ -512,14 +507,14 @@ the 68040, with the shape of the plan above.  What is particular to it:
   - The ROM has no initialised data: .data would be in the ROM image, and a
     static with an initialiser written at run time is a bus error in the first
     process that is created (bios/procmem.c had one).
-  - tools/run-hatari-tests.py --mode f030a runs the suite under Hatari's 68030
+  - tools/ci-hatari.sh runs the suite under Hatari's Falcon 68030 (f030a)
     (--mmu on) with the harness as the shell (make test-hd-shell): the
     isolation suite, mmap, process_calls and the loaders pass; the hatari-tests
     job is falcon-aspace.  The 68030 itself is checked on Hatari's WinUAE
     core only (#737 covers the correctness fixes of newer ones).
   - The TT (#728): the same image runs on Hatari's TT (--machine tt --cpulevel 3
     --mmu on, 32-bit addressing, 10 MB of ST-RAM and 32 MB of TT-RAM;
-    run-hatari-tests.py --mode tta).  TT-RAM is not BDOS alternative RAM there
+    tools/ci-hatari.sh mode tta).  TT-RAM is not BDOS alternative RAM there
     (altram_init() is not called: its addresses would be the physical ones, in
     the lower half, which belongs to the processes): pmem32_add() gives its
     pages to the page allocator, and they are reached through the window like
@@ -527,10 +522,9 @@ the 68040, with the shape of the plan above.  What is particular to it:
     first and the ST-RAM when that is full; pmem32_alloc_low() is for what a
     DMA device will touch and takes ST-RAM only.  The tree of atari_mmu.S maps the TT-RAM as it is; DMA does
     not use it (the drivers bounce what is outside the ST-RAM of the window).
-    Hatari's --conout reads the arguments of the BIOS call from the stack as a
-    physical address, which a kernel in the window is not on a TT, so
-    run-hatari-tests.py reads the result from the screen (the font of the ROM)
-    in that mode.
+    Hatari's --conout reads the BIOS stack as a physical address. On the
+    managed Falcon and TT, the runner collects RUNTESTS.LOG from the guest
+    disk after the ROM reaches its halt breakpoint.
   - The 68040 (#728): falcon-aspace040_defconfig (CONF_ATARI_HIGHER_HALF_68040)
     is the same ROM for the MMU of a 68040.  startup.S sets TC, ITT/DTT, URP
     and SRP with movec (the 68030 pmove is an F-line trap there), the static
@@ -627,8 +621,7 @@ and aspace_hw.c):
     24 bits are not used;
   - the pages are write-through on the 68040 and the 68060, as on the Atari, and the way
     back to user mode clears the data cache of the 68030, whose cache is addressed
-    logically; the page table of the kernel's low memory is taken from the chip RAM
-    that is left, from any page when there is none;
+    logically;
   - the movep of a 68060, emulated with the supervisor's accesses, ends a process that
     executes it (int_unimpint, vectors.S), and the traps of the UAE Boot ROM are not
     used (they work from the address it is at, which is in the lower half).
@@ -822,9 +815,8 @@ What is shared by both architectures:
     and does not shrink it (lib/pt-libc, crt0 and main.c); a classic PRG on the
     68k is started the TOS way, below.  EmuCON for such a
     kernel is built with CLI_SSYSTEM=1 (cli/Makefile): it asks Ssystem() for
-    what it read from the system variables and the cookie jar.  A program must
-    not be linked below 32 KiB (m68k: the kernel's low memory is there) and no
-    two of its segments may share a page.
+    what it read from the system variables and the cookie jar. Normal ELF
+    placement starts at 0x10000. No two segments may share a page.
 
 ARM (virt-arm, Raspberry Pi 2 and up; the Pi 1 builds, ARMv6):
 

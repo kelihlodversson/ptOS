@@ -139,8 +139,7 @@ UQUAD x86_64_low_fb_init(UQUAD aligned_phys, UQUAD page_count)
 
 /*
  * The kernel-only low range [*start, *end) every process address space has
- * to carry besides the system-vector area at 0: the framebuffer, if
- * there is one.  Ring 0 touches them while servicing a
+ * to carry for the framebuffer, if there is one. Ring 0 touches it while servicing a
  * system call under the calling process's own CR3.
  */
 void x86_64_low_kernel_range(UQUAD *start, UQUAD *end)
