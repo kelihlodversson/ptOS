@@ -93,7 +93,11 @@ static void conserve(int handoff)
             if (before.value[i] == heap_before.pages && after.value[i] == heap_after.pages)
                 continue; /* every difference was checked by slab class */
 #else
-            if (before.value[i] - after.value[i] == 1 || after.value[i] - before.value[i] == 1)
+            /* The replacement stack hold and two reusable IRQ leases may
+             * move between slab pages. The live-block and bad-free counters
+             * below still have to match exactly, as does every rollback. */
+            long delta = (long)after.value[i] - (long)before.value[i];
+            if (delta >= -3 && delta <= 3)
                 continue;
 #endif
         }
