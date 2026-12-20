@@ -380,3 +380,17 @@ under the documented ROM restriction on replaying read-modify-write faults.
 Release qualification needs successful runs for the configured emulator
 matrix and a separate hardware record for each physical target tested.
 The remaining CPU and ABI qualification work is tracked in #1112.
+
+Local emulator record for the working tree of 4431485e7
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Hatari 23bc3060ebf0da348cc842e358c102ba88002b56 with the repository's PMOVE
+patch passed the full 68030 stack suites on Falcon and TT with 68882.
+Falcon also passed the focused timer probes with 68881 and without an FPU,
+and the fastcall timer and callback probes with 68882.
+
+Amiberry 2a622d2674c4114d3600c4cda004c857d4878bdf passed the full 68030
+fastcall suite with 68882 in both cache modes, and the full stack suite
+with 68882 and caches off. The focused fastcall probes passed without
+an FPU, with 68881, and with 68882 including the callback fixture with
+caches on. Release builds fit the Atari and Amiga 512 KiB ROMs with
+89,248 and 159,368 bytes free, respectively. These runs were local.
