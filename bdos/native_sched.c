@@ -1258,8 +1258,10 @@ static void wait_probe_on_root(void)
             /* STOP/WFI/HLT may return for an unrelated interrupt whose entry
              * is not an owner-notification hook (Amiga VBL precedes CIA).
              * Production root rescans after such a spurious wake. Keep this
-             * probe blocked until its actual owner IRQ, with a finite bound. */
-            if (irq_wake_probe_pending && ++unrelated==64)
+             * probe blocked until its actual owner IRQ. On a TT, video HBLs
+             * alone can wake STOP more than 64 times per 200 Hz tick. Allow
+             * several timer periods while retaining a finite failure bound. */
+            if (irq_wake_probe_pending && ++unrelated==1024)
                 panic("scheduler: owner IRQ missing after unrelated wakes");
         } while (irq_wake_probe_pending);
         if (irq_wake_probe_pending || generation_pending ||
