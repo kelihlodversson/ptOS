@@ -207,7 +207,9 @@ does that it is refused (EACCDN), or, for Setpalette(), served from a copy.
     3  Bconout(dev, c)      scalars
     4  Rwabs(...)           argument struct copied in; the buffer is checked
                             (and made writable for a read) before the device
-                            operation (trap.c)
+                            operation (trap.c). A buffer at address zero
+                            cannot transfer sectors. For the floppy
+                            media-change request, zero is a sentinel.
     5  Setexc(num, vec)     vec must be -1 (a query), else EACCDN; num must
                             be 0..0x102, else ERANGE. Installing a vector is for
                             the kernel.  An old vector above the user range

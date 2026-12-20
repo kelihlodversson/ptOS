@@ -272,6 +272,9 @@ static void check_low_io(long flags)
     ptest_assert_msg(sys6(GEMDOS_MMAP, 0, PAGE, PROT_READ, flags & ~MAP_ANONYMOUS, fd, 0) == EINVAL,
                      "exact mapping accepted file backing at address zero");
     ptest_assert_msg(Fread((short)fd, 2, NULL) == EIMBA, "Fread accepted a buffer at address zero");
+#ifdef __x86_64__
+    ptest_assert_msg(Rwabs(0, NULL, 1, 0, 2) == -1, "Rwabs accepted a buffer at address zero");
+#endif
     ptest_assert_msg(Fread((short)fd, 2, &expected) == 2 && Fseek(0, (short)fd, 0) == 0 &&
                      Fread((short)fd, 2, (void *)MM_LOW_WORD) == 2 &&
                      mm_read_low_word() == expected,

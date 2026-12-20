@@ -155,6 +155,8 @@ window, selected by VBR after the early CPU/MMU startup. Kernel system and
 crash state, the BIOS stack and the ST-RAM or Chip RAM disk buffer are
 addressed through that window as well. Physical reset vectors and the
 identity view used during boot and reset remain separate from process trees.
+On ARM, the system variables and vector tables live in the kernel image.
+
 Processes start with no mapping below 0x10000. On ARM, m68k and x32,
 MAP_FIXED_NOREPLACE can use this range (doc/mmap.txt). Address zero
 requires private anonymous backing and is intended for direct memory
@@ -162,10 +164,6 @@ access by compatibility runtimes. File I/O buffers must start above zero.
 These are ordinary process-owned pages. Ssystem interprets historical system
 variable addresses as selectors for checked kernel operations independently
 of any mapping at the corresponding address.
-
-On ARM, the system variables and vector tables live in the kernel image.
-The 64 KiB guard remains unavailable to userspace.
-
 
 Super() and Supexec()
 ----------------------

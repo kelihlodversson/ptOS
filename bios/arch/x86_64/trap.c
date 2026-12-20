@@ -36,11 +36,10 @@ extern PD *run;
 #endif
 
 #include "../../../bdos/mem.h"
+#include "../../../bdos/uaccess.h"
 #include "../../../include/biosdefs.h"
 #include "../../../bios/disk.h"
 
-extern BOOL kproc_validate_user_range(UQUAD address, ULONG size);
-extern BOOL kproc_validate_user_write(UQUAD address, ULONG size);
 extern BOOL kproc_copy_from_user(void *dst, UQUAD address, ULONG size);
 extern BOOL kproc_copy_to_user(UQUAD address, const void *src, ULONG size);
 
@@ -519,7 +518,7 @@ static void trap_dispatch(x86_64_trap_frame_t *frame, int from_ring3)
             ULONG bytes;
             LONG result;
 
-            if (!kproc_copy_from_user(&wire, frame->rdi, sizeof(wire))) {
+            if (!frame->rdi || !kproc_copy_from_user(&wire, frame->rdi, sizeof(wire))) {
                 frame->rax = (UQUAD)-1L;
                 break;
             }
@@ -543,9 +542,7 @@ static void trap_dispatch(x86_64_trap_frame_t *frame, int from_ring3)
             /* A buffer the device fills is also written back to the caller:
              * it must be writable up front, not discovered not to be after
              * the device operation has already happened. */
-            if (!(((wire.r_w & RW_RW) == RW_READ)
-                  ? kproc_validate_user_write(wire.adr, bytes)
-                  : kproc_validate_user_range(wire.adr, bytes))) {
+            if (user_buf_check(wire.adr, bytes, (wire.r_w & RW_RW) == RW_READ) != E_OK) {
                 frame->rax = (UQUAD)-1L;
                 break;
             }
@@ -592,7 +589,7 @@ static void trap_dispatch(x86_64_trap_frame_t *frame, int from_ring3)
             ULONG bytes;
             LONG result;
 
-            if (!kproc_copy_from_user(&wire, frame->rdi, sizeof(wire))
+            if (!frame->rdi || !kproc_copy_from_user(&wire, frame->rdi, sizeof(wire))
                 || wire.count < -32768L
                 || wire.count > 0x7fffL
                 || (fn != 19 && wire.count <= 0)) {
@@ -617,8 +614,7 @@ static void trap_dispatch(x86_64_trap_frame_t *frame, int from_ring3)
             }
             /* Floprd/Flopver fill the buffer in place: it must be writable
              * before the device operation; Flopwr only reads it. */
-            if (!(fn != 9 ? kproc_validate_user_write(wire.buf, bytes)
-                          : kproc_validate_user_range(wire.buf, bytes))) {
+            if (user_buf_check(wire.buf, bytes, fn != 9) != E_OK) {
                 frame->rax = (UQUAD)-1L;
                 break;
             }
@@ -638,16 +634,16 @@ static void trap_dispatch(x86_64_trap_frame_t *frame, int from_ring3)
             WORD interlv;
             LONG result;
 
-            if (!kproc_copy_from_user(&wire, frame->rdi, sizeof(wire))
+            if (!frame->rdi || !kproc_copy_from_user(&wire, frame->rdi, sizeof(wire))
                 || !(bytes = x86_64_flopfmt_buffer_size(wire.spt))
                 /* the format fills the buffer in place: writable now */
-                || !kproc_validate_user_write(wire.buf, bytes)) {
+                || user_buf_check(wire.buf, bytes, TRUE) != E_OK) {
                 frame->rax = (UQUAD)-1L;
                 break;
             }
             interlv = (WORD)wire.interlv;
             if (interlv < 0
-                && !kproc_validate_user_range(wire.skew, (ULONG)wire.spt * sizeof(WORD))) {
+                && user_buf_check(wire.skew, (ULONG)wire.spt * sizeof(WORD), FALSE) != E_OK) {
                 frame->rax = (UQUAD)-1L;
                 break;
             }
@@ -666,7 +662,7 @@ static void trap_dispatch(x86_64_trap_frame_t *frame, int from_ring3)
             struct x32_xbios_rsconf_args wire;
             struct xbios_rsconf_args native;
 
-            if (!kproc_copy_from_user(&wire, frame->rdi, sizeof(wire))) {
+            if (!frame->rdi || !kproc_copy_from_user(&wire, frame->rdi, sizeof(wire))) {
                 frame->rax = (UQUAD)-1L;
                 break;
             }
