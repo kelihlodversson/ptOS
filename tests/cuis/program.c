@@ -66,6 +66,7 @@ static int key_checks(LONG window)
         LONG fd = probe_gemdos(GEMDOS_FOPEN32,(uintptr_t)KBD_PATH,0,0,0);
 
         CHECK(fd >= 0);
+        CHECK(probe_gemdos(GEMDOS_FOPEN32,(uintptr_t)"V:/dev/kbd",0,0,0) == EFILNF);
         CHECK(probe_gemdos(GEMDOS_FREAD32,fd,sizeof(state)-1,(uintptr_t)&state,0) == EINVAL);
         CHECK(probe_gemdos(GEMDOS_FREAD32,fd,sizeof(state),(uintptr_t)&state,0) == sizeof(state));
         CHECK(!state.bytes[0] && !kbd_has_keys(&state));

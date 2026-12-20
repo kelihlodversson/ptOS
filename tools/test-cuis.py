@@ -197,7 +197,7 @@ with tempfile.TemporaryDirectory(prefix="ptos-cuis-") as temp:
         command += ["-std=gnu90", "-O2", "-Wall", "-Wextra", "-Werror",
                     "-ffunction-sections", "-fdata-sections", "-fno-builtin",
                     "-I" + str(hosted_cuis), "-Iinclude/arch/x86_64", "-Iinclude", "-Ibdos",
-                    "-Iaes", "-Iaes/shared", "tests/cuis/session.c", "aes/cuis_region.c",
+                    "-Iaes", "-Iaes/shared", "tests/cuis/session.c", "aes/cuis_region.c", "fs/vfat_name.c",
                     "aes/shared/gemframegeom.c", "bios/screen_mode.c"]
         if surfaces:
             command += ["bdos/cdis_compose.c", "bios/cdis_cursor.c"]

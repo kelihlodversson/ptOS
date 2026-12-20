@@ -3,6 +3,7 @@
 #include <mint/fopen.h>
 #include <mint/poll.h>
 #include "../../include/fpipe.h"
+#include "../../include/kbd.h"
 #include "../../include/mintsignal.h"
 #include "../../include/ptos_process.h"
 #include "../../include/pty_abi.h"
@@ -71,8 +72,12 @@ static void test_device_nodes(void)
                      "direct console node respects read-only access");
     if (fd >= 0) (void)Fclose(fd);
     test_console_access();
-    ptest_assert_msg(Fopen("V:/dev/kbd", 0) < 0 && Fopen("V:/dev/kbd", 1) < 0,
+    ptest_assert_msg(Fopen(KBD_PATH, 0) < 0 && Fopen(KBD_PATH, 1) < 0,
                      "only CUIS sessions can open the read-only keyboard stream");
+    ptest_assert_msg(Fopen("V:/dev/kbd", 0) == -33 && Fopen("KBD:", 0) == -33,
+                     "retired keyboard paths are absent");
+    ptest_assert_msg(Fcreate("V:/dev/event/stray", 0) < 0 && Dcreate("V:/dev/event/stray") < 0 &&
+                     Fdelete(KBD_PATH) < 0, "only the kernel manages XEP provider nodes");
     ptest_assert_msg(Fcreate("V:/dev/stray", 0) < 0 && Fdelete("V:/dev/null") < 0,
                      "only the kernel manages devfs nodes");
 
@@ -89,9 +94,7 @@ static void test_device_nodes(void)
             if (entry.type == DENT_T_CHR) {
                 ptest_assert_msg((info.mode & 0170000) == 0020000 && info.rdev,
                                  "character node reports mode and device number");
-                if (!strcmp(name, "kbd"))
-                    ptest_assert_msg(!(info.mode & 0222), "keyboard node is read-only");
-                else chars++;
+                chars++;
             } else if (entry.type == DENT_T_BLK) {
                 ptest_assert_msg((info.mode & 0170000) == 0060000 && info.rdev && info.blksize,
                                  "block node reports mode, device number and sector size");
@@ -99,10 +102,29 @@ static void test_device_nodes(void)
                     strcpy(path, "V:/dev/");
                     strcat(path, name);
                 }
-            } else if (entry.type == DENT_T_DIR && !strcmp(name, "pts"))
+            } else if (entry.type == DENT_T_DIR && (!strcmp(name, "pts") || !strcmp(name, "event")))
                 directories++;
         }
-        ptest_assert_msg(length == 0 && chars == 5 && directories == 1, "enumerate devfs node types");
+        ptest_assert_msg(length == 0 && chars == 5 && directories == 2, "enumerate devfs node types");
+        (void)Fclose(dir);
+    }
+    dir = Fopen("V:/dev/event", FO_DIRECTORY);
+    ptest_assert_msg(dir >= 0, "open the XEP provider directory");
+    if (dir >= 0) {
+        unsigned keyboards = 0;
+
+        while ((length = Dreadents(dir, buffer, sizeof(buffer), DENT_SINGLE | DENT_STAT)) > 0) {
+            struct ptos_dirent entry;
+            struct ptos_dirstat info;
+            const char *name = buffer + sizeof(entry);
+
+            memcpy(&entry, buffer, sizeof(entry));
+            memcpy(&info, buffer + entry.stat_offset, sizeof(info));
+            ptest_assert_msg(entry.type == DENT_T_CHR && (info.mode & 0170777) == 0020444 && info.rdev,
+                             "event provider reports a read-only character node");
+            if (!strcmp(name, "kbd")) keyboards++;
+        }
+        ptest_assert_msg(length == 0 && keyboards <= 1, "enumerate each installed keyboard provider once");
         (void)Fclose(dir);
     }
     if (path[0]) {

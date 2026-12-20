@@ -76,6 +76,8 @@ BOOL xfs_bio_owns_unit(UWORD unit) { assert(unit == 0); return bio_mounted; }
 LONG fs_sync(void) { sync_calls++; return E_OK; }
 BOOL pty_live(const PTY_PAIR *pair) { (void)pair; abort(); }
 unsigned pty_number(const PTY_PAIR *pair) { (void)pair; abort(); }
+ULONG xep_node(const XEP_PROVIDER *provider) { (void)provider; abort(); }
+UWORD xep_device_number(const XEP_PROVIDER *provider) { (void)provider; abort(); }
 
 LONG xfs_bio_raw_access(UWORD unit, ULONG sector, UWORD count, BOOL write)
 {
