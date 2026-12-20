@@ -91,7 +91,7 @@ with tempfile.TemporaryDirectory() as temp:
 
     # Production 68030 and 68040 fastcall ROMs ignore an old opt-out.
     for preset, abis in (('falcon-aspace', ('y', 'n')), ('amiga-aspace', ('y', 'n')),
-                         ('falcon-aspace040', ('y',)), ('amiga-aspace040', ('y',))):
+                         ('falcon-aspace040', ('y',)), ('amiga-aspace040', ('y', 'n'))):
         source = Path(f'configs/{preset}_defconfig').read_text()
         source = '\n'.join(line for line in source.splitlines()
                            if not line.startswith('CONF_WITH_MFASTCALL='))

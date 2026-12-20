@@ -173,6 +173,11 @@ static void preempt_image_patterns(void)
 #if defined(__mc68000__)
     if(okay) {
         char message[64];
+        long cpu=0;
+        if (Ssystem(S_GETCOOKIE,0x5f435055L,(long)&cpu)==0) {
+            sprintf(message,"native m68k timer CPU: 680%02ld\r\n",cpu);
+            conws(message);
+        }
         sprintf(message,"native m68k timer FPU cookie: 0x%08lx\r\n",(unsigned long)has_fpu);
         conws(message);
     }

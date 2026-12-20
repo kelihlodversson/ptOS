@@ -2,7 +2,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "emutos.h"
-/* Exercise the 68030 timer variant with hosted types and assertions. */
+/* Exercise the Amiga timer profiles with hosted types and assertions. */
+#undef CONF_AMIGA_HIGHER_HALF_68040
+#define CONF_AMIGA_HIGHER_HALF_68040 1
 #undef CONF_M68K_PREEMPT_030
 #undef CONF_WITH_PREEMPTION
 #define CONF_M68K_PREEMPT_030 1
@@ -66,7 +68,7 @@ int main(void)
             }
             CHECK(m68k_irq_return_controls_valid(&changed));
             c.binding=changed;
-            CHECK(m68k_irq_same_entry_valid(&c,&f,&changed,9,3,7,0,0x80000000)==(model==30));
+            CHECK(m68k_irq_same_entry_valid(&c,&f,&changed,9,3,7,0,0x80000000));
         }
         c.binding=b;
         CHECK(!m68k_irq_same_entry_valid(&c,&f,&b,10,3,7,0,0x80000000));
@@ -91,8 +93,15 @@ int main(void)
         CHECK(!m68k_irq_same_entry_valid(&c,&f,&b,9,3,7,0,0x80000000)); /* unimplemented */
         c.fpu.frame[1]=0; c.fpu.frame[0]=0x1f;
         CHECK(!m68k_irq_same_entry_valid(&c,&f,&b,9,3,7,0,0x80000000)); /* foreign FPU */
-        b.model=60; b.fpu_type=0x100000; c.fpu.frame[0]=0; c.fpu.frame[2]=0x60;
-        CHECK(!m68k_irq_fpu_idle(&b,&c.fpu)); /* 060 restart not yet qualified */
+        b.model=60; b.fpu_type=0x100000; c.binding=b; c.fpu.frame[0]=0;
+        c.fpu.frame[2]=0;
+        CHECK(m68k_irq_same_entry_valid(&c,&f,&b,9,3,7,0,0x80000000)); /* 060 null */
+        c.fpu.frame[2]=0x60;
+        CHECK(m68k_irq_same_entry_valid(&c,&f,&b,9,3,7,0,0x80000000)); /* 060 idle */
+        c.fpu.frame[2]=0xe0;
+        CHECK(!m68k_irq_same_entry_valid(&c,&f,&b,9,3,7,0,0x80000000)); /* 060 exception */
+        c.fpu.frame[2]=0x41;
+        CHECK(!m68k_irq_same_entry_valid(&c,&f,&b,9,3,7,0,0x80000000)); /* unknown */
         b.model=30; b.fpu_type=0x60000;
         b.tc=0x80c07760UL; b.roots[0]=0x7fff0003UL; b.roots[1]=b.root;
         c.binding=b;
