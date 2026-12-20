@@ -1,4 +1,17 @@
 /* Exercise a second provider through the same XEP core as the keyboard. */
+static XEP_PROVIDER *retire_before_wait;
+
+static BOOL probe_may_open(void) { return run == &first; }
+
+static void probe_before_wait(void)
+{
+    XEP_PROVIDER *provider = retire_before_wait;
+
+    if (!provider) return;
+    retire_before_wait = NULL;
+    xep_unregister(provider);
+}
+
 static BOOL probe_matches(const XEP_CLIENT *client, const void *record)
 {
     const UWORD *filter = xep_context(client);
@@ -25,8 +38,9 @@ static LONG probe_control(XEP_CLIENT *client, UWORD command, void *data, ULONG b
 static const XEP_OPS probe_ops = {
     .version = XEP_VERSION, .size = sizeof(XEP_OPS), .name = "probe",
     .read_size = sizeof(UWORD), .record_size = sizeof(UWORD), .capacity = 2,
-    .max_clients = 2, .client_size = sizeof(UWORD), .matches = probe_matches,
-    .ioctl_spec = probe_control_spec, .ioctl = probe_control
+    .max_clients = 2, .client_size = sizeof(UWORD), .may_open = probe_may_open,
+    .matches = probe_matches, .ioctl_spec = probe_control_spec, .ioctl = probe_control,
+    .before_wait = probe_before_wait
 };
 
 static int xep_checks(void)
@@ -63,6 +77,9 @@ static int xep_checks(void)
     CHECK(xep_hold(provider) == E_OK && xep_device.open(&a) == E_OK);
     CHECK(xep_hold(provider) == E_OK && xep_device.open(&b) == E_OK);
     CHECK(xep_device.open(&rejected) == ENHNDL);
+    run = &second;
+    CHECK(xep_device.open(&rejected) == EACCDN);
+    run = &first;
     CHECK(xep_ioctl_spec(&b, 1, &spec) == E_OK && spec.kind == XFS_IOCTL_IN && spec.size == size);
     CHECK(xep_ioctl(&b, 1, &other, size) == E_OK);
     CHECK(xep_read(&a, (uintptr_t)received, 1) == EINVAL);
@@ -105,7 +122,14 @@ static int xep_checks(void)
     xep_unregister(replacement);
     CHECK(xep_register(&probe_ops, &replacement) == E_OK && replacement == provider);
     CHECK(xep_node(replacement) != node);
-    xep_unregister(replacement);
+    rejected.flags = 0;
+    rejected.fc.index = (long)(uintptr_t)replacement;
+    CHECK(xep_hold(replacement) == E_OK && xep_device.open(&rejected) == E_OK);
+    retire_before_wait = replacement;
+    CHECK(xep_read(&rejected,(uintptr_t)received,size) == 0 && !retire_before_wait);
+    CHECK(xep_ready(&rejected,0) == FS_READY_HANGUP);
+    CHECK(xep_device.close(&rejected,0) == E_OK);
+    xep_release(replacement);
     CHECK(xep_device.close(&keyboard,0) == E_OK);
     cuis_process_exit(&first);
     CHECK(allocations == frees);

@@ -22,8 +22,9 @@ implementation. There is one public provider per event stream.
   reach hangup. Outstanding cookies keep the instance alive without retaining
   its name. Reusing the name creates a new directory identity. Operations and
   names have static storage and unregister is a controller operation.
-- `bind` checks subscription authorization, initializes the per-open state and
-  can enqueue an initial record. The callback unwinds its own state on failure.
+- `may_open` can check access before an open checks the subscription quota.
+  `bind` rechecks authorization, initializes the per-open state and can enqueue
+  an initial record. The callback unwinds its own state on failure.
   `unbind` releases provider-side state at final close. A provider can retire
   a subscription early with `xep_retire`, for example when its CUIS session
   ends. With `XEP_PROCESS_PRIVATE`, descriptors stay with the opening process,

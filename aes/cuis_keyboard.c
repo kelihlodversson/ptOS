@@ -192,6 +192,11 @@ void cuis_keyboard_retire(struct cuis_client *client)
     }
 }
 
+static BOOL keyboard_may_open(void)
+{
+    return cuis_keyboard_context(UINT32_MAX) != NULL;
+}
+
 static LONG keyboard_bind(XEP_CLIENT *subscription)
 {
     KEYBOARD_READER *reader = xep_context(subscription);
@@ -352,7 +357,8 @@ static const XEP_OPS keyboard_ops = {
     .flags = XEP_PROCESS_PRIVATE | XEP_SINGLE_READER | XEP_OVERFLOW_RESET,
     .read_size = sizeof(KBD_STATE), .record_size = sizeof(KEYBOARD_RECORD),
     .capacity = KBD_QUEUE_CAPACITY, .max_clients = KBD_READER_LIMIT, .client_size = sizeof(KEYBOARD_READER),
-    .bind = keyboard_bind, .unbind = keyboard_unbind, .recover = keyboard_recover,
+    .may_open = keyboard_may_open, .bind = keyboard_bind, .unbind = keyboard_unbind,
+    .recover = keyboard_recover,
     .consumed = keyboard_consumed, .ioctl_spec = keyboard_control_spec, .ioctl = keyboard_control,
 #if CONF_WITH_X86_64_MEMTEST
     .before_wait = keyboard_before_wait,

@@ -265,6 +265,7 @@ static long _cdecl xep_open(FILEPTR *file)
      * multiple preempted opens cannot exceed the provider's memory limit. */
     irq = kowner_irq_save();
     result = provider->registered ? E_OK : EUNDEV;
+    if (!result && ops->may_open && !ops->may_open()) result = EACCDN;
     if (!result && provider->count == ops->max_clients) result = ENHNDL;
     if (!result) provider->count++;
     kowner_irq_restore(irq);
