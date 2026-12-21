@@ -39,88 +39,6 @@ permissions:
   contents: read
 
 jobs:
-  native-cdis-scene:
-    name: Native libvdi and CDIS scanout (${{ matrix.arch }}${{ matrix.fastcall && ' fastcall' || '' }})
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {arch: arm, guest: ARM, qemu: qemu-system-arm}
-          - {arch: m68k, guest: M68K, qemu: qemu-system-misc}
-          - {arch: m68k, guest: M68K, qemu: qemu-system-misc, fastcall: 'y'}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-      - uses: ./.github/actions/setup-toolchain
-        with:
-          arch: ${{ matrix.arch }}
-      - uses: ./.github/actions/apt-install
-        with:
-          packages: dosfstools mtools ${{ matrix.qemu }}
-      - name: Verify routed input, direct surface writes and console restoration
-        env:
-          ARCH_NAME: ${{ matrix.arch }}
-          FASTCALL: ${{ matrix.fastcall }}
-          GUEST: ${{ matrix.guest }}
-        run: |
-          make "virt-${ARCH_NAME}-aspace_defconfig"
-          CONFIG_= python3 - <<'PYCONFIG'
-          import os
-          import kconfiglib
-          config = kconfiglib.Kconfig()
-          config.load_config()
-          options = ["CONF_WITH_MMAP", "CONF_WITH_ELF_SHARED", "CONF_WITH_CDIS_SURFACES",
-                     "CONF_WITH_CUIS", "CONF_WITH_USER_CALLBACKS"]
-          if os.environ["FASTCALL"] == "y":
-              options.append("CONF_WITH_MFASTCALL")
-          for name in options:
-              config.syms[name].set_value(2)
-              assert config.syms[name].str_value == "y", name
-          config.write_config()
-          PYCONFIG
-          make -j2 all obj/libvdi/SCENEN.TOS obj/libvdi/MODTEST.TOS obj/libvdi/probe.so
-          python3 tools/test-cdis-native.py "$GUEST" --typed-vectors
-          if [ "$GUEST" = M68K ]; then
-            make -j2 obj/libvdi/SCENEF.TOS obj/libvdi/MODTEF.TOS obj/libvdi/fast/probe.so
-            python3 tools/test-cdis-native.py "$GUEST" --fastcall --typed-vectors
-          fi
-
-  native-aes-desktop:
-    name: Native libaes desktop (${{ matrix.arch }})
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {arch: arm, guest: ARM, qemu: qemu-system-arm}
-          - {arch: m68k, guest: M68K, qemu: qemu-system-misc}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-      - uses: ./.github/actions/setup-toolchain
-        with:
-          arch: ${{ matrix.arch }}
-      - uses: ./.github/actions/apt-install
-        with:
-          packages: dosfstools mtools cmake ${{ matrix.qemu }}
-      - name: Boot the external desktop and exercise native GEM
-        env:
-          ARCH_NAME: ${{ matrix.arch }}
-          GUEST: ${{ matrix.guest }}
-        run: |
-          make "virt-${ARCH_NAME}-desktop_defconfig"
-          make -j2 all obj/desk/NATIVES.ACC
-          python3 tools/test-native-desktop.py "$GUEST"
-          if [ "$GUEST" = M68K ]; then
-            make -j2 orthotos-boot-test obj/desk/CLASSIC.ACC
-            python3 tools/test-native-desktop.py "$GUEST" --legacy-accessory
-            make -j2 orthotos-boot-test ORTHOTOS_FASTCALL=ON
-            python3 tools/test-native-desktop.py "$GUEST" --legacy-accessory
-          fi
-
   # Temporary: pin the build matrix until Ubuntu 26.04 compatibility is validated.
   elf-shared-core:
     name: x32 ELF shared-library metadata
@@ -708,7 +626,7 @@ jobs:
           arch: ${{ matrix.arch }}
       - uses: ./.github/actions/apt-install
         with:
-          packages: ${{ matrix.qemu }} dosfstools mtools e2fsprogs fonts-dejavu-core fonts-inter fonts-tlwg-loma-otf fonts-liberation
+          packages: ${{ matrix.qemu }} dosfstools mtools e2fsprogs ${{ matrix.arch != 'x86_64' && 'cmake' || '' }} fonts-dejavu-core fonts-inter fonts-tlwg-loma-otf fonts-liberation
       - name: Install fontTools
         run: python3 -m pip install fonttools
       - name: Exercise timer preemption, executable replacement and PROCESS descriptors
@@ -892,6 +810,23 @@ jobs:
           path: |
             logs/xfs-bio-*.log
             logs/xfs-bio-*/*.config
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Run native AES desktop and VDI/CDIS scanout
+        if: ${{ !cancelled() && matrix.arch != 'x86_64' && steps.standard.outcome != 'skipped' }}
+        timeout-minutes: 32
+        env:
+          GRAPHICS_PROFILES: ${{ matrix.arch == 'm68k' && 'cdis cdis-fastcall desktop' || 'cdis desktop' }}
+        run: |
+          tools/ci-group.sh --names "$GRAPHICS_PROFILES" \
+            timeout --kill-after=30s 10m tools/ci-native-graphics.sh '${{ matrix.arch }}'
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.arch != 'x86_64'
+        with:
+          name: native-graphics-${{ matrix.machine }}
+          path: |
+            logs/native-graphics-*/*.log
+            logs/native-graphics-*/*.config
           if-no-files-found: ignore
           retention-days: 14
 

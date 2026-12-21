@@ -66,6 +66,14 @@ still uses the pinned ST ROM and independent FAT driver, while the
 ptOS peer runs the candidate kernel. This saves four runner jobs and
 keeps all four profiles under the All builds gate.
 
+The ARM and m68k native QEMU jobs also run the external AES desktop
+and VDI/CDIS scanout profiles. The m68k lane retains both the stack
+and fastcall CDIS kernel configurations and the OrthoTOS accessory
+checks with both userspace ABIs. Each profile starts from a clean
+config, publishes its own log and config, and reports a separate
+verdict. This saves five more runner jobs and puts the five profiles
+under the All builds gate.
+
 The extended Build tier runs the Hatari B2 IRQ matrix nightly and on
 manual dispatch. It retains the explicit IRQ refusal probe on Falcon
 68030, and the retained IRQ, register/FPU and exact-child probes on
