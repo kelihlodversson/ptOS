@@ -23,6 +23,8 @@ mkdir -p "$out"
 run_profile() {
     git show -s --format='source %H%nparents %P' HEAD
     make distclean >/dev/null
+    # Kbuild's distclean leaves nested build directories such as the OrthoTOS CMake tree.
+    rm -rf -- obj
     make "${defconfig}_defconfig"
 
     if [ "$profile" = desktop ]; then

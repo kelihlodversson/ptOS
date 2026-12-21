@@ -609,7 +609,8 @@ jobs:
   native-preemption:
     name: Native timer preemption ${{ matrix.machine }} ${{ matrix.fs }}
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ matrix.arch == 'arm' && 40 || 60 }}
+    # Leave room for sequential IRQ, XFS and graphics deadlines, setup and artifact uploads.
+    timeout-minutes: ${{ matrix.arch == 'm68k' && 180 || matrix.arch == 'arm' && 130 || 60 }}
     strategy:
       fail-fast: false
       matrix:
