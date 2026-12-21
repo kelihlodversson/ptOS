@@ -30,8 +30,14 @@ On virt m68k, the same runner executes two separately logged builds: the
 shared-Pexec/staging timer profile and the standard descriptor profile.
 Their effective configurations differ, so both boots remain. This removes
 three runner jobs and two full-suite boots across the three architectures.
-The native B2 IRQ, dedicated exec-staging and shared-Pexec jobs remain
-during the profile audit.
+The same three QEMU jobs also run the existing Pexec staging profiles as
+clean builds with separate logs and effective configurations. Each case
+retains the image-policy and private-snapshot probes. The m68k staging
+case retains the Fpoll provider fixture alongside shared-VM Pexec. The
+staging builds remove three runner jobs while retaining all three boots.
+The All builds gate requires success from the combined QEMU jobs. The
+native B2 IRQ and dedicated shared-Pexec jobs remain during the profile
+audit.
 
 The job counts, retired target names and timings below document past audits.
 
