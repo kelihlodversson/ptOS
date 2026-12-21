@@ -2,6 +2,8 @@
 """Execute the production native-lane configuration, including refusal gates."""
 from pathlib import Path
 import os
+import subprocess
+import sys
 import tempfile
 import kconfiglib
 
@@ -55,3 +57,17 @@ with tempfile.TemporaryDirectory(prefix='ptos-amiberry-config-') as directory:
         if preempt and (preset == 'amiga-aspace' or fastcall):
             assert configured.syms['CONF_WITH_CALLBACK_FPU_TEST'].str_value == 'y'
 print('Amiberry cooperative, deferred IRQ and timer test profiles: PASS (configuration only)')
+
+# CLI CPU choices also constrain standalone owned copy-back requests.
+for cpu in ('68020', '68030', '68040', '68060'):
+    result = subprocess.run(
+        [sys.executable, 'tools/run-amiberry-tests.py', '--rom', 'unused',
+         '--disk', 'unused', '--amiberry', '/no-such-amiberry',
+         '--cpu', cpu, '--irq-capture-state', '0x1000',
+         '--require-managed-threads', '--require-owned-irq-copy'],
+        capture_output=True, text=True)
+    if cpu == '68020':
+        assert result.returncode == 2 and 'invalid choice' in result.stderr
+    else:
+        assert result.returncode == 1 and 'no emulator' in result.stderr
+print('Amiberry owned IRQ copy-back restricts CPU selection to 030/040/060: PASS')

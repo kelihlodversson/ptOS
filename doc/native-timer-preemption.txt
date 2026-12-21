@@ -9,9 +9,9 @@ only owners. This adds policy to the existing dispatcher and B2 return path.
 Capability and accounting
 --------------------------
 CONF_WITH_PREEMPTION is mandatory for higher-half 68030 ROM kernels,
-and for 68040 fastcall kernels, including custom production
-configurations. Private clone test builds can
-disable it to exercise the separate B2 IRQ transport. Other eligible profiles
+68040 fastcall kernels and the shared 68040/68060 Amiga ROM, including
+custom production configurations. Private test builds can disable it
+to exercise the separate B2 IRQ and saved-return transports. Other eligible profiles
 retain their existing configuration policy. The 68030 stack and fastcall
 ABIs use the same format-0 IRQ return and scheduler transaction as the 68040
 stack ABI, with 68030-specific PMMU and coprocessor state validation.
@@ -98,8 +98,7 @@ Runtime refusals and boundaries
 --------------------------------
 Existing restrictions remain: x32 TLS/XSAVE/AVX and unsupported control/GS
 phase; ARM Thumb/Jazelle/IT, FIQ and unsupported VFP/MMU state; m68k non-format0,
-060 delayed return and busy/pending/foreign FPU state. A 040 ROM
-booted on another CPU does not qualify that CPU. Callback frames, borrowed
+and busy/pending/foreign FPU state. Callback frames, borrowed
 nested launchers, owners/leaf/legacy IRQ scopes and arbitrary kernel frames
 never gain return authority. Ordinary IRQ return remains intact.
 
@@ -403,7 +402,7 @@ format-0 return and 68040 MMU/FPU binding for fastcall as for the stack
 ABI. The IRQ wrapper saves the interrupted registers before calling C
 and restores the complete supported FPU image after its last C call.
 The syscall saved-return configuration remains tied to its own ABI.
-The Amiga ROM also boots on 68060, which still uses ordinary IRQ return.
+The Amiga ROM also supports 68060 with its own FPU frame validation.
 
 The emulator matrix exercises 68040 fastcall on Falcon and TT and on Amiga
 with the internal FPU or without an FPU. The Amiga jobs exercise both cache
@@ -424,3 +423,31 @@ QEMU 10.0.13 passed all 30 suites and six shutdown checks on virt m68k
 fastcall, including the independent-root timer witnesses. The Atari
 and Amiga fastcall release ROMs fit in 512 KiB with 74,960 and 68,280
 bytes free, respectively. These runs were local emulator verification.
+
+68060 Amiga timer return (#1112)
+-------------------------------
+The shared higher-half Amiga ROM requires the timer policy on 68060.
+Both kernel ABIs use the existing format-0 IRQ return and 040/060
+MMU context switch. On a 68060 with an FPU, the complete snapshot
+preserves FP0–FP7, FPCR, FPSR and FPIAR along with the 12-byte FSAVE
+frame. Only the null and idle frame types qualify for a retained
+return. An exception frame is immediately restored by the capture
+helper and continues through ordinary IRQ return. The no-FPU path
+uses the same owned integer frame and MMU binding.
+
+Amiberry runs the stack and fastcall variants with caches off and on,
+with the internal FPU and with the FPU disabled. The timer witnesses
+check the detected CPU and FPU, distinct loader roots, register
+restoration after peer execution, wakeup, cancellation and ownership
+conservation. The FPU lanes also exercise typed callbacks.
+
+Local emulator record for 29f1b48dc
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Amiberry 2a622d2674c4114d3600c4cda004c857d4878bdf passed all 30 tests
+on the 68060 with its FPU, in both ABIs and both cache modes. The
+fastcall image passed the full 29-test suite with the FPU disabled in
+both cache modes. The stack image passed the focused managed PROCESS
+and THREAD suite with the FPU disabled in both cache modes. The same
+fastcall ROM passed all 30 tests on an emulated 68040 with its FPU.
+The release ROM fit in 512 KiB with 67,768 bytes free. These are local
+emulator results.

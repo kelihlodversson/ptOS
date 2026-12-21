@@ -74,8 +74,9 @@ if os.environ.get('IRQ_COPY_PROOF') == '1':
     k.syms['CONF_WITH_MFASTCALL'].set_value(2 if fastcall else 0)
     assert k.syms['CONF_WITH_MFASTCALL'].str_value == ('y' if fastcall else 'n')
     if os.environ.get('NATIVE_PREEMPT') != '1' and os.environ.get('IRQ_RESTART_TEST') != '1':
-        k.syms['CONF_WITH_PREEMPTION'].set_value(0)
         k.syms['CONF_WITH_FORK_RETURN_TEST'].set_value(2)
+        k.syms['CONF_WITH_PREEMPTION'].set_value(0)
+        assert k.syms['CONF_WITH_PREEMPTION'].str_value == 'n'
         assert k.syms['CONF_WITH_FORK_RETURN_TEST'].str_value == 'y'
         assert k.syms['CONF_WITH_SAVED_RETURN'].str_value == 'y'
 if os.environ.get('NATIVE_PREEMPT') == '1':
@@ -83,10 +84,14 @@ if os.environ.get('NATIVE_PREEMPT') == '1':
                  'CONF_WITH_PRIVATE_CLONE_TEST', 'CONF_WITH_PROCESS_FILES_TEST'):
         k.syms[name].set_value(2)
         assert k.syms[name].str_value == 'y', name
+    if not fastcall and k.syms['CONF_AMIGA_HIGHER_HALF_68040'].str_value == 'y':
+        k.syms['BUILD_LTO'].set_value(2)
+        assert k.syms['BUILD_LTO'].str_value == 'y'
     if ((k.syms['CONF_M68K_PREEMPT_030'].str_value == 'y' and
          os.environ.get('AMIBERRY_FPU') == '68882') or
-            (k.syms['CONF_M68K_PREEMPT_040_FASTCALL'].str_value == 'y' and
-             os.environ.get('AMIBERRY_FPU') == '68040')):
+            (k.syms['CONF_AMIGA_HIGHER_HALF_68040'].str_value == 'y' and
+             (os.environ.get('AMIBERRY_FPU') == '68060' or
+              (fastcall and os.environ.get('AMIBERRY_FPU') == '68040')))):
         for name in ('CONF_WITH_USER_CALLBACKS', 'CONF_WITH_CALLBACK_FPU_TEST'):
             k.syms[name].set_value(2)
             assert k.syms[name].str_value == 'y', name

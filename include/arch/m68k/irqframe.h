@@ -68,6 +68,9 @@ static inline BOOL m68k_irq_restart_model(ULONG model)
 #if CONF_M68K_PREEMPT_030 && CONF_WITH_PREEMPTION
     if (model==30) return TRUE;
 #endif
+#if CONF_AMIGA_HIGHER_HALF_68040 && CONF_WITH_PREEMPTION
+    if (model==60) return TRUE;
+#endif
 #if !CONF_WITH_MFASTCALL || (CONF_M68K_PREEMPT_040_FASTCALL && CONF_WITH_PREEMPTION)
     return model==40;
 #else
@@ -85,6 +88,13 @@ static inline BOOL m68k_irq_fpu_idle(const M68K_IRQ_BINDING *b, const struct fpu
     if (b->model==40)
         return (!f->frame[0] || f->frame[0]==0x40 || f->frame[0]==0x41) &&
             !f->frame[1] && !f->frame[2] && !f->frame[3];
+    if (b->model==60) {
+        unsigned i;
+        if (f->frame[2]==0x60) return TRUE;
+        for (i=0;i<12;i++)
+            if (f->frame[i]) return FALSE;
+        return TRUE;
+    }
     if (b->model==30) {
         /* Match the complete capture helper's 6888x version, size and
          * BIU no-pending-exception check. A zero version is a NULL frame. */
