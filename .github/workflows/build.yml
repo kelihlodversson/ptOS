@@ -718,37 +718,6 @@ jobs:
           FPOLL_PROVIDER_TEST: ${{ matrix.arch == 'm68k' && matrix.fs == 'xfs' && '1' || '0' }}
         run: tools/ci-regression.sh "${{ matrix.machine }}"
 
-  process-files:
-    name: PROCESS descriptors ${{ matrix.machine }} ${{ matrix.fs }}
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {arch: x86_64, machine: pc-x86_64, fs: xfs, qemu: qemu-system-x86 ovmf}
-          - {arch: arm, machine: virt-arm-aspace, fs: xfs, qemu: qemu-system-arm}
-          - {arch: m68k, machine: virt-m68k-aspace, fs: xfs, qemu: qemu-system-misc}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-      - uses: ./.github/actions/setup-toolchain
-        with:
-          arch: ${{ matrix.arch }}
-      - uses: ./.github/actions/apt-install
-        with:
-          packages: ${{ matrix.qemu }} dosfstools mtools fonts-dejavu-core fonts-inter fonts-tlwg-loma-otf fonts-liberation
-      - name: Install fontTools
-        run: python3 -m pip install fonttools
-      - name: Run real-trap descriptor ownership and complete regression/shutdown checks
-        env:
-          EXEC_REPLACEMENT_TEST: '1'
-          EXEC_HANDOFF_TEST: '1'
-          PROCESS_FILES_TEST: '1'
-          FPOLL_PROVIDER_TEST: ${{ matrix.arch != 'm68k' && matrix.fs == 'xfs' && '1' || '0' }}
-          REGRESSION_RAW_DISK: '1'
-        run: tools/ci-group.sh --names "${{ matrix.machine }}" tools/ci-regression.sh
-
   native-irq-restart:
     name: Native B2 IRQ restart ${{ matrix.machine }} ${{ matrix.fs }}
     runs-on: ubuntu-24.04
@@ -904,7 +873,7 @@ jobs:
   native-preemption:
     name: Native timer preemption ${{ matrix.machine }} ${{ matrix.fs }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: ${{ matrix.arch == 'm68k' && 60 || 40 }}
     strategy:
       fail-fast: false
       matrix:
@@ -924,24 +893,38 @@ jobs:
           packages: ${{ matrix.qemu }} dosfstools mtools fonts-dejavu-core fonts-inter fonts-tlwg-loma-otf fonts-liberation
       - name: Install fontTools
         run: python3 -m pip install fonttools
-      - name: Exercise production timer policy and retained USER returns
+      - name: Exercise timer preemption, executable replacement and PROCESS descriptors
+        id: standard
         env:
           EXEC_REPLACEMENT_TEST: '1'
           EXEC_HANDOFF_TEST: '1'
           PROCESS_FILES_TEST: '1'
           SHARED_VM_PEXEC: ${{ matrix.arch == 'm68k' && '1' || '0' }}
+          FPOLL_PROVIDER_TEST: ${{ matrix.arch != 'm68k' && '1' || '0' }}
           REGRESSION_RAW_DISK: '1'
         run: |
           set -o pipefail
           git show -s --format='source %H%nparents %P' HEAD | tee native-preemption.log
+          trap 'test ! -f obj/auto.conf || cp obj/auto.conf native-preemption-standard.conf' EXIT
           tools/ci-regression.sh "${{ matrix.machine }}" 2>&1 | tee -a native-preemption.log
+      - name: Exercise m68k PROCESS descriptors in the standard profile
+        if: ${{ !cancelled() && matrix.arch == 'm68k' && steps.standard.outcome != 'skipped' }}
+        env:
+          EXEC_REPLACEMENT_TEST: '1'
+          EXEC_HANDOFF_TEST: '1'
+          PROCESS_FILES_TEST: '1'
+          REGRESSION_RAW_DISK: '1'
+        run: |
+          set -o pipefail
+          git show -s --format='source %H%nparents %P' HEAD | tee native-preemption-descriptors.log
+          trap 'test ! -f obj/auto.conf || cp obj/auto.conf native-preemption-descriptors.conf' EXIT
+          tools/ci-regression.sh "${{ matrix.machine }}" 2>&1 | tee -a native-preemption-descriptors.log
       - name: Exercise eager x32 timer progress without fork test transports
         if: matrix.arch == 'x86_64'
         env:
           REGRESSION_RAW_DISK: '1'
         run: |
           set -o pipefail
-          cp obj/auto.conf native-preemption-standard.conf
           CONFIG_= python3 - <<'PY'
           import kconfiglib
           config = kconfiglib.Kconfig()
@@ -949,7 +932,7 @@ jobs:
           for name in ('CONF_WITH_DEMAND_PAGING', 'CONF_WITH_FORK_RETURN_TEST',
                        'CONF_WITH_PRIVATE_CLONE_TEST', 'CONF_WITH_PROCESS_FILES_TEST',
                        'CONF_WITH_EXEC_REPLACEMENT_TEST', 'CONF_WITH_EXEC_HANDOFF_TEST',
-                       'CONF_WITH_X86_64_MEMTEST'):
+                       'CONF_WITH_X86_64_MEMTEST', 'CONF_WITH_XFS_TEST'):
               config.syms[name].set_value(0)
               assert config.syms[name].str_value == 'n', name
           for name in ('CONF_WITH_SAVED_RETURN', 'CONF_WITH_FORK'):
@@ -959,11 +942,12 @@ jobs:
               assert config.syms[name].str_value == 'n', name
           config.write_config()
           PY
-          make -j2 all 2>&1 | tee native-preemption-eager.log
+          git show -s --format='source %H%nparents %P' HEAD | tee native-preemption-eager.log
+          trap 'test ! -f obj/auto.conf || cp obj/auto.conf native-preemption-eager.conf' EXIT
+          make -j2 all 2>&1 | tee -a native-preemption-eager.log
           tools/check-build-warnings.sh native-preemption-eager.log
           make test-dir 2>&1 | tee -a native-preemption-eager.log
           tools/run-regression-tests.sh pc-x86_64 2>&1 | tee -a native-preemption-eager.log
-          cp obj/auto.conf native-preemption-eager.conf
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -971,6 +955,7 @@ jobs:
           path: |
             native-preemption.log
             native-preemption-eager.log
+            native-preemption-descriptors.log
             native-preemption-*.conf
             obj/auto.conf
             obj/autoconf.h

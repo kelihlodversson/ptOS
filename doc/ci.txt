@@ -22,6 +22,17 @@ runner jobs require review of the distinct coverage, expanded job count,
 and expected time cost. This first tier change removes two ordinary PR
 runner jobs. The overall target requires further consolidation.
 
+The native QEMU timer lane also runs executable replacement and PROCESS
+descriptor tests. On ARM virt and x32, it enables the same Fpoll provider
+fixture as the former descriptor jobs and runs the shared suite once per
+architecture. The eager x32 sub-run restores its previous test settings.
+On virt m68k, the same runner executes two separately logged builds: the
+shared-Pexec/staging timer profile and the standard descriptor profile.
+Their effective configurations differ, so both boots remain. This removes
+three runner jobs and two full-suite boots across the three architectures.
+The native B2 IRQ, dedicated exec-staging and shared-Pexec jobs remain
+during the profile audit.
+
 The job counts, retired target names and timings below document past audits.
 
 The checks of a pull request
