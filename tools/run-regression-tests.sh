@@ -1156,10 +1156,6 @@ if grep -q '^#define CONF_WITH_EXEC_REPLACEMENT_TEST 1' "$top/obj/autoconf.h" &&
                 fi
             done
         fi
-        if grep -qx '#define CONF_WITH_SHARED_VM_PEXEC 1' "$top/obj/autoconf.h" &&
-           ! grep -aqF 'native ELF caller Pexec(5/7, 4/6/104/106) PRG startup and ownership: PASS' "$suite_log"; then
-            record "native ELF caller legacy Pexec" FAIL "missing staged PRG entry and ownership evidence"
-        fi
     fi
 fi
 

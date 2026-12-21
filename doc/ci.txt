@@ -26,18 +26,24 @@ The native QEMU timer lane also runs executable replacement and PROCESS
 descriptor tests. On ARM virt and x32, it enables the same Fpoll provider
 fixture as the former descriptor jobs and runs the shared suite once per
 architecture. The eager x32 sub-run restores its previous test settings.
-On virt m68k, the same runner executes two separately logged builds: the
-shared-Pexec/staging timer profile and the standard descriptor profile.
-Their effective configurations differ, so both boots remain. This removes
-three runner jobs and two full-suite boots across the three architectures.
-The same three QEMU jobs also run the existing Pexec staging profiles as
-clean builds with separate logs and effective configurations. Each case
-retains the image-policy and private-snapshot probes. The m68k staging
-case retains the Fpoll provider fixture alongside shared-VM Pexec. The
-staging builds remove three runner jobs while retaining all three boots.
-The All builds gate requires success from the combined QEMU jobs. The
-native B2 IRQ and dedicated shared-Pexec jobs remain during the profile
+On virt m68k, the standard timer run uses the staging configuration with
+image-policy, private-snapshot and Fpoll provider probes, and runs the
+OrthoTOS boot check. A separately logged descriptor run retains the base
+configuration without those additions. Combining the m68k staging and
+standard timer profiles saves a full-suite boot.
+ARM and x32 each retain a clean Pexec staging build with separate logs and
+effective configurations for the image-policy and private-snapshot probes.
+Moving the three staging profiles into the timer jobs removed three runner
+jobs. The All builds gate requires success from the combined QEMU jobs.
+The native B2 IRQ and dedicated shared-Pexec jobs remain during the profile
 audit.
+
+ParaTOS's OrthoTOS boot check owns the classic PRG command-tail, ARGV,
+basepage, relocation and staged load/GO matrix. The existing ptLibc
+Pexecve check owns C wrapper translation. The ptOS harness keeps the
+native Pexecve and clone contracts, including replacement and rollback,
+and representative PRG startup and shared/private GO checks on the
+actual kernel.
 
 The job counts, retired target names and timings below document past audits.
 

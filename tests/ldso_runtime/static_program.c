@@ -65,24 +65,10 @@ static int test_syscalls(const char *path)
     {
         char prg_path[] = "A:\\VEC.PRG";
         const char *const prg_env[] = {variable, "FLAG=", 0};
-        const char *const classic_argv[] = {"", "one", "two", 0};
 
         prg_path[0] = path[0];
-        {
-            const char *legacy_args[] = {"check-legacy-launches", path, 0};
-            status = pexecve(0, prg_path, legacy_args, prg_env);
-            if (status) return status;
-#if PTOS_TEST_EXEC_REPLACE
-            legacy_args[0] = "check-legacy-exec";
-            if (pexecve(0, prg_path, legacy_args, prg_env) != 78)
-                return 96;
-#endif
-        }
         status = pexecve(0, prg_path, argv, prg_env);
         if (status != 77)
-            return status < 0 ? 160 - status : status;
-        status = pexecve(0, prg_path, classic_argv, prg_env);
-        if (status != 78)
             return status < 0 ? 160 - status : status;
         /* The empty envp string terminates a classic PRG environment.
          * OrthoTOS rejects it after startup and exits before entering VEC.PRG. */
@@ -140,7 +126,7 @@ int app_main(uint32_t argc, const char **argv, const char **envp, uintptr_t fina
 {
     const uint32_t *aux, *headers, *basepage;
     uint32_t phdr = 0, phent = 0, phnum = 0, entry = 0, base = 1, pd = 0, execfn = 0, bias = 0;
-    unsigned int i, envc = 3;
+    unsigned int i;
 
     if (argc == 2 && equal(argv[0], "check-syscalls"))
         return test_syscalls(argv[1]);
@@ -153,21 +139,12 @@ int app_main(uint32_t argc, const char **argv, const char **envp, uintptr_t fina
     if (bss || finalizer || (argc != 4 && argc != 5) || argv[argc] ||
         argv[1][0] || !equal(argv[2], "two words") || !equal(argv[3], "literal\"quote"))
         return 81;
-    if (equal(argv[0], "custom name")) {
-        if (!envp[1] || envp[1][0])
-            return 82;
-#if defined(__m68k__)
-    } else if (equal(argv[0], "legacy name") ||
-               (argv[0][0] >= 'A' && argv[0][0] <= 'Z' && equal(argv[0] + 1, ":\\STKVEC.ELF"))) {
-        envc = 2;
-#endif
-    } else {
+    if (!equal(argv[0], "custom name"))
         return 81;
-    }
-    if (!envp[0] || !envp[envc - 1] || envp[envc] ||
-        !equal(envp[0], "KEY=two words") || !equal(envp[envc - 1], "FLAG="))
+    if (!envp[0] || !envp[1] || envp[1][0] || !envp[2] || envp[3] ||
+        !equal(envp[0], "KEY=two words") || !equal(envp[2], "FLAG="))
         return 82;
-    for (aux = (const uint32_t *)(envp + envc + 1), i = 0; i < 20 && *aux; aux += 2, i++) {
+    for (aux = (const uint32_t *)(envp + 4), i = 0; i < 20 && *aux; aux += 2, i++) {
         switch (aux[0]) {
         case 3: phdr = aux[1]; break;
         case 4: phent = aux[1]; break;

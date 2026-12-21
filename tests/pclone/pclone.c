@@ -2387,7 +2387,7 @@ void pclone_run_managed_tests(void)
 #endif
 #if defined(TEST_WITH_EXEC_REPLACEMENT_TEST) && defined(__mc68000__) && \
     defined(TEST_HAS_PRG_FIXTURES) && defined(TEST_WITH_ELF_LOADER) && \
-    (defined(TEST_WITH_FORK) || defined(TEST_WITH_SHARED_VM_PEXEC))
+    defined(TEST_WITH_FORK)
 static void exec200_acceptance_case(const char *source,const char *tail,const char *description)
 {
     long result;
@@ -2587,11 +2587,6 @@ void test_pclone(void)
         ptest_log_flush();
         exec200_acceptance_case("EXEC200.TOS","\001V","native Pvfork Pexec(200) PRG to ELF");
         exec200_acceptance_case("EXEC200B.TOS","\001V","native Pvfork Pexec(200) ELF to PRG");
-#endif
-#if defined(TEST_WITH_SHARED_VM_PEXEC)
-        ptest_log_flush();
-        exec200_acceptance_case("EXEC200B.TOS","\001L",
-                                "native ELF caller Pexec(5/7, 4/6/104/106) PRG startup and ownership");
 #endif
 #endif
 #endif
