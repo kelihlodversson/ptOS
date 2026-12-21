@@ -28,8 +28,8 @@ fixture as the former descriptor jobs and runs the shared suite once per
 architecture. The eager x32 sub-run restores its previous test settings.
 On virt m68k, the standard timer run uses the staging configuration with
 image-policy, private-snapshot and Fpoll provider probes. A separately
-logged descriptor run retains the base
-configuration without those additions. Combining the m68k staging and
+logged descriptor run retains the base configuration without those
+additions. Combining the m68k staging and
 standard timer profiles saves a full-suite boot.
 ARM and x32 each retain a clean Pexec staging build with separate logs and
 effective configurations for the image-policy and private-snapshot probes.
@@ -41,8 +41,8 @@ x32, ARM and m68k. The B2 profile enables mmap and retained IRQ probes
 while the standard timer profile keeps its normal CUIS wait coverage.
 This removes three more runner jobs without removing a boot. A B2
 failure now also fails the All builds gate through the native QEMU job.
-The m68k standard profile runs image-policy rollback, private snapshots and the shutdown checks
-from the former shared-Pexec job. It publishes the source revision, full
+The m68k standard profile runs image-policy rollback, private snapshots
+and the shutdown checks from the former shared-Pexec job. It publishes the source revision, full
 log and both the generated and Kconfig configurations before starting
 the B2 build. This removes one runner job and a regression boot. All
 builds requires the combined lane.
@@ -68,8 +68,8 @@ keeps all four profiles under the All builds gate.
 The ARM and m68k native QEMU jobs also run the external AES desktop
 and VDI/CDIS scanout profiles. The m68k lane retains both the stack
 and fastcall CDIS kernel configurations. ParaTOS CI covers the
-classic EmuDesk accessory with both userspace ABIs. Each profile starts from a clean
-config, publishes its own log and config, and reports a separate
+classic EmuDesk accessory with both userspace ABIs. Each profile starts
+from a clean config, publishes its own log and config, and reports a separate
 verdict. This saves five more runner jobs and puts the five profiles
 under the All builds gate.
 
@@ -95,10 +95,13 @@ Amiberry on a candidate branch to qualify these extra FPU or B2 paths.
 ParaTOS's OrthoTOS boot check owns classic PRG command tails, ARGV,
 basepages, relocation, environment conversion and the staged load/GO
 matrix. The existing ptLibc Pexecve check owns C wrapper translation.
-The ptOS harness checks native Pexecve and clone contracts, including
-replacement and rollback. The m68k regression disk still includes OrthoTOS
-for the PRG legs of the mixed ELF/PRG Pexecve and Pvfork launch sequences,
-and for the existing PRG startup probes in the main regression suite (#1261).
+ParaTOS also checks successful replacements involving a classic PRG and
+public Pvfork in both directions between ELF and PRG. The ptOS harness
+uses native ELF programs for executable replacement and checks same-PROCESS
+identity, root turnover, rollback, inherited descriptors, credentials,
+retained IRQ retirement and exact-child Pvfork release and reap. Its regression
+disk boots without OrthoTOS. The independently staged executable-handler probes
+still verify the kernel's interpreter dispatch and argument forwarding (#1261).
 
 The job counts, retired target names and timings below document past audits.
 

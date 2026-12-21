@@ -1,4 +1,4 @@
-/* The ELF or PRG replacement image of the Pexec(200) acceptance test (#970). It runs
+/* The ELF replacement image of the Pexec(200) acceptance test (#970). It runs
  * in the subject's PROCESS (exec200_check.h lists what it verifies).
  * Generation 1 replaces itself once more: after the runner has observed the
  * commit when the subject is an anchor (a nested subject's runner is blocked
@@ -32,10 +32,6 @@ static void verify_irq_replacement(void)
 }
 #endif
 
-#ifndef EXEC200_IMAGE_NAME
-#define EXEC200_IMAGE_NAME "EXEC200B.TOS"
-#endif
-
 int main(int argc, char **argv)
 {
     const char *argument = test_entry_argument(argc, argv);
@@ -56,12 +52,6 @@ int main(int argc, char **argv)
         Pterm(72);
     }
 #endif
-#if defined(EXEC200_VFORK_CASE) && !defined(EXEC200_PRG)
-    if (!strcmp(argument, "V")) {
-        exec200_vfork_source("EXEC200P.TOS");
-        return 0;
-    }
-#endif
     exec200_verify("image", argument, &t);
 #ifdef EXEC200_VFORK_CASE
     if (t.nested==EXEC200_VFORK_CASE) {
@@ -76,14 +66,7 @@ int main(int argc, char **argv)
     }
 #endif
 #ifdef __mc68000__
-#if defined(TEST_HAS_PRG_FIXTURES) && defined(EXEC200_PRG)
-    if (t.generation == 1) (void)Cconws("native Pexec(200) PRG to PRG: PASS\r\n");
-#else
-#ifdef TEST_HAS_PRG_FIXTURES
-    if (t.generation == 1) (void)Cconws("native Pexec(200) PRG to ELF: PASS\r\n");
-#endif
     if (t.generation == 2) (void)Cconws("native Pexec(200) ELF to ELF: PASS\r\n");
-#endif
 #endif
     if (t.generation == 1) {
 #if defined(TEST_WITH_IRQ_RESTART) && defined(TEST_WITH_PRIVATE_CLONE_TEST)
@@ -98,7 +81,7 @@ int main(int argc, char **argv)
         while (!t.nested && gemdos_fsfirst("GO970.TMP", 0)) (void)Syield();
         /* Leave a multi-match search open on the default DTA. */
         if (gemdos_fsfirst("*.TOS", 0)) exec200_fail("image", "open search", 0);
-        result = exec200_next(EXEC200_IMAGE_NAME, 0, &t, 0);   /* inherits this environment */
+        result = exec200_next(EXEC200_TARGET, 0, &t, 0);   /* inherits this environment */
         exec200_fail("image", "second Pexec(200) returned", result);
     }
     if (t.generation != 2) exec200_fail("image", "unexpected generation", (long)t.generation);

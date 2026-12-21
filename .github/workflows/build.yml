@@ -628,7 +628,7 @@ jobs:
           arch: ${{ matrix.arch }}
       - uses: ./.github/actions/apt-install
         with:
-          packages: ${{ matrix.qemu }} dosfstools mtools e2fsprogs ${{ matrix.arch != 'x86_64' && 'cmake' || '' }} fonts-dejavu-core fonts-inter fonts-tlwg-loma-otf fonts-liberation
+          packages: ${{ matrix.qemu }} dosfstools mtools e2fsprogs fonts-dejavu-core fonts-inter fonts-tlwg-loma-otf fonts-liberation
       - name: Install fontTools
         run: python3 -m pip install fonttools
       - name: Exercise timer preemption, executable replacement and PROCESS descriptors

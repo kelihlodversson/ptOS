@@ -1131,24 +1131,12 @@ fi
 
 if grep -q '^#define CONF_WITH_EXEC_REPLACEMENT_TEST 1' "$top/obj/autoconf.h" &&
    grep -q '^#define ARCH_M68K 1' "$top/obj/autoconf.h"; then
-    if grep -qs '^BUILD_TOOLCHAIN_ELF=y' "$top/.config"; then
-        set -- 'ELF to ELF'
-    else
-        set -- 'PRG to PRG' 'PRG to ELF' 'ELF to ELF' 'ELF to PRG'
+    if ! grep -aqF 'native Pexec(200) ELF to ELF: PASS' "$suite_log"; then
+        record "native Pexec(200) ELF to ELF" FAIL "missing native replacement and startup ABI evidence"
     fi
-    for formats do
-        if ! grep -aqF "native Pexec(200) $formats: PASS" "$suite_log"; then
-            record "native Pexec(200) $formats" FAIL "missing native replacement and startup ABI evidence"
-        fi
-    done
-    if ! grep -qs '^BUILD_TOOLCHAIN_ELF=y' "$top/.config"; then
-        if grep -qx '#define CONF_WITH_FORK 1' "$top/obj/autoconf.h"; then
-            for formats in 'PRG to ELF' 'ELF to PRG'; do
-                if ! grep -aqF "native Pvfork Pexec(200) $formats: PASS" "$suite_log"; then
-                    record "native Pvfork Pexec(200) $formats" FAIL "missing exact-child release at committed replacement"
-                fi
-            done
-        fi
+    if grep -qx '#define CONF_WITH_FORK 1' "$top/obj/autoconf.h" &&
+       ! grep -aqF 'native Pvfork Pexec(200) ELF to ELF: PASS' "$suite_log"; then
+        record "native Pvfork Pexec(200) ELF to ELF" FAIL "missing exact-child release at committed replacement"
     fi
 fi
 
