@@ -69,7 +69,8 @@ if os.environ.get('IRQ_COPY_PROOF') == '1':
         fastcall = os.environ.get('TIMER_STACK_ABI') != '1'
     else:
         assert k.syms['CONF_AMIGA_HIGHER_HALF_68040'].str_value == 'y'
-        fastcall = False
+        fastcall = (os.environ.get('NATIVE_PREEMPT') == '1' and
+                    os.environ.get('TIMER_STACK_ABI') == '0')
     k.syms['CONF_WITH_MFASTCALL'].set_value(2 if fastcall else 0)
     assert k.syms['CONF_WITH_MFASTCALL'].str_value == ('y' if fastcall else 'n')
     if os.environ.get('NATIVE_PREEMPT') != '1' and os.environ.get('IRQ_RESTART_TEST') != '1':
@@ -82,8 +83,10 @@ if os.environ.get('NATIVE_PREEMPT') == '1':
                  'CONF_WITH_PRIVATE_CLONE_TEST', 'CONF_WITH_PROCESS_FILES_TEST'):
         k.syms[name].set_value(2)
         assert k.syms[name].str_value == 'y', name
-    if (k.syms['CONF_M68K_PREEMPT_030'].str_value == 'y' and
-            os.environ.get('AMIBERRY_FPU') == '68882'):
+    if ((k.syms['CONF_M68K_PREEMPT_030'].str_value == 'y' and
+         os.environ.get('AMIBERRY_FPU') == '68882') or
+            (k.syms['CONF_M68K_PREEMPT_040_FASTCALL'].str_value == 'y' and
+             os.environ.get('AMIBERRY_FPU') == '68040')):
         for name in ('CONF_WITH_USER_CALLBACKS', 'CONF_WITH_CALLBACK_FPU_TEST'):
             k.syms[name].set_value(2)
             assert k.syms[name].str_value == 'y', name

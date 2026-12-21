@@ -107,21 +107,24 @@ config CONF_PCLONE_ENTRY_ALIGNMENT
     default 2
 
 config CONF_WITH_PREEMPTION
-    bool "Timer preemption of supported native USER continuations" if !CONF_M68K_PREEMPT_030 || CONF_WITH_PRIVATE_CLONE_TEST
-    depends on ARCH_X86_64 || (ARCH_ARM && CPU_ARMV7) || CONF_M68K_PREEMPT_030 || (ARCH_M68K_CLASSIC && !CONF_WITH_MFASTCALL && (MACHINE_VIRT_M68K || CONF_M68K_ROM_WINDOW_040))
+    bool "Timer preemption of supported native USER continuations" if !(CONF_M68K_PREEMPT_030 || CONF_M68K_PREEMPT_040_FASTCALL) || CONF_WITH_PRIVATE_CLONE_TEST
+    depends on ARCH_X86_64 || (ARCH_ARM && CPU_ARMV7) || CONF_M68K_PREEMPT_030 || CONF_M68K_PREEMPT_040_FASTCALL || (ARCH_M68K_CLASSIC && !CONF_WITH_MFASTCALL && (MACHINE_VIRT_M68K || CONF_M68K_ROM_WINDOW_040))
     default y
     help
       Phase C: a 20 ms quantum on the existing 200 Hz system timer, using
       the ordinary scheduler and retained hardware IRQ return transaction.
       Kernel, callback and nested launcher interruptions only defer work.
       Supported profiles are x32 without TLS/XSAVE, ARMv7 A32/D32, the
-      68040 stack ABI, and both higher-half 68030 ABIs. The m68k IRQ path
+      68040 stack and fastcall ABIs, and both higher-half 68030 ROM ABIs. The m68k IRQ path
       requires a format-0 frame, supported MMU controls and a null or idle
       FPU state. A 040 ROM booted on a 060 still runs cooperatively.
-      Only private test builds can disable 68030 timer preemption.
+      Only private test builds can disable the 68030 and 68040 fastcall profiles.
 
 config CONF_M68K_PREEMPT_030
     def_bool ARCH_M68K_CLASSIC && CONF_M68K_ROM_WINDOW && !CONF_M68K_ROM_WINDOW_040 && CONF_WITH_PROCESS_ASPACES
+
+config CONF_M68K_PREEMPT_040_FASTCALL
+    def_bool ARCH_M68K_CLASSIC && (MACHINE_VIRT_M68K || CONF_M68K_ROM_WINDOW_040) && CONF_WITH_MFASTCALL
 
 config CONF_WITH_IRQ_RESTART
     def_bool CONF_WITH_IRQ_RESTART_TEST || CONF_WITH_PREEMPTION

@@ -870,6 +870,7 @@ jobs:
       matrix:
         include:
           - {cpu: '68040', fpu: internal, abi: stack}
+          - {cpu: '68040', fpu: internal, abi: fastcall}
           - {cpu: '68030', fpu: none, abi: stack}
           - {cpu: '68030', fpu: '68881', abi: stack}
           - {cpu: '68030', fpu: '68882', abi: stack}

@@ -45,7 +45,7 @@ for preset in presets:
     can_fork = on('ARCH_X86_64') or on('CPU_ARMV7') or (
         on('ARCH_M68K_CLASSIC') and not on('CONF_WITH_MFASTCALL') and
         not on('CONF_M68K_ROM_WINDOW'))
-    can_preempt = on('ARCH_X86_64') or on('CPU_ARMV7') or on('CONF_M68K_PREEMPT_030') or (
+    can_preempt = on('ARCH_X86_64') or on('CPU_ARMV7') or on('CONF_M68K_PREEMPT_030') or on('CONF_M68K_PREEMPT_040_FASTCALL') or (
         on('ARCH_M68K_CLASSIC') and not on('CONF_WITH_MFASTCALL') and
         (on('MACHINE_VIRT_M68K') or on('CONF_M68K_ROM_WINDOW_040')))
     try:
@@ -89,12 +89,13 @@ with tempfile.TemporaryDirectory() as temp:
     for path in files:
         path.unlink()
 
-    # Old and custom production 68030 configs cannot opt out, on either ABI.
-    for preset in ('falcon-aspace', 'amiga-aspace'):
+    # Production 68030 and 68040 fastcall ROMs ignore an old opt-out.
+    for preset, abis in (('falcon-aspace', ('y', 'n')), ('amiga-aspace', ('y', 'n')),
+                         ('falcon-aspace040', ('y',)), ('amiga-aspace040', ('y',))):
         source = Path(f'configs/{preset}_defconfig').read_text()
         source = '\n'.join(line for line in source.splitlines()
                            if not line.startswith('CONF_WITH_MFASTCALL='))
-        for fastcall in ('y', 'n'):
+        for fastcall in abis:
             old.write_text(source + f'\nCONF_WITH_MFASTCALL={fastcall}\n'
                            '# CONF_WITH_PREEMPTION is not set\n')
             subprocess.run(generate, check=True, capture_output=True)
@@ -123,11 +124,16 @@ config.syms['CONF_WITH_PREEMPTION'].set_value(0)
 config.syms['CONF_WITH_IRQ_RESTART_TEST'].set_value(2)
 expect(config, PREEMPTION=False, IRQ_RESTART_TEST=True, IRQ_RESTART=True)
 
+config = load('configs/virt-m68k-aspace_defconfig')
+config.syms['CONF_WITH_MFASTCALL'].set_value(2)
+config.syms['CONF_WITH_PREEMPTION'].set_value(0)
+expect(config, PREEMPTION=True, IRQ_RESTART=True, FORK=False, SAVED_RETURN=False)
+
 for preset in ('falcon-aspace040', 'amiga-aspace040'):
     config = load(f'configs/{preset}_defconfig')
     config.syms['CONF_WITH_MFASTCALL'].set_value(0)
     expect(config, PREEMPTION=True, PRIVATE_CLONE=True, FORK=False)
     config.syms['CONF_WITH_MFASTCALL'].set_value(2)
-    expect(config, PREEMPTION=False, PRIVATE_CLONE=True, FORK=False)
+    expect(config, PREEMPTION=True, PRIVATE_CLONE=True, FORK=False, SAVED_RETURN=False)
 
 print(f'{len(presets)} defconfigs and native policy, loader, eager/ROM and refusal variants: PASS')

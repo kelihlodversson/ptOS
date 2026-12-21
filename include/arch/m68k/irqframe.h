@@ -68,11 +68,11 @@ static inline BOOL m68k_irq_restart_model(ULONG model)
 #if CONF_M68K_PREEMPT_030 && CONF_WITH_PREEMPTION
     if (model==30) return TRUE;
 #endif
-#if CONF_WITH_MFASTCALL
+#if !CONF_WITH_MFASTCALL || (CONF_M68K_PREEMPT_040_FASTCALL && CONF_WITH_PREEMPTION)
+    return model==40;
+#else
     (void)model;
     return FALSE;
-#else
-    return model==40;
 #endif
 }
 
