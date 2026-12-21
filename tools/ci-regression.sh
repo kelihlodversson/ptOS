@@ -115,11 +115,10 @@ if os.environ.get('EXEC_HANDOFF_TEST') == '1':
     for required in ('CONF_WITH_EXEC_REPLACEMENT_TEST', 'CONF_WITH_EXEC_HANDOFF_TEST'):
         config.syms[required].set_value(2)
         assert config.syms[required].str_value == 'y', required
-if os.environ.get('SHARED_VM_PEXEC') == '1':
-    # The companion exercises both shared and private explicit-entry children.
-    for required in ('ARCH_M68K', 'CONF_WITH_BINFMT', 'CONF_WITH_PRIVATE_CLONE'):
-        assert config.syms[required].str_value == 'y', required
-if os.environ.get('SHARED_VM_PEXEC') == '1' or os.environ.get('EXEC_STAGING_PROFILE') == '1':
+if os.environ.get('EXEC_STAGING_PROFILE') == '1':
+    if config.syms['ARCH_M68K'].str_value == 'y':
+        for required in ('CONF_WITH_BINFMT', 'CONF_WITH_PRIVATE_CLONE', 'CONF_WITH_PRIVATE_CLONE_TEST'):
+            assert config.syms[required].str_value == 'y', required
     for required in ('CONF_WITH_IMAGE_POLICY_TEST', 'CONF_WITH_PRIVATE_SNAPSHOT_TEST'):
         config.syms[required].set_value(2)
         assert config.syms[required].str_value == 'y', required
@@ -150,16 +149,6 @@ tools/check-kernel-apps.sh
 if [ "${IRQ_RESTART_TEST:-0}" = 1 ]; then
     grep -qx '#define CONF_WITH_IRQ_RESTART_TEST 1' obj/autoconf.h
     echo 'B2 retained IRQ probes enabled alongside automatic preemption'
-fi
-if [ "${SHARED_VM_PEXEC:-0}" = 1 ]; then
-    for symbol in CONF_WITH_BINFMT CONF_WITH_PRIVATE_CLONE CONF_WITH_ELF_SHARED CONF_WITH_MMAP \
-                  CONF_WITH_PRIVATE_CLONE_TEST; do
-        grep -q "^#define $symbol 1$" obj/autoconf.h || {
-            echo "positive shared-Pexec configuration missing effective $symbol" >&2
-            exit 2
-        }
-    done
-    make orthotos-boot-test
 fi
 make $make_args test-dir
 

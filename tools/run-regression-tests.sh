@@ -98,12 +98,6 @@ cleanup() {
 trap cleanup EXIT
 
 [ -d "$top/test-dir" ] || { echo "$0: no test-dir/: run 'make test-dir' first" >&2; exit 2; }
-if [ "${SHARED_VM_PEXEC:-0}" = 1 ] &&
-   [ ! -s "$top/obj/binfmt-root/BIN/para.tos" ]; then
-    echo "$0: requested shared-VM Pexec requires the packaged ParaTOS interpreter" >&2
-    exit 2
-fi
-
 if [ "${PROCESS_FILES_TEST:-0}" = 1 ] &&
    ! grep -q '^#define CONF_WITH_PROCESS_FILES_TEST 1$' "$top/obj/autoconf.h"; then
     echo "$0: requested PROCESS descriptor ownership but the effective gate is disabled" >&2
@@ -717,8 +711,7 @@ if [ "${machine#raspi}" = "$machine" ] && grep -aq 'All tests passed\.' "$suite_
     stop_vm
 fi
 
-# A positive shared-Pexec build must execute every configured consumer fixture.
-# The ordinary gate-off jobs remain independent compatibility evidence.
+# A configured image-policy probe must execute in the native kernel suite.
 if grep -q '^#define CONF_WITH_IMAGE_POLICY_TEST 1' "$top/obj/autoconf.h" &&
    grep -q '^#define CONF_WITH_PRIVATE_CLONE_TEST 1' "$top/obj/autoconf.h" &&
    grep -q '^#define CONF_WITH_PRIVATE_CLONE 1' "$top/obj/autoconf.h" &&

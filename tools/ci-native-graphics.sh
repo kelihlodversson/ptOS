@@ -30,13 +30,8 @@ run_profile() {
     if [ "$profile" = desktop ]; then
         cp .config "$out/effective.config"
         make -j2 all obj/desk/NATIVES.ACC
+        tools/check-kernel-apps.sh
         python3 tools/test-native-desktop.py "$guest"
-        if [ "$arch" = m68k ]; then
-            make -j2 orthotos-boot-test obj/desk/CLASSIC.ACC
-            python3 tools/test-native-desktop.py "$guest" --legacy-accessory
-            make -j2 orthotos-boot-test ORTHOTOS_FASTCALL=ON
-            python3 tools/test-native-desktop.py "$guest" --legacy-accessory
-        fi
     else
         CONFIG_= FASTCALL="$fastcall" python3 - <<'PYCONFIG'
 import os

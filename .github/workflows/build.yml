@@ -638,9 +638,7 @@ jobs:
           EXEC_REPLACEMENT_TEST: '1'
           EXEC_HANDOFF_TEST: '1'
           PROCESS_FILES_TEST: '1'
-          # The m68k OrthoTOS integration profile also enables image-policy
-          # and private-snapshot probes.
-          SHARED_VM_PEXEC: ${{ matrix.arch == 'm68k' && '1' || '0' }}
+          EXEC_STAGING_PROFILE: ${{ matrix.arch == 'm68k' && '1' || '0' }}
           FPOLL_PROVIDER_TEST: '1'
           REGRESSION_RAW_DISK: '1'
         run: |
