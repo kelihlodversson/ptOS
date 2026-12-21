@@ -1,4 +1,4 @@
-/* Hardware format-0 user IRQ capture only. No saved-frame restore/dispatch. */
+/* Capture hardware format-0 USER IRQs and validate retained returns. */
 #include "emutos.h"
 #include "kthread_context.h"
 #include "ksched.h"
@@ -82,7 +82,7 @@ static void read_control(M68K_IRQ_BINDING *b)
         __asm__ volatile (".long 0x4e7a0007; move.l %%d0,%0" : "=m"(b->tt[3]) :: "d0", "memory");
     }
 }
-#if CONF_WITH_SAVED_RETURN
+#if CONF_WITH_SAVED_RETURN || CONF_WITH_PREEMPTION
 extern LONG m68k_fpu_save_complete(void *);
 extern void m68k_fpu_restore_complete(const void *);
 #endif
@@ -151,8 +151,8 @@ void m68k_capture_user_irq(const M68K_USER_IRQ_FRAME *frame)
     if (fputype) {
         /* Reuse the existing 030/040/060 backend and restore immediately.
          * FSAVE images remain opaque and model-tagged, not a new restore ABI. */
-#if CONF_WITH_SAVED_RETURN
-        if (mcpu==40) {
+#if CONF_WITH_SAVED_RETURN || CONF_WITH_PREEMPTION
+        if (m68k_irq_restart_model(mcpu)) {
             if (m68k_fpu_save_complete(&capture->fpu)!=E_OK) return;
             m68k_fpu_restore_complete(&capture->fpu);
             capture->complete_fpu=TRUE;
@@ -180,7 +180,7 @@ void m68k_capture_user_irq(const M68K_USER_IRQ_FRAME *frame)
         __asm__ volatile ("" ::: "memory");
         memcpy(destination,&capture->image,sizeof(*destination));
         __asm__ volatile ("move.l %0,%%usp" :: "a"((ULONG)0) : "memory");
-#if CONF_WITH_SAVED_RETURN
+#if CONF_WITH_SAVED_RETURN || CONF_WITH_PREEMPTION
         if (fputype) {
             m68k_fpu_init();
             m68k_fpu_restore_complete(&capture->fpu);
@@ -194,7 +194,7 @@ void m68k_capture_user_irq(const M68K_USER_IRQ_FRAME *frame)
 static BOOL restart_binding(KASPACE *space,M68K_USER_IRQ_FRAME *frame,M68K_IRQ_BINDING *b)
 {
     b->model=mcpu;b->fpu_type=fputype;
-    if (b->model!=40 || !m68k_irq_fpu_supported(b->model,b->fpu_type)) return FALSE;
+    if (!m68k_irq_restart_model(b->model) || !m68k_irq_fpu_supported(b->model,b->fpu_type)) return FALSE;
     b->root=aspace_hw_current();b->expected_root=aspace_root(kaspace_backend(space));
     b->frame_address=(uintptr_t)frame;
     read_control(b);

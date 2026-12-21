@@ -8,10 +8,12 @@ only owners. This adds policy to the existing dispatcher and B2 return path.
 
 Capability and accounting
 --------------------------
-CONF_WITH_PREEMPTION defaults on for eligible profiles and can be turned off. The initial
-profiles are x32, ARMv7-A A32/D32, and 68040 MMU format-0/stack ABI. It is not a
-claim for unsupported physical CPU/FPU/control states, SMP or arbitrary kernel
-preemption. #897 owns final release-default consolidation after acceptance.
+CONF_WITH_PREEMPTION is mandatory for higher-half 68030 ROM kernels,
+including custom production configurations. Private clone test builds can
+disable it to exercise the separate B2 IRQ transport. Other eligible profiles
+retain their existing configuration policy. The 68030 stack and fastcall
+ABIs use the same format-0 IRQ return and scheduler transaction as the 68040
+stack ABI, with 68030-specific PMMU and coprocessor state validation.
 CONF_WITH_IRQ_RESTART selects the existing backend transaction for this gate
 or the mutually exclusive B2 test transport. No private test selector is
 needed or enabled by production preemption.
@@ -95,7 +97,7 @@ Runtime refusals and boundaries
 --------------------------------
 Existing restrictions remain: x32 TLS/XSAVE/AVX and unsupported control/GS
 phase; ARM Thumb/Jazelle/IT, FIQ and unsupported VFP/MMU state; m68k non-format0,
-030/060 delayed return, fastcall and busy/pending/foreign FPU state. A 040 ROM
+060 delayed return, 040 fastcall and busy/pending/foreign FPU state. A 040 ROM
 booted on another CPU does not qualify that CPU. Callback frames, borrowed
 nested launchers, owners/leaf/legacy IRQ scopes and arbitrary kernel frames
 never gain return authority. Ordinary IRQ return remains intact.
@@ -154,7 +156,7 @@ exercise independent loader roots and shared-root PROCESS/THREAD handshakes;
 they do not enable public Pfork or advertise the private-clone positive tests.
 The kernel's existing private test counters remain available for exact resource
 observations. QEMU x32/ARM/040 additionally require public-Pfork private roots.
-The ordinary 030/040/060 and scheduler-disabled ROM coverage is unchanged.
+The separate B2 lanes continue to exercise gated IRQ return and refusal.
 
 Timer support now derives its internal saved-state helpers independently of
 the fork test transport/public Pfork. Selecting Phase C alone does not select
@@ -344,3 +346,51 @@ shared gate, then verifies exact PID/TID identity and once-only consumption.
 The private search continuation waits for the kernel to report orphaning
 before its first Fsnext. The descriptor test gates the first descriptor
 access, so child dispatch before the parent's close is harmless.
+
+Higher-half 68030 ROMs (#1112)
+-----------------------------
+Falcon and TT use falcon-aspace with the stack ABI. The Amiga release uses
+amiga-aspace with fastcall. The custom ROM tests also exercise the other
+calling convention with a 68882. Kconfig ignores a production request to
+disable the timer, including when reading an older configuration.
+
+Admission checks the format-0 frame on the execution's supervisor stack,
+the 68030 CRP descriptor and address, TC and disabled transparent
+translations. The retained return uses the existing root switch and cache
+flush backend. The FPU helper preserves FP0–FP7, FPCR, FPSR and FPIAR and
+reinstates the original FSAVE state. It accepts a null frame or the detected
+68881/68882 idle frame with no pending BIU exception. Busy or foreign frames
+take the ordinary IRQ return.
+
+The Hatari and Amiberry CI jobs record the source and parent revisions and
+preserve the effective configuration and guest verdicts. The 68030 lanes
+cover no FPU, 68881 and 68882. Coprocessor lanes use the pinned emulators'
+software FPU and require the detected FPU cookie and nonzero FPIAR. Amiberry
+runs with caches off and on. Both ROMs must fit 512 KiB. Timer evidence
+requires non-yielding PROCESS and THREAD progress, distinct loader roots
+with delayed register restoration, file-backed execution, wakeup, and
+suspended cancellation with exact retirement. The 68882 jobs also run the
+typed callback FPU regression.
+
+The private-search regression prepares writable pages in its own inherited
+libc state before using TAS on the ROM MMU path. The test still checks private
+search continuation, resource conservation and source-first orphan cleanup
+under the documented ROM restriction on replaying read-modify-write faults.
+
+Release qualification needs successful runs for the configured emulator
+matrix and a separate hardware record for each physical target tested.
+The remaining CPU and ABI qualification work is tracked in #1112.
+
+Local emulator record for the working tree of 4431485e7
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Hatari 23bc3060ebf0da348cc842e358c102ba88002b56 with the repository's PMOVE
+patch passed the full 68030 stack suites on Falcon and TT with 68882.
+Falcon also passed the focused timer probes with 68881 and without an FPU,
+and the fastcall timer and callback probes with 68882.
+
+Amiberry 2a622d2674c4114d3600c4cda004c857d4878bdf passed the full 68030
+fastcall suite with 68882 in both cache modes, and the full stack suite
+with 68882 and caches off. The focused fastcall probes passed without
+an FPU, with 68881, and with 68882 including the callback fixture with
+caches on. Release builds fit the Atari and Amiga 512 KiB ROMs with
+89,248 and 159,368 bytes free, respectively. These runs were local.

@@ -63,6 +63,19 @@ typedef struct {
     UWORD cpu;
     BOOL valid, complete_fpu;
 } M68K_USER_IRQ_CAPTURE;
+static inline BOOL m68k_irq_restart_model(ULONG model)
+{
+#if CONF_M68K_PREEMPT_030 && CONF_WITH_PREEMPTION
+    if (model==30) return TRUE;
+#endif
+#if CONF_WITH_MFASTCALL
+    (void)model;
+    return FALSE;
+#else
+    return model==40;
+#endif
+}
+
 /* Only proven null/idle headers qualify for the restricted copy-back proof.
  * FSAVE remains opaque; no guessed exception or busy-frame length is copied. */
 static inline BOOL m68k_irq_fpu_idle(const M68K_IRQ_BINDING *b, const struct fpuctx *f)
@@ -72,22 +85,25 @@ static inline BOOL m68k_irq_fpu_idle(const M68K_IRQ_BINDING *b, const struct fpu
     if (b->model==40)
         return (!f->frame[0] || f->frame[0]==0x40 || f->frame[0]==0x41) &&
             !f->frame[1] && !f->frame[2] && !f->frame[3];
-    /* 030/6888x pending BIU state and 060 exception-state restoration require
-     * separate native proof. Their diagnostic captures remain supported. */
+    if (b->model==30) {
+        /* Match the complete capture helper's 6888x version, size and
+         * BIU no-pending-exception check. A zero version is a NULL frame. */
+        if (!f->frame[0]) return TRUE;
+        if (f->frame[0]!=0x1f) return FALSE;
+        if (b->fpu_type==0x40000UL)
+            return f->frame[1]==0x18 && (f->frame[0x18]&8);
+        if (b->fpu_type==0x60000UL)
+            return f->frame[1]==0x38 && (f->frame[0x38]&8);
+    }
     return FALSE;
 }
 static inline BOOL m68k_irq_return_controls_valid(const M68K_IRQ_BINDING *b)
 {
-#if CONF_WITH_MFASTCALL
-    (void)b;
-    return FALSE;
-#else
     if (b->model==30)
         return b->tc==0x80c07760UL && b->roots[0]==0x7fff0003UL && b->roots[1]==b->root &&
             !(b->tt[0]&0x8000UL) && !(b->tt[1]&0x8000UL);
     return (b->model==40 || b->model==60) && b->tc==0x8000UL &&
         b->roots[0]==b->root && b->roots[1]==b->root;
-#endif
 }
 static inline BOOL m68k_irq_same_entry_valid(const M68K_USER_IRQ_CAPTURE *c,
     const M68K_USER_IRQ_FRAME *original, const M68K_IRQ_BINDING *b,
@@ -96,9 +112,7 @@ static inline BOOL m68k_irq_same_entry_valid(const M68K_USER_IRQ_CAPTURE *c,
     const M68K_IRQ_BINDING *s=&c->binding;
     const UBYTE *a=(const UBYTE *)&c->image,*o=(const UBYTE *)original;
     ULONG i;
-    /* The copied-return proof is qualified only on 040, including no-FPU.
-     * 030/060 control observations are preparation, not native copy-back proof. */
-    if (b->model!=40 || !c->valid || !execution || c->execution!=execution || !sequence || c->sequence!=sequence ||
+    if (!m68k_irq_restart_model(b->model) || !c->valid || !execution || c->execution!=execution || !sequence || c->sequence!=sequence ||
         c->tid!=tid || c->cpu!=cpu || b->frame_address!=(uintptr_t)original ||
         s->root!=b->root || s->expected_root!=b->expected_root || s->model!=b->model ||
         s->fpu_type!=b->fpu_type || s->tc!=b->tc || s->stack_base!=b->stack_base ||
@@ -176,7 +190,7 @@ extern volatile ULONG m68k_irq_test_state[4];
     jsr C_SYM(m68k_restart_user_irq)
     addq.l #4,sp
 #endif
-#if CONF_WITH_SAVED_RETURN
+#if CONF_WITH_SAVED_RETURN || CONF_WITH_PREEMPTION
     /* Restore FPU after the LAST C call, then only integer epilogue/RTE. */
     tst.l d0
     jeq .Lirq_restart_no_fpu\@

@@ -834,7 +834,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {cpu: '68030', config: falcon-aspace, image_type: TARGET_512, rom: ptos512k.img}
+          - {cpu: '68030', config: falcon-aspace, image_type: TARGET_1024, rom: ptos1024k.img}
           - {cpu: '68040', config: falcon-aspace040, image_type: TARGET_1024, rom: ptos1024k.img}
     steps:
       - uses: actions/checkout@v4
@@ -862,9 +862,18 @@ jobs:
           retention-days: 14
 
   hatari-preemption:
-    name: Native 68040 timer preemption on Hatari
+    name: Native ${{ matrix.cpu }} timer preemption on Hatari (${{ matrix.abi }}, ${{ matrix.fpu }})
     runs-on: ubuntu-26.04
     timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {cpu: '68040', fpu: internal, abi: stack}
+          - {cpu: '68030', fpu: none, abi: stack}
+          - {cpu: '68030', fpu: '68881', abi: stack}
+          - {cpu: '68030', fpu: '68882', abi: stack}
+          - {cpu: '68030', fpu: '68882', abi: fastcall}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -876,14 +885,17 @@ jobs:
       - uses: ./.github/actions/apt-install
         with:
           packages: dosfstools mtools
-      - name: Run production timer policy on Falcon and TT 040
+      - name: Run production timer policy on Falcon and TT
+        env:
+          HATARI_TIMER_FASTCALL: ${{ matrix.abi == 'fastcall' && '1' || '0' }}
+          HATARI_TIMER_FPU: ${{ matrix.cpu == '68030' && matrix.fpu || '' }}
         run: |
           git show -s --format='source %H%nparents %P' HEAD
-          tools/ci-hatari-preemption.sh
+          tools/ci-hatari-preemption.sh "${{ matrix.cpu }}"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: hatari-preemption-logs
+          name: hatari-preemption-${{ matrix.cpu }}-${{ matrix.abi }}-${{ matrix.fpu }}-logs
           path: |
             logs/*
             obj/auto.conf

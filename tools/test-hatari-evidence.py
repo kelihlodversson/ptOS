@@ -14,6 +14,7 @@ runner = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runner)
 markers = (
     'native m68k nonzero FPIAR: PASS',
+    'native m68k timer FPU cookie: 0x00080000',
     'native timer CPU-bound PROCESS/THREAD progress without Syield: PASS',
     'native timer file-backed executable progress without Syield: PASS',
     'native timer busy USER and blocked sleeper wake: PASS',

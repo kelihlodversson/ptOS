@@ -1,6 +1,32 @@
 /* #984: production private roots and search owners, no public fork ABI. */
+#if defined(TEST_NO_RMW_FAULTS)
+#include <mint/runtime_context.h>
+#endif
+
 static _DTA *search_a,*search_b;
 static char search_first[14],search_second[14],search_third[14];
+static void search_prepare_lock(void)
+{
+#if defined(TEST_NO_RMW_FAULTS)
+    extern char __bss_start[], _end[];
+    mint_runtime_context *context=mint_runtime_current(_base);
+    uintptr_t page=(uintptr_t)__bss_start;
+
+    /* libc places its search and generation locks in BSS when the process
+     * has no runtime override. Make each inherited BSS page writable before
+     * entering libc: the ROM MMU fault path cannot replay a first-touch TAS. */
+    while (page<(uintptr_t)_end) {
+        volatile unsigned char *first=(volatile unsigned char *)page;
+        *first=*first;
+        page=(page+4096)&~(uintptr_t)4095;
+    }
+    if (context) {
+        volatile unsigned char *lock=&context->searches.lock;
+        *lock=*lock;
+    }
+#endif
+}
+
 static void search_entry(void *argument)
 {
     const long *marker = argument;
@@ -10,6 +36,7 @@ static void search_entry(void *argument)
         for(attempt=0;attempt<2000 && Pgetppid()!=0;attempt++)(void)Syield();
         if(Pgetppid()!=0) { (void)Pterm(85);return; }
     }
+    search_prepare_lock();
     if((_DTA *)Fgetdta()!=search_a) bad=1;
     if(gemdos_fsnext() || strcmp(search_a->dta_name,search_second)) bad=2;
     if(gemdos_fsnext() || strcmp(search_a->dta_name,search_third) || gemdos_fsnext()!=-49L) bad=3;
@@ -45,6 +72,7 @@ static void test_process_search(void)
     long before[8],prepared[8];
     int i,mode,provider,stage;
     ptest_begin("trusted DTA and independent private search snapshots");
+    search_prepare_lock();
     search_b=(_DTA *)Malloc(sizeof(_DTA));
     ptest_assert_msg(stack>0 && storage>0 && search_b,"private search fixtures allocated");
     if(stack<=0 || storage<=0 || !search_b) {ptest_pass();return;}
@@ -81,6 +109,7 @@ static void test_process_search(void)
                     status=Pwaitpid(child,0,0);
                     ptest_assert_msg((status>>16)==child && (status&65535)==83,"child-first continuation and cleanup");
                 }
+                search_prepare_lock();
                 ptest_assert_msg(!gemdos_fsnext() && !strcmp(search_a->dta_name,search_second) &&
                                  !gemdos_fsnext() && !strcmp(search_a->dta_name,search_third) && gemdos_fsnext()==-49L,
                                  "parent independently advances its captured position");
@@ -124,6 +153,7 @@ static void test_process_search(void)
                     ptest_assert_msg(tries<5000,"orphan private descendant restores exact owners");
                     ptest_assert_msg(Fseek(0,search_marker,0)==0 && Fread(search_marker,1,&byte)==1 && byte=='P',
                                      "orphan private descendant resumes both searches");
+                    search_prepare_lock();
                     ptest_assert_msg(!gemdos_fsnext() && !strcmp(search_a->dta_name,search_second),"original search survives both descendant exits");
                 }
                 while(gemdos_fsnext()==0) { }
