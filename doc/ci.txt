@@ -43,9 +43,19 @@ manual dispatch. It retains the explicit IRQ refusal probe on Falcon
 68030, and the retained IRQ, register/FPU and exact-child probes on
 Falcon and TT 68040. This removes three runner jobs from ordinary PRs.
 The production timer-preemption matrix still runs on Falcon and TT for
-PRs, and the QEMU B2 and change-triggered Amiberry B2 coverage retain
-their existing triggers. To qualify changes to m68k IRQ return, FPU
-state or the Hatari harness, dispatch Build on the candidate branch.
+PRs, and the QEMU B2 matrix retains its existing triggers. To qualify
+changes to m68k IRQ return, FPU state or the Hatari harness, dispatch
+Build on the candidate branch.
+
+When the Amiberry path filter matches a PR, the workflow uses eight
+runner jobs: emulator setup, Amiga ROM boot and regression, and one
+production timer profile per stack/fastcall ABI on each of 68030, 68040
+and 68060. These profiles exercise the 68882 on 68030 and the CPU's
+integrated FPU on 68040 and 68060, each with caches off and on. The four
+FPU-less timer profiles, the 68881 fastcall profile and the four explicit
+B2 IRQ profiles run on matching pushes, weekly, and on manual dispatch.
+That tier retains all 17 jobs and their original assertions. Dispatch
+Amiberry on a candidate branch to qualify these extra FPU or B2 paths.
 
 ParaTOS's OrthoTOS boot check owns the classic PRG command-tail, ARGV,
 basepage, relocation and staged load/GO matrix. The existing ptLibc

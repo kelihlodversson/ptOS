@@ -295,9 +295,12 @@ native register and scheduler evidence.
 
 The pinned Hatari and Amiberry lanes run these IRQ proofs in ELF loader
 roots with ordinary shared PROCESS/THREAD peers. The Hatari matrix runs
-in scheduled and manually dispatched Build qualification. Ordinary PRs
-exercise production timer preemption on Falcon and TT and retain the
-native QEMU B2 matrix. The 040 stack ABI uses full format-0 RTE and requires
+in scheduled and manually dispatched Build qualification. The Amiberry
+B2 matrix runs on matching pushes, weekly, and on manual dispatch.
+PRs exercise production timer preemption on Falcon and TT and retain
+the native QEMU B2 matrix. Amiberry PRs selected by the path filter also
+exercise production timer preemption for each supported CPU and ABI pair.
+The 040 stack ABI uses full format-0 RTE and requires
 nonzero FPIAR in the actual B2 pattern. The 030/68882, 060/FPU060 and 040
 fastcall profiles require capture and ordinary return in the same refused
 attempt. Hatari requires a fresh disk log and the matching ROM's halt and

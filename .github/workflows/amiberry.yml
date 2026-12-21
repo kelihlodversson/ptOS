@@ -98,16 +98,11 @@ jobs:
         include:
           - {cpu: '68040', config: amiga-aspace040, fpu: '68040', abi: stack}
           - {cpu: '68040', config: amiga-aspace040, fpu: '68040', abi: fastcall}
-          - {cpu: '68040', config: amiga-aspace040, fpu: '0', abi: fastcall}
           - {cpu: '68060', config: amiga-aspace040, fpu: '68060', abi: fastcall}
-          - {cpu: '68060', config: amiga-aspace040, fpu: '0', abi: fastcall}
           - {cpu: '68060', config: amiga-aspace040, fpu: '68060', abi: stack}
-          - {cpu: '68060', config: amiga-aspace040, fpu: '0', abi: stack}
-          - {cpu: '68030', config: amiga-aspace, fpu: '0', abi: fastcall}
-          - {cpu: '68030', config: amiga-aspace, fpu: '68881', abi: fastcall}
           - {cpu: '68030', config: amiga-aspace, fpu: '68882', abi: fastcall}
           - {cpu: '68030', config: amiga-aspace, fpu: '68882', abi: stack}
-    steps:
+    steps: &amiga-preemption-steps
       - uses: actions/checkout@v4
         with:
           submodules: true
@@ -138,8 +133,26 @@ jobs:
             obj/auto.conf
           retention-days: 14
 
+  amiga-preemption-extended:
+    name: Native ${{ matrix.cpu }} timer preemption (${{ matrix.abi }}, FPU ${{ matrix.fpu }})
+    if: github.event_name != 'pull_request'
+    needs: amiberry
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {cpu: '68040', config: amiga-aspace040, fpu: '0', abi: fastcall}
+          - {cpu: '68060', config: amiga-aspace040, fpu: '0', abi: fastcall}
+          - {cpu: '68060', config: amiga-aspace040, fpu: '0', abi: stack}
+          - {cpu: '68030', config: amiga-aspace, fpu: '0', abi: fastcall}
+          - {cpu: '68030', config: amiga-aspace, fpu: '68881', abi: fastcall}
+    steps: *amiga-preemption-steps
+
   amiga-irq-restart:
     name: B2 IRQ ${{ matrix.cpu }} ${{ matrix.abi }} with FPU and caches
+    if: github.event_name != 'pull_request'
     needs: amiberry
     runs-on: ubuntu-26.04
     timeout-minutes: 45
