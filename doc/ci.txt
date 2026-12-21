@@ -8,8 +8,19 @@ the Falcon and TT ROMs, and Amiberry covers the 030 and 040/060 Amiga ROMs.
 The x32 jobs exercise UEFI boot and the userspace desktop. In the FAT
 interoperability job only, FreeMiNT boots with an older ST ROM built from
 pinned source. The ptOS peer uses the MMU kernel built from the change.
-On pull requests and manual runs, Hatari's 68030 and 68040 Falcon profiles
-run pBench's native libvdi drawing workloads and publish their timings.
+The extended tier runs the full native libvdi pBench workloads on Hatari
+68030 and 68040 Falcon profiles nightly and on manual dispatch. The two
+timing jobs publish their workload counts and timings. Ordinary PRs retain
+the ARM, m68k stack and m68k fastcall CDIS/VDI scene tests for routed input,
+scanout pixels, direct surface writes and console restoration. These smoke
+tests exercise correctness, while the extended tier retains the complete
+benchmark workload and its verdict.
+
+Ordinary PR CI targets 6–8 expanded runner jobs across all workflows,
+including aggregation (#1245). Extend an existing check first. Additional
+runner jobs require review of the distinct coverage, expanded job count,
+and expected time cost. This first tier change removes two ordinary PR
+runner jobs. The overall target requires further consolidation.
 
 The job counts, retired target names and timings below document past audits.
 
