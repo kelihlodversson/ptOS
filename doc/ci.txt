@@ -35,8 +35,17 @@ ARM and x32 each retain a clean Pexec staging build with separate logs and
 effective configurations for the image-policy and private-snapshot probes.
 Moving the three staging profiles into the timer jobs removed three runner
 jobs. The All builds gate requires success from the combined QEMU jobs.
-The native B2 IRQ and dedicated shared-Pexec jobs remain during the profile
-audit.
+The native QEMU B2 IRQ and dedicated shared-Pexec jobs remain during the
+profile audit.
+
+The extended Build tier runs the Hatari B2 IRQ matrix nightly and on
+manual dispatch. It retains the explicit IRQ refusal probe on Falcon
+68030, and the retained IRQ, register/FPU and exact-child probes on
+Falcon and TT 68040. This removes three runner jobs from ordinary PRs.
+The production timer-preemption matrix still runs on Falcon and TT for
+PRs, and the QEMU B2 and change-triggered Amiberry B2 coverage retain
+their existing triggers. To qualify changes to m68k IRQ return, FPU
+state or the Hatari harness, dispatch Build on the candidate branch.
 
 ParaTOS's OrthoTOS boot check owns the classic PRG command-tail, ARGV,
 basepage, relocation and staged load/GO matrix. The existing ptLibc

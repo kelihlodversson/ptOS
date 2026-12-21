@@ -729,6 +729,8 @@ jobs:
 
   hatari-irq-restart:
     name: Native B2 IRQ on Hatari ${{ matrix.mode }}
+    # Keep the explicit ROM IRQ qualification alongside ordinary timer coverage.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-26.04
     timeout-minutes: 40
     strategy:
