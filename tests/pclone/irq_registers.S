@@ -226,7 +226,12 @@ irq_expected_r14: .quad IRQ_GPR(14)
 irq_expected_r15: .quad IRQ_GPR(15)
 irq_mxcsr: .long IRQ_MXCSR
 irq_control: .short IRQ_FCW
-#elif defined(__arm__) && defined(__ARM_NEON)
+#elif defined(__arm__) && defined(__ARM_PCS_VFP)
+#ifdef __ARM_NEON
+#define IRQ_VFP_BYTES 256
+#else
+#define IRQ_VFP_BYTES 128
+#endif
         .text
         .arm
         .balign 4
@@ -234,7 +239,9 @@ irq_control: .short IRQ_FCW
 clone_irq_registers:
         push {r4-r12,lr}
         vpush {d0-d15}
+#ifdef __ARM_NEON
         vpush {d16-d31}
+#endif
         vmrs r0,fpscr
         sub sp,sp,#8
         str r0,[sp]
@@ -257,6 +264,7 @@ clone_irq_registers:
         vmov d13,r0,r0
         vmov d14,r0,r0
         vmov d15,r0,r0
+#ifdef __ARM_NEON
         vmov d16,r0,r0
         vmov d17,r0,r0
         vmov d18,r0,r0
@@ -273,6 +281,7 @@ clone_irq_registers:
         vmov d29,r0,r0
         vmov d30,r0,r0
         vmov d31,r0,r0
+#endif
         mov r2,r0
         mov r3,r0
         mov r4,r0
@@ -334,11 +343,13 @@ clone_irq_window_end:
         vmrs r0,fpscr
         cmp r0,#IRQ_FPSCR
         bne 2f
-        sub sp,sp,#256
+        sub sp,sp,#IRQ_VFP_BYTES
         mov r2,sp
         vstmia r2!,{d0-d15}
+#ifdef __ARM_NEON
         vstmia r2!,{d16-d31}
-        mov r1,#64
+#endif
+        mov r1,#(IRQ_VFP_BYTES/4)
         mov r2,sp
         ldr r3,=IRQ_WORD
 4:      ldr r0,[r2],#4
@@ -346,15 +357,17 @@ clone_irq_window_end:
         bne 5f
         subs r1,r1,#1
         bne 4b
-        add sp,sp,#256
+        add sp,sp,#IRQ_VFP_BYTES
         mov r0,#0
         b 3f
-5:      add sp,sp,#256
+5:      add sp,sp,#IRQ_VFP_BYTES
 2:      mov r0,#1
 3:      ldr r1,[sp]
         vmsr fpscr,r1
         add sp,sp,#8
+#ifdef __ARM_NEON
         vpop {d16-d31}
+#endif
         vpop {d0-d15}
         pop {r4-r12,pc}
         .ltorg

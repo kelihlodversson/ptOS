@@ -45,7 +45,7 @@ for preset in presets:
     can_fork = on('ARCH_X86_64') or on('CPU_ARMV7') or (
         on('ARCH_M68K_CLASSIC') and not on('CONF_WITH_MFASTCALL') and
         not on('CONF_M68K_ROM_WINDOW'))
-    can_preempt = on('ARCH_X86_64') or on('CPU_ARMV7') or on('CONF_M68K_PREEMPT_030') or on('CONF_M68K_PREEMPT_040_FASTCALL') or (
+    can_preempt = on('ARCH_X86_64') or on('CPU_ARMV7') or on('TARGET_RPI1') or on('CONF_M68K_PREEMPT_030') or on('CONF_M68K_PREEMPT_040_FASTCALL') or (
         on('ARCH_M68K_CLASSIC') and not on('CONF_WITH_MFASTCALL') and
         (on('MACHINE_VIRT_M68K') or on('CONF_M68K_ROM_WINDOW_040')))
     try:
@@ -113,6 +113,10 @@ with tempfile.TemporaryDirectory() as temp:
         result = subprocess.run(command, capture_output=True, text=True)
         assert result.returncode and 'MACHINE_FIREBEE' in result.stderr, result
         assert 'MACHINE_FIREBEE=y' in old.read_text() and not any(p.exists() for p in files)
+
+config = load('configs/rpi1_defconfig')
+config.syms['CONF_WITH_PREEMPTION'].set_value(0)
+expect(config, PREEMPTION=True, IRQ_RESTART=True, FORK=False, SAVED_RETURN=False)
 
 config = load('configs/virt-m68k-aspace_defconfig')
 assert 'CONF_WITH_PRG_LOADER' not in config.syms

@@ -9,8 +9,8 @@ only owners. This adds policy to the existing dispatcher and B2 return path.
 Capability and accounting
 --------------------------
 CONF_WITH_PREEMPTION is mandatory for higher-half 68030 ROM kernels,
-68040 fastcall kernels and the shared 68040/68060 Amiga ROM, including
-custom production configurations. Private test builds can disable it
+68040 fastcall kernels, the shared 68040/68060 Amiga ROM and the shared
+ARM1176 Raspberry Pi 1 / Zero kernel, including custom production configurations. Private test builds can disable it
 to exercise the separate B2 IRQ and saved-return transports. Other eligible profiles
 retain their existing configuration policy. The 68030 stack and fastcall
 ABIs use the same format-0 IRQ return and scheduler transaction as the 68040
@@ -451,3 +451,32 @@ and THREAD suite with the FPU disabled in both cache modes. The same
 fastcall ROM passed all 30 tests on an emulated 68040 with its FPU.
 The release ROM fit in 512 KiB with 67,768 bytes free. These are local
 emulator results.
+
+Raspberry Pi 1 and original Pi Zero (#1112)
+-----------------------------------------
+The rpi1 defconfig builds the shared ARM1176 kernel.img. Its native timer
+profile uses A32, the short-descriptor MMU and a 136-byte D16 VFP image.
+The 224-byte owned IRQ frame also retains the user and exception banked
+registers, interrupted PC and CPSR. It resumes through the same SVC stack
+and RFE transaction as D32, after the scheduler reinstates the execution's
+MMU root. ARMv6K CLREX clears exclusive reservations on dispatch and IRQ
+return. The validator requires an enabled FPU with no pending exception
+and continues to refuse ineligible frames. The kernel build requires the
+hard-float D16 frame when production preemption is enabled.
+
+The QEMU raspi0 and raspi1ap runs use the same rpi1 kernel and probe disk.
+Both require CPU-bound
+PROCESS and THREAD handoffs, independent loader roots with delayed
+D0-D15/FPSCR and integer-register restoration, guarded USER stack
+boundaries, exclusive monitor isolation, wakeup, cancellation and exact
+ownership conservation. The ARM1176 scope covers the IRQ-return ABI;
+public saved-syscall-return fork keeps its ARMv7 requirement.
+
+Local ARM1176 emulator record for the working tree of f2843dd78
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+QEMU 10.0.13 passed all 31 tests and the shutdown check on raspi0
+(Pi Zero) and raspi1ap (Pi 1 A+), using the same ARMv6K A32 hard-float
+D16 kernel and disk. Both runs reported delayed restoration after
+a peer ran in a distinct MMU root, the exclusive-monitor and guarded
+stack probes, and exact cancellation and resource retirement.
+These are local emulator results.
