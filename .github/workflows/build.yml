@@ -792,6 +792,24 @@ jobs:
           set -o pipefail
           mkdir -p logs
           tools/ci-xfs-bio.sh "$XFS_PROFILE" 2>&1 | tee "logs/xfs-bio-$XFS_PROFILE.log"
+      - name: Run native AES desktop and VDI/CDIS scanout
+        if: ${{ !cancelled() && matrix.arch != 'x86_64' && steps.standard.outcome != 'skipped' }}
+        timeout-minutes: 32
+        env:
+          GRAPHICS_PROFILES: ${{ matrix.arch == 'm68k' && 'cdis cdis-fastcall desktop' || 'cdis desktop' }}
+        run: |
+          # Each profile owns the build tree until its entire process group exits.
+          tools/ci-group.sh --names "$GRAPHICS_PROFILES" \
+            timeout --signal=KILL 10m tools/ci-native-graphics.sh '${{ matrix.arch }}'
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.arch != 'x86_64'
+        with:
+          name: native-graphics-${{ matrix.machine }}
+          path: |
+            logs/native-graphics-*/*.log
+            logs/native-graphics-*/*.config
+          if-no-files-found: ignore
+          retention-days: 14
       - uses: ./.github/actions/setup-hatari
         id: xfs_hatari
         if: ${{ !cancelled() && matrix.arch == 'm68k' && steps.standard.outcome != 'skipped' }}
@@ -815,24 +833,6 @@ jobs:
           path: |
             logs/xfs-bio-*.log
             logs/xfs-bio-*/*.config
-          if-no-files-found: ignore
-          retention-days: 14
-      - name: Run native AES desktop and VDI/CDIS scanout
-        if: ${{ !cancelled() && matrix.arch != 'x86_64' && steps.standard.outcome != 'skipped' }}
-        timeout-minutes: 32
-        env:
-          GRAPHICS_PROFILES: ${{ matrix.arch == 'm68k' && 'cdis cdis-fastcall desktop' || 'cdis desktop' }}
-        run: |
-          # Each profile owns the build tree until its entire process group exits.
-          tools/ci-group.sh --names "$GRAPHICS_PROFILES" \
-            timeout --signal=KILL 10m tools/ci-native-graphics.sh '${{ matrix.arch }}'
-      - uses: actions/upload-artifact@v4
-        if: always() && matrix.arch != 'x86_64'
-        with:
-          name: native-graphics-${{ matrix.machine }}
-          path: |
-            logs/native-graphics-*/*.log
-            logs/native-graphics-*/*.config
           if-no-files-found: ignore
           retention-days: 14
 
