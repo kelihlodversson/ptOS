@@ -41,7 +41,12 @@ x32, ARM and m68k. The B2 profile enables mmap and retained IRQ probes
 while the standard timer profile keeps its normal CUIS wait coverage.
 This removes three more runner jobs without removing a boot. A B2
 failure now also fails the All builds gate through the native QEMU job.
-The dedicated shared-Pexec job remains during the profile audit.
+The m68k standard profile also runs OrthoTOS staged and pathname
+Pexec, image-policy rollback, private snapshots and the shutdown checks
+from the former shared-Pexec job. It publishes the source revision, full
+log and both the generated and Kconfig configurations before starting
+the B2 build. This removes one runner job and its redundant build and
+OrthoTOS and regression boots. All builds requires the combined lane.
 
 The extended Build tier runs the Hatari B2 IRQ matrix nightly and on
 manual dispatch. It retains the explicit IRQ refusal probe on Falcon
