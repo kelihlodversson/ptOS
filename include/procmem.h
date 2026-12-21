@@ -405,7 +405,6 @@ BOOL aspace_unmap_private(ASPACE *as, VADDR va, VADDR bytes);
 /* Resident privately owned non-file-cache pages only, for execution holds.
  * Borrowed/procmem pages require another owner and are deliberately excluded. */
 BOOL aspace_private_range_ok(const ASPACE *as, VADDR va, VADDR bytes);
-#if CONF_WITH_PREEMPTION
 /* Resident leaves or exact live procmem pins already owned by this ASPACE,
  * including file-cache references. IRQ lifetime authority does not transfer
  * allocation/cleanup rights, move cache pages or bless bare PD/device aliases. */
@@ -414,7 +413,6 @@ BOOL aspace_irq_range_owned(const ASPACE *as,VADDR va,VADDR bytes);
  * queries neither consume them nor create another retirement registry. */
 BOOL aspace_retired_pin_overlap(const ASPACE *,VADDR,VADDR);
 BOOL aspace_retired_pin_next(const ASPACE *,VADDR,VADDR *,VADDR *);
-#endif
 
 #if ARCH_HAS_DEMAND_PAGING
 /*

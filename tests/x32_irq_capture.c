@@ -15,6 +15,9 @@ static KTHREAD_CONTEXT execution;
 static BOOL owned=TRUE;
 static BOOL controls_supported=TRUE;
 static unsigned notifications;
+BOOL ksched_preempt_capture_needed(void) { return TRUE; }
+void interrupt_restart_user_capture(KTHREAD_CONTEXT *context)
+{ CHECK(context==&execution && context->interrupted_user.valid); }
 void ksched_irq_notify(void) { notifications++; }
 static UQUAD root=0x1000, top;
 KTHREAD_CONTEXT *ksched_interrupt_target(PD *pd, struct kaspace **space, ULONG *tid)

@@ -65,13 +65,13 @@ typedef struct {
 } M68K_USER_IRQ_CAPTURE;
 static inline BOOL m68k_irq_restart_model(ULONG model)
 {
-#if CONF_M68K_PREEMPT_030 && CONF_WITH_PREEMPTION
+#if CONF_M68K_PREEMPT_030
     if (model==30) return TRUE;
 #endif
-#if CONF_AMIGA_HIGHER_HALF_68040 && CONF_WITH_PREEMPTION
+#if CONF_AMIGA_HIGHER_HALF_68040
     if (model==60) return TRUE;
 #endif
-#if !CONF_WITH_MFASTCALL || (CONF_M68K_PREEMPT_040_FASTCALL && CONF_WITH_PREEMPTION)
+#if !CONF_WITH_MFASTCALL || CONF_M68K_PREEMPT_040_FASTCALL
     return model==40;
 #else
     (void)model;
@@ -136,9 +136,7 @@ static inline BOOL m68k_irq_same_entry_valid(const M68K_USER_IRQ_CAPTURE *c,
 }
 struct _pd;
 void m68k_capture_user_irq(const M68K_USER_IRQ_FRAME *frame);
-#if CONF_WITH_IRQ_RESTART
 ULONG m68k_restart_user_irq(M68K_USER_IRQ_FRAME *frame);
-#endif
 BOOL m68k_process_irq_stack(struct _pd *pd, uintptr_t *base, uintptr_t *top);
 #if CONF_WITH_EXIT_HANDOFF_TEST
 void m68k_irq_capture_report(void);
@@ -171,7 +169,6 @@ extern volatile ULONG m68k_irq_test_state[4];
     move.w d0,sr
     movem.l (sp)+,d0-d7/a0-a6
 .endm
-#if CONF_WITH_IRQ_RESTART || CONF_WITH_USER_CALLBACKS
 /* Run only after the device epilogue restores its registers and acknowledges
  * hardware. Rebuild a fresh full prefix: the entry capture's prefix is gone. */
 .macro M68K_IRQ_RESTART_RETURN
@@ -192,7 +189,6 @@ extern volatile ULONG m68k_irq_test_state[4];
 #endif
     lea 4(sp),a0
 #endif
-#if CONF_WITH_IRQ_RESTART
 #if CONF_WITH_MFASTCALL
     jsr C_SYM(m68k_restart_user_irq)
 #else
@@ -200,7 +196,6 @@ extern volatile ULONG m68k_irq_test_state[4];
     jsr C_SYM(m68k_restart_user_irq)
     addq.l #4,sp
 #endif
-#if CONF_WITH_SAVED_RETURN || CONF_WITH_PREEMPTION
     /* Restore FPU after the LAST C call, then only integer epilogue/RTE. */
     tst.l d0
     jeq .Lirq_restart_no_fpu\@
@@ -213,8 +208,6 @@ extern volatile ULONG m68k_irq_test_state[4];
     addq.l #4,sp
 #endif
 .Lirq_restart_no_fpu\@:
-#endif
-#endif
     move.w (sp),d0
     addq.l #4,sp
     move.l (sp)+,a0
@@ -222,6 +215,5 @@ extern volatile ULONG m68k_irq_test_state[4];
     move.w d0,sr
     movem.l (sp)+,d0-d7/a0-a6
 .endm
-#endif
 #endif
 #endif

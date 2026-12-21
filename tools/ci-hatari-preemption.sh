@@ -36,7 +36,6 @@ if ((k.syms['CONF_M68K_PREEMPT_030'].str_value == 'y' and
     for name in ('CONF_WITH_USER_CALLBACKS', 'CONF_WITH_CALLBACK_FPU_TEST'):
         k.syms[name].set_value(2)
         assert k.syms[name].str_value == 'y', name
-assert k.syms['CONF_WITH_PREEMPTION'].str_value == 'y'
 assert k.syms['CONF_WITH_FORK'].str_value == 'n'
 k.syms['CONF_WITH_FORK_RETURN_TEST'].set_value(0)
 assert k.syms['CONF_WITH_SAVED_RETURN'].str_value == ('n' if fastcall else 'y')

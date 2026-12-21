@@ -11,9 +11,7 @@
 #include "ksched.h"
 #include "ksched_lifetime.h"
 #include "ksched_wake.h"
-#if CONF_WITH_PREEMPTION
 #include "ksched_quantum.h"
-#endif
 #include "kproc.h"
 #include "native_sched_backend.h"
 #include "kthread_context.h"
@@ -161,16 +159,12 @@ typedef struct {
     void *loaded_launcher; /* CPU-loaded nested chain, saved in each execution context. */
     KERNEL_TASK *current, *inflight;
     KSCHED_WAKE_STATE wake; /* permanent CPU-owned IRQ/idle handshake */
-#if CONF_WITH_PREEMPTION
     KSCHED_QUANTUM quantum;
 #if CONF_WITH_PRIVATE_CLONE_TEST
     UWORD preempt_patterns;
     BOOL preempt_patterns_reported;
 #endif
-#endif
-#if CONF_WITH_IRQ_RESTART
     UQUAD irq_selected, irq_last_selected, irq_user_observed, irq_last_user;
-#endif
     BOOL entered, pump;
     ULONG budget;
     BOOL (*entry_ready)(void *);
@@ -302,9 +296,7 @@ static void cpu_acknowledge_handoff(void)
         if (!task->execution.on_cpu || task->execution.owner_cpu!=execution_cpu.number)
             panic("scheduler: foreign CPU handoff");
         task->execution.interrupted_user.valid=FALSE;
-#if CONF_WITH_IRQ_RESTART
         interrupt_restart_root_ack(&task->execution);
-#endif
         task->execution.on_cpu=FALSE;
         execution_cpu.inflight=NULL;
     }
@@ -319,19 +311,14 @@ static void cpu_claim_task(KERNEL_TASK *task)
     task->execution.owner_cpu=execution_cpu.number;
     task->execution.on_cpu=TRUE;
     execution_cpu.current=execution_cpu.inflight=task;
-#if CONF_WITH_PREEMPTION
     ksched_quantum_reset(&execution_cpu.quantum);
-#endif
-#if CONF_WITH_IRQ_RESTART
     if (execution_cpu.irq_last_selected!=task->execution.identity) {
         if (execution_cpu.irq_selected==~(UQUAD)0) panic("IRQ restart: selection epoch exhausted");
         execution_cpu.irq_selected++;
         execution_cpu.irq_last_selected=task->execution.identity;
     }
-#endif
     runqueue_leave(&guard);
 }
-#if CONF_WITH_IRQ_RESTART
 UQUAD ksched_irq_restart_selected(void) { return execution_cpu.irq_selected; }
 UQUAD ksched_irq_restart_user_observed(void) { return execution_cpu.irq_user_observed; }
 void ksched_irq_restart_observe_user(UQUAD identity)
@@ -345,8 +332,6 @@ void ksched_irq_restart_observe_user(UQUAD identity)
         execution_cpu.irq_last_user=identity;
     }
 }
-#endif
-#if CONF_WITH_PREEMPTION
 void ksched_preempt_tick(void)
 {
     KERNEL_TASK *task=execution_cpu.current;
@@ -378,7 +363,6 @@ void ksched_preempt_probe_return(UWORD pattern)
 {
     execution_cpu.preempt_patterns|=pattern;
 }
-#endif
 #endif
 #if CONF_WITH_CUIS_WAIT_TEST
 static BOOL always_ready(void *argument);
@@ -457,9 +441,7 @@ static void clear_task(KERNEL_TASK *task)
     task->state=TASK_RESERVED; /* do not reuse while a destructor can reenter */
     runqueue_leave(&guard);
     ksched_admission_release(&completion);
-#if CONF_WITH_IRQ_RESTART
     interrupt_restart_dispose(&task->execution);
-#endif
     runqueue_enter(&guard);
     /* Final release may reenter admission or root trimming. The reserved
      * record survives, but its successor link can legitimately change. */
@@ -504,11 +486,9 @@ static KERNEL_TASK *reserve_record(void)
         memset(task,0,sizeof(*task)); last->next_task=task;
     }
     clear_task(task); task->state=TASK_RESERVED;
-#if CONF_WITH_PREEMPTION
     if (interrupt_restart_reserve(&task->execution.irq_restart)) {
         clear_task(task);return NULL;
     }
-#endif
     return task;
 }
 /* Transfer public ownership before any callback/last-reference release.
@@ -714,9 +694,7 @@ struct ksched_exec_handoff {
     KPROC_EXEC_IMAGE *bundle;
     KASPACE *target, *old_thread_space;
     BOOL rebound, committed;
-#if CONF_WITH_PREEMPTION
     IRQ_RESTART fresh_restart;
-#endif
 };
 
 static BOOL exec_handoff_matches(const KSCHED_EXEC_HANDOFF *tx)
@@ -763,9 +741,7 @@ static void exec_handoff_abort(KSCHED_EXEC_HANDOFF **handle)
         execution_cpu.current != tx->task || tx->task->replacement != tx ||
         ksched_context_id() != tx->execution) panic("exec handoff: foreign abort");
     *handle = NULL;
-#if CONF_WITH_PREEMPTION
     interrupt_restart_retire(&tx->fresh_restart);
-#endif
     thread_startup_abort(&tx->startup);
     kaspace_lease_release(&tx->hold);
     kaspace_put(tx->target);
@@ -862,10 +838,8 @@ LONG ksched_exec_handoff_test(const THREAD_STARTUP_ARGS *args, UWORD failure)
     task->replacement = tx;
     ksched_cleanup_begin(&tx->cleanup);
     if (!tx->process || !tx->space || failure == 2) { error = ENSMEM; goto failed; }
-#if CONF_WITH_PREEMPTION
     error=interrupt_restart_reserve(&tx->fresh_restart);
     if (error) goto failed;
-#endif
     if (!exec_handoff_matches(tx)) goto failed;
     if (failure == 3) { error = ENSMEM; goto failed; }
     error = thread_startup_prepare_handoff(tx->space, args, &tx->startup);
@@ -981,10 +955,8 @@ LONG ksched_exec_replace(KPROC_EXEC_REPLACEMENT **receipt, KPROC_EXEC_IMAGE **bu
     task->replacement = tx;
     ksched_cleanup_begin(&tx->cleanup);
     if (!tx->process || !tx->space || !tx->target || replace_injected(2)) { error = ENSMEM; goto failed; }
-#if CONF_WITH_PREEMPTION
     error=interrupt_restart_reserve(&tx->fresh_restart);
     if (error) goto failed;
-#endif
     if (!exec_handoff_matches(tx)) goto failed;
     tx->startup = kproc_exec_image_take_startup(tx->bundle);
     if (!tx->startup) goto failed;
@@ -1075,9 +1047,7 @@ static void exec_handoff_on_root(void)
     KSCHED_EXEC_HANDOFF *tx = execution_cpu.pending_exec;
     THREAD_STARTUP_STACK_OWNERS stacks = { {0,0}, {0,0} };
     KERNEL_TASK *task;
-#if CONF_WITH_IRQ_RESTART
     IRQ_RESTART retired_restart;
-#endif
     if (!tx) return;
     check_root_stack();
     task = tx->task;
@@ -1112,17 +1082,13 @@ static void exec_handoff_on_root(void)
     kthread_exec_handoff_stack(tx->thread, tx, &tx->hold, &tx->retired_hold);
     tx->retired_startup = task->startup;
     tx->retired_stack = kthread_stack_detach(&task->execution.stack);
-#if CONF_WITH_IRQ_RESTART
     /* Move execution-resource owners before erasing the context. Destructors
      * must wait until the fresh context and startup stores are installed. */
     interrupt_restart_detach(&task->execution,&retired_restart);
-#endif
     /* Never copy a jmp_buf, C continuation or old CPU return image. */
     memset(&task->execution, 0, sizeof(task->execution));
-#if CONF_WITH_PREEMPTION
     task->execution.irq_restart=tx->fresh_restart;
     memset(&tx->fresh_restart,0,sizeof(tx->fresh_restart));
-#endif
     task->execution.identity = tx->next_execution;
     task->execution.stack.physical = stacks.scheduler.physical;
     task->execution.stack.top = stacks.scheduler.top;
@@ -1147,9 +1113,7 @@ static void exec_handoff_on_root(void)
     kthread_stack_release(&tx->retired_stack);
     thread_startup_reclaim(&tx->retired_startup);
     kaspace_lease_release(&tx->retired_hold);
-#if CONF_WITH_IRQ_RESTART
     interrupt_restart_retire(&retired_restart);
-#endif
     task->replacement = NULL;
     execution_cpu.pending_exec = NULL;
     if (tx->bundle) {
@@ -2178,9 +2142,7 @@ static void reclaim_task_execution(void *resource)
 #if CONF_WITH_X86_64_MEMTEST
     x86_64_memtest_task_thread(NULL, execution->stack.physical, 7);
 #endif
-#if CONF_WITH_IRQ_RESTART
     interrupt_restart_dispose(execution);
-#endif
     kthread_stack_release(&execution->stack);
     kthread_stack_release(&execution->syscall_stack);
     {
@@ -3454,7 +3416,7 @@ static void scheduler_root_entry(void)
         cdis_reap_images();
 #endif
         check_root_stack();
-#if CONF_WITH_PREEMPTION && CONF_WITH_PRIVATE_CLONE_TEST
+#if CONF_WITH_PRIVATE_CLONE_TEST
         if (execution_cpu.preempt_patterns==3 && !execution_cpu.preempt_patterns_reported) {
             execution_cpu.preempt_patterns_reported=TRUE;
             kprintf("native timer original/alternate GPR/FPU delayed restoration: PASS\r\n");
@@ -3472,9 +3434,7 @@ static void scheduler_root_entry(void)
 #endif
         /* Reclaim only from root. Referenced slots remain stable across entries. */
         for (task = scheduler.tasks; task; task = task->next_task) {
-#if CONF_WITH_PREEMPTION
             interrupt_restart_reap(&task->execution);
-#endif
             reap_finished_on_root(task);
         }
         /* A leader can precede its last worker in the list. Publish/retire

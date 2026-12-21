@@ -19,9 +19,7 @@
 #include "floppy.h"
 #include "mfp.h"
 #include "fpoll_kernel.h"
-#if CONF_WITH_PREEMPTION
 #include "ksched.h"
-#endif
 #if CONF_WITH_USER_CALLBACKS
 #include "../../../bdos/user_callback.h"
 #endif
@@ -84,9 +82,7 @@ void (*timer_vbl_hook)(void) = int_vbl;
  */
 void int_timerc(void)
 {
-#if CONF_WITH_PREEMPTION
     ksched_preempt_tick();
-#endif
     hz_200++;
     fpoll_tick();
     /* rotate left, as m68k's rol.w: unsigned, or the sign bit smears in

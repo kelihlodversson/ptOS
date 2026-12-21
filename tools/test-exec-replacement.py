@@ -68,7 +68,6 @@ with tempfile.TemporaryDirectory(prefix='ptos-exec-replacement-') as directory:
     config.syms['CONF_WITH_EXEC_HANDOFF_TEST'].set_value(0)
     config.syms['CONF_WITH_EXEC_REPLACEMENT_TEST'].set_value(2)
     config.syms['CONF_WITH_FORK'].set_value(0)
-    config.syms['CONF_WITH_PREEMPTION'].set_value(0)
     config.write_config(str(work/'config'))
     subprocess.run([sys.executable, 'tools/genconfig.py', '--kconfig', 'Kconfig',
                     '--config', str(work/'config'), '--header', str(work/'autoconf.h'),

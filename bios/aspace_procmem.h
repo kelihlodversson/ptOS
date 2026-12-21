@@ -4,7 +4,6 @@
  * and the original table vector until the entire borrow succeeds. Current
  * providers allocate without yielding, callbacks or user copy; preemption/SMP
  * require the documented owner/mapping locks, not local IRQ masking. */
-#if CONF_WITH_PREEMPTION
 BOOL aspace_retired_pin_overlap(const ASPACE *as,VADDR address,VADDR bytes)
 {
     ULONG i;
@@ -48,7 +47,6 @@ static BOOL irq_procmem_pin_owned(const ASPACE *as,VADDR page,PADDR physical)
     }
     return FALSE;
 }
-#endif
 BOOL aspace_map_procmem(ASPACE *as,VADDR va,VADDR bytes,UWORD prot)
 {
     VADDR page,first,end;

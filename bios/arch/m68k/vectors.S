@@ -583,11 +583,9 @@ vbl_end:
 
 C_SYM(int_timerc):
         M68K_IRQ_CAPTURE
-#if CONF_WITH_PREEMPTION
         movem.l d0-d2/a0-a1,-(sp)
         jsr     C_SYM(ksched_preempt_tick)
         movem.l (sp)+,d0-d2/a0-a1
-#endif
         addq.l  #1, KERNEL_SYSVAR(C_SYM(hz_200))           // increment 200 Hz counter
         // The polling clock also runs with -mfastcall, where D2 is volatile.
         movem.l d0-d2/a0-a1,-(sp)
@@ -688,7 +686,7 @@ timerc_end:
         // exception stack frame pointing to a pseudo-VBL routine. In that case,
         // the RTE below jumps to that pseudo-VBL. Then that one will return to
         // our caller with RTE.
-#if (CONF_WITH_IRQ_RESTART || CONF_WITH_USER_CALLBACKS) && REAL_TIMER_C_HANDLER
+#if REAL_TIMER_C_HANDLER
         M68K_IRQ_RESTART_RETURN
 #endif
         rte

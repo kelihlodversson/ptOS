@@ -16,8 +16,7 @@ with tempfile.TemporaryDirectory(prefix='ptos-process-files-') as directory:
     config.load_config('configs/virt-arm-aspace_defconfig')
     config.syms['CONF_WITH_PROCESS_FILES_TEST'].set_value(2)
     assert config.syms['CONF_WITH_PROCESS_FILES_TEST'].str_value == 'y'
-    for name in ('CONF_WITH_EXEC_REPLACE', 'CONF_WITH_PREEMPTION'):
-        config.syms[name].set_value(0)
+    config.syms['CONF_WITH_EXEC_REPLACE'].set_value(0)
     config.write_config(str(work/'config'))
     subprocess.run([sys.executable,'tools/genconfig.py','--kconfig','tools/hosted-Kconfig','--config',str(work/'config'),
                     '--header',str(work/'autoconf.h'),'--makefile',str(work/'auto.conf')],check=True)

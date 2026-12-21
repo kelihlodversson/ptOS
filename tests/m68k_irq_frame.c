@@ -6,9 +6,7 @@
 #undef CONF_AMIGA_HIGHER_HALF_68040
 #define CONF_AMIGA_HIGHER_HALF_68040 1
 #undef CONF_M68K_PREEMPT_030
-#undef CONF_WITH_PREEMPTION
 #define CONF_M68K_PREEMPT_030 1
-#define CONF_WITH_PREEMPTION 1
 #include "arch/m68k/irqframe.h"
 #include "arch/m68k/userentry.h"
 #define CHECK(x) do { if (!(x)) abort(); } while (0)

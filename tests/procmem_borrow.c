@@ -389,7 +389,6 @@ static void duplicate_borrow_reference(void)
     CHECK(!pins(p) && procmem_free(p));kaspace_put(space);
 }
 
-#if CONF_WITH_PREEMPTION
 static void interrupt_pin_authority(void)
 {
     ASPACE *as=aspace_create();
@@ -441,15 +440,12 @@ static void interrupt_pin_authority(void)
     CHECK(procmem_free(q));kaspace_put(space);
     puts("Production IRQ pins: foreign/retired/mismatched aliases refused, source-PD-first retirement, exact lease/unpin conservation: PASS");
 }
-#endif
 
 int main(void)
 {
     window_phys=(PADDR)(uintptr_t)window;free_pages=WINDOW_PAGES;
     failed_ownerless();overlapping_attempts();table_failures();successful_retirement();duplicate_borrow_reference();
-#if CONF_WITH_PREEMPTION
     interrupt_pin_authority();
-#endif
 #if defined(TEST_SHARED_PERMISSIONS)
     shared_permission_transactions();
 #endif

@@ -3,7 +3,6 @@
 #define INTERRUPT_RESTART_H
 #include "portab.h"
 #include <aspace_types.h>
-#if CONF_WITH_IRQ_RESTART
 struct kthread_context;
 struct kaspace;
 struct kaspace_lease;
@@ -14,6 +13,9 @@ typedef enum { IRQ_RESTART_EMPTY, IRQ_RESTART_ARMED, IRQ_RESTART_FROZEN,
                IRQ_RESTART_ABORTED } IRQ_RESTART_STATE;
 typedef struct {
     struct kaspace_lease *code, *stack; /* owning, acquired outside IRQ */
+#if CONF_WITH_IRQ_RESTART_TEST
+    struct kaspace_lease *reserved_code, *reserved_stack; /* automatic views during a probe */
+#endif
     struct kaspace *space; /* test leases or the existing automatic KTHREAD own it */
     struct kthread *thread; /* task owns EXECUTING THREAD through root acknowledgment */
     struct kproc *process; /* retained by that THREAD, never a reusable PD identity */
@@ -22,10 +24,12 @@ typedef struct {
     ULONG tid;
     UWORD cpu;
     IRQ_RESTART_STATE state;
-    BOOL peer_ran, capture_only, captured, suppress_credit, transported;
-    BOOL automatic, reap_pending; /* reusable timer views; safe-context cleanup */
+    BOOL peer_ran;
+#if CONF_WITH_IRQ_RESTART_TEST
+    BOOL capture_only, captured, suppress_credit, transported, automatic;
+#endif
+    BOOL reap_pending; /* reusable timer views; safe-context cleanup */
 } IRQ_RESTART;
-#if CONF_WITH_PREEMPTION
 LONG interrupt_restart_reserve(IRQ_RESTART *);
 void interrupt_restart_reap(struct kthread_context *); /* off-CPU root only */
 void ksched_preempt_tick(void); /* 200 Hz IRQ: CPU metadata only */
@@ -38,7 +42,6 @@ LONG interrupt_preempt_test_delay(ULONG ticks); /* regression transport only */
 #define IRQ_PREEMPT_TEST_DELAY 0xc713c100UL
 #define IRQ_PREEMPT_TEST_RESET 0xc713c101UL
 #define IRQ_PREEMPT_TEST_PATTERNS 0xc713c102UL
-#endif
 #endif
 /* Test-only Pclone transport, not a public syscall/clone flag. */
 #define IRQ_RESTART_BEGIN  0xc713b200UL
@@ -65,5 +68,4 @@ void interrupt_restart_user_entry(void); /* architecture-authenticated USER trap
 UQUAD ksched_irq_restart_selected(void);
 UQUAD ksched_irq_restart_user_observed(void);
 void ksched_irq_restart_observe_user(UQUAD execution);
-#endif
 #endif

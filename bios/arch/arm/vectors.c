@@ -31,9 +31,7 @@
 #if defined(MACHINE_VIRT_ARM) && CONF_WITH_VIRTIO_GPU && CONF_WITH_CDIS_SURFACES && CONF_WITH_CUIS
 #include "../../../aes/cuis_input.h"
 #endif
-#if CONF_WITH_PREEMPTION
 #include "ksched.h"
-#endif
 #if CONF_WITH_USER_CALLBACKS
 #include "../../../bdos/user_callback.h"
 #endif
@@ -196,9 +194,7 @@ void (*timer_vbl_hook)(void) = int_vbl;
 // generic timer, virt's generic timer) ends up here through vector_5ms.
 void int_timerc(void)
 {
-#if CONF_WITH_PREEMPTION
     ksched_preempt_tick();
-#endif
     hz_200++;
     fpoll_tick();
 #if defined(MACHINE_VIRT_ARM) && CONF_WITH_VIRTIO_GPU && CONF_WITH_CDIS_SURFACES && CONF_WITH_CUIS

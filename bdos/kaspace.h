@@ -15,7 +15,6 @@ BOOL kaspace_copy_valid(const KASPACE_LEASE *);
 /* Keep the address mapped after a checked read, while allowing another
  * thread to split its COW backing. The lease is no longer a copy permit. */
 BOOL kaspace_copy_hold_mapping(KASPACE_LEASE *);
-#if CONF_WITH_PREEMPTION
 /* Reserve ordinary lease storage before publication. Activation/parking only
  * link/unlink this same ledger record, with no allocation, destruction or user
  * access. The executing KTHREAD already retains the root until its off-stack
@@ -25,7 +24,6 @@ BOOL kaspace_irq_activate(KASPACE_LEASE *,KASPACE *,VADDR,UWORD);
 BOOL kaspace_irq_park(KASPACE_LEASE *); /* TRUE if an active view was removed */
 /* Off-IRQ safe context only, outside owner exclusion; caller retains space. */
 void kaspace_reap_deferred(KASPACE *);
-#endif
 typedef struct kaspace_scope KASPACE_SCOPE;
 typedef struct kaspace_member KASPACE_MEMBER;
 /* PROCESS lifetime membership, separate from root references and R2 holds.

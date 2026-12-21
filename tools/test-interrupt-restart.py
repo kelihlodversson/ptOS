@@ -38,11 +38,8 @@ with tempfile.TemporaryDirectory(prefix='ptos-irq-restart-') as directory:
         k.syms['CONF_WITH_IRQ_RESTART_TEST'].set_value(0)
         k.syms['CONF_WITH_FORK_RETURN_TEST'].set_value(0)
         k.syms['CONF_WITH_FORK'].set_value(0)
-        k.syms['CONF_WITH_PREEMPTION'].set_value(2)
-        assert k.syms['CONF_WITH_PREEMPTION'].str_value == 'y'
         assert k.syms['CONF_WITH_SAVED_RETURN'].str_value == 'y'
         assert k.syms['CONF_WITH_IRQ_RESTART_TEST'].str_value == 'n'
-    assert k.syms['CONF_WITH_IRQ_RESTART'].str_value == 'y'
     k.write_config(str(work / 'config'))
     subprocess.run(['python3', 'tools/genconfig.py', '--kconfig', 'tools/hosted-Kconfig',
                     '--config', str(work / 'config'), '--header', str(work / 'autoconf.h'),

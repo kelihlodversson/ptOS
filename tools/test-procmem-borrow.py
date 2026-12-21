@@ -32,9 +32,7 @@ with tempfile.TemporaryDirectory(prefix="ptos-borrow-") as directory:
         assert k.syms["CONF_WITH_MMAP"].str_value == "n"
         assert k.syms["CONF_WITH_PRIVATE_CLONE"].str_value == "y"
         if args.irq:
-            for feature in ('FORK_RETURN_TEST', 'PREEMPTION'):
-                k.syms['CONF_WITH_'+feature].set_value(2)
-            assert k.syms['CONF_WITH_PREEMPTION'].str_value == 'y'
+            k.syms['CONF_WITH_FORK_RETURN_TEST'].set_value(2)
         k.write_config(str(work / "config"))
         subprocess.run([sys.executable, "tools/genconfig.py", "--kconfig", "Kconfig", "--config", str(work / "config"), "--header", str(work / "autoconf.h"), "--makefile", str(work / "auto.conf")], env={**os.environ, "CONFIG_": ""}, check=True)
         flags = ([] if arch == "x86_64" else ["-DBORROW_GENERIC"]) + (["-DTEST_SHARED_PERMISSIONS"] if args.permissions else [])

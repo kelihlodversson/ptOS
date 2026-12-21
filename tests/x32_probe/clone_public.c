@@ -103,9 +103,6 @@ int x32_public_clone_checks(void)
             if (result<=0) return 0x100-(int)result;
             if (result!=tid) return 0x200;
             if (size<32 ? pid!=-9 : pid<=0) return 0x201;
-#if !CONF_WITH_PREEMPTION
-            if (entered) return 3; /* cooperative publication cannot dispatch */
-#endif
             /* Wait for any child when the old prefix omitted PID. */
             waited=x32_probe_call(0x13a,size<32 ? -1 : pid,0,0);
             if (waited<0) return 4;

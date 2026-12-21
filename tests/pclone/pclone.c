@@ -138,12 +138,6 @@ static void test_private_continuation(void)
         }
         ptest_assert_msg(pid>0 && pid!=parent,"private saved-return parent receives distinct PID");
         if(pid>0) {
-#if !defined(TEST_WITH_PREEMPTION)
-            /* Cooperative publication returns before child dispatch. Phase C
-             * instead proves nonblocking Pfork with its child/parent file gate;
-             * this observation could consume an already completed child. */
-            ptest_assert_msg(Pwaitpid(pid,1,0)==0,"private parent returns before child completion");
-#endif
             if(cycle&1) (void)Syield(); /* child writes first */
             else { /* parent writes first */
                 local=0xaabbccddUL;private_probe.cell=0xaabbccddUL;private_probe.heap[17]=0x61;
@@ -340,12 +334,10 @@ static void private_entry(void *argument)
     volatile unsigned long local=0x5a5aa5a5UL;
     int bad=0;
     (void)argument;
-#if defined(TEST_WITH_PREEMPTION)
     if(private_probe.mode==-1) {
         int attempt;
         for(attempt=0;attempt<2000 && Pgetppid()==private_probe.parent;attempt++)(void)Syield();
     }
-#endif
     if(Pgetpid()==private_probe.parent ||
        (private_probe.mode==-1 ? Pgetppid()==private_probe.parent :
                                 Pgetppid()!=private_probe.parent) ||
@@ -633,7 +625,7 @@ static volatile struct clone_probe {
 } probe __attribute__((aligned(4)));
 static void probe_increment(volatile long *counter)
 {
-#if defined(TEST_WITH_PREEMPTION) && defined(__mc68000__)
+#if defined(__mc68000__)
     long observed,next;
     /* CAS is indivisible, requires no USER lock
      * across an IRQ/cancellation, and these prewarmed cells are aligned/RW. */
@@ -645,10 +637,8 @@ static void probe_increment(volatile long *counter)
         "cas.l %0,%1,(%3)\n\t"
         "bne 1b"
         : "=&d"(observed),"=&d"(next),"+m"(*counter) : "a"(counter) : "cc","memory");
-#elif defined(TEST_WITH_PREEMPTION)
-    (void)__sync_fetch_and_add(counter,1);
 #else
-    (*counter)++;
+    (void)__sync_fetch_and_add(counter,1);
 #endif
 }
 #if defined(__x86_64__) || (defined(__arm__) && defined(__ARM_PCS_VFP))
@@ -757,9 +747,7 @@ static struct {
     unsigned char *stack[SCHEDULE_PEERS];
     int32_t pid[SCHEDULE_PEERS], tid[SCHEDULE_PEERS];
     volatile int trace[SCHEDULE_PEERS*SCHEDULE_ROUNDS], used, error;
-#if defined(TEST_WITH_PREEMPTION)
     volatile int gate, progress[SCHEDULE_PEERS];
-#endif
 } schedule_probe;
 static void schedule_entry(void *argument)
 {
@@ -770,20 +758,14 @@ static void schedule_entry(void *argument)
         if ((unsigned long)&local >= (unsigned long)schedule_probe.stack[index] &&
             (unsigned long)&local < (unsigned long)(schedule_probe.stack[index]+RUNNABLE_STACK_SIZE)) break;
     if (index==SCHEDULE_PEERS) { schedule_probe.error=1; return; }
-#if defined(TEST_WITH_PREEMPTION)
     while (!schedule_probe.gate) (void)Syield();
-#endif
     for (round=0; round<SCHEDULE_ROUNDS; round++) {
         if (Pgetpid()!=schedule_probe.pid[index] || local!=0x13572468UL ||
             schedule_probe.used>=SCHEDULE_PEERS*SCHEDULE_ROUNDS) { schedule_probe.error=1; return; }
-#if defined(TEST_WITH_PREEMPTION)
         /* A timer can interrupt between observing the selected execution and
          * its first USER store. Each worker owns its own progress cell. The
          * feature-off test below retains the strict cooperative FIFO trace. */
         schedule_probe.progress[index]=round+1;
-#else
-        schedule_probe.trace[schedule_probe.used++]=index;
-#endif
         (void)Syield();
     }
 }
@@ -798,10 +780,8 @@ static void test_scheduler_growth(void)
     }
     for (cycle=0;cycle<2;cycle++) {
         schedule_probe.used=schedule_probe.error=0;
-#if defined(TEST_WITH_PREEMPTION)
         schedule_probe.gate=0;
         for(i=0;i<SCHEDULE_PEERS;i++)schedule_probe.progress[i]=0;
-#endif
         for (i=0;i<SCHEDULE_PEERS;i++) {
             result=launch_entry(schedule_entry,CLONE_VM|(i&1?CLONE_SAME_PROCESS:0),schedule_probe.stack[i],
                                 &schedule_probe.pid[i],&schedule_probe.tid[i]);
@@ -809,16 +789,10 @@ static void test_scheduler_growth(void)
             if (result<=0) return;
             ptest_assert_msg((schedule_probe.pid[i]==Pgetpid())==(i&1),"scheduler preserves shared/distinct PID policy");
             for (j=0;j<i;j++) ptest_assert_msg(schedule_probe.tid[i]!=schedule_probe.tid[j],"unique live scheduler TIDs");
-#if defined(TEST_WITH_PREEMPTION)
             for(j=0;j<=i;j++)
                 ptest_assert_msg(!schedule_probe.progress[j],"no worker advances before admission gate opens");
-#else
-            ptest_assert_msg(!schedule_probe.used,"no dispatch before publication returns");
-#endif
         }
-#if defined(TEST_WITH_PREEMPTION)
         schedule_probe.gate=1;
-#endif
         /* Block the parent; all twelve peers must progress in FIFO RR order
          * when cooperative, or finish independently with timer dispatch. */
         for (i=0;i<SCHEDULE_PEERS;i+=2) {
@@ -826,7 +800,6 @@ static void test_scheduler_growth(void)
             ptest_assert_msg((result>>16)==schedule_probe.pid[i] && !(result&65535),"independent PROCESS completion after fair dispatch");
         }
         (void)Syield(); (void)Syield();
-#if defined(TEST_WITH_PREEMPTION)
 #if defined(TEST_WITH_MULTITHREADING)
         for (i=1;i<SCHEDULE_PEERS;i+=2)
             ptest_assert_msg(trap_1_wll(GEMDOS_PTHJOIN,schedule_probe.tid[i],0)==0,"timer-dispatched sibling retires after arena growth");
@@ -834,15 +807,6 @@ static void test_scheduler_growth(void)
         ptest_assert_msg(!schedule_probe.error,"timer dispatch preserves all mixed worker identities");
         for(i=0;i<SCHEDULE_PEERS;i++)
             ptest_assert_msg(schedule_probe.progress[i]==SCHEDULE_ROUNDS,"all twelve mixed workers complete every round under timer dispatch");
-#else
-        ptest_assert_msg(!schedule_probe.error && schedule_probe.used==SCHEDULE_PEERS*SCHEDULE_ROUNDS,"all independent and sibling continuations progress");
-        for (i=0;i<SCHEDULE_PEERS*SCHEDULE_ROUNDS;i++)
-            ptest_assert_msg(schedule_probe.trace[i]==i%SCHEDULE_PEERS,"one circular round-robin across arena growth");
-#if defined(TEST_WITH_MULTITHREADING)
-        for (i=1;i<SCHEDULE_PEERS;i+=2)
-            ptest_assert_msg(trap_1_wll(GEMDOS_PTHJOIN,schedule_probe.tid[i],0)==0,"late sibling join after safe root reclaim");
-#endif
-#endif /* cooperative trace / timer progress */
     }
     for (i=0;i<SCHEDULE_PEERS;i++) ptest_assert_msg(Mfree(schedule_probe.stack[i])==0,"repeated fair dispatch releases stack holds");
     conws("native scheduler growth and mixed PROCESS/THREAD round-robin: tested\r\n");
@@ -1160,7 +1124,7 @@ static struct {
 } group;
 static void group_ready_bit(long bit)
 {
-#if defined(TEST_WITH_PREEMPTION) && (defined(__arm__) || defined(__x86_64__))
+#if (defined(__arm__) || defined(__x86_64__))
     (void)__sync_fetch_and_or(&group.ready,bit);
 #else
     group.ready|=bit; /* cooperative, or one memory-OR on the single-CPU m68k */
@@ -1203,7 +1167,6 @@ static long native_cuis5(unsigned fn, long a, long b, long c, long d, long e)
  * legally schedule this fixture inside that lease; EAGAIN is retryable. */
 static long group_window(unsigned fn,long a,long b,long c,long d,long e)
 {
-#if defined(TEST_WITH_PREEMPTION)
     unsigned long start=(unsigned long)Ssystem(S_GETLVAL,0x4baL,0L);
     long result;
     do {
@@ -1212,9 +1175,6 @@ static long group_window(unsigned fn,long a,long b,long c,long d,long e)
         (void)Syield();
     }while((unsigned long)Ssystem(S_GETLVAL,0x4baL,0L)-start<1000UL);
     return result;
-#else
-    return native_cuis5(fn,a,b,c,d,e);
-#endif
 }
 
 #if defined(TEST_WITH_MULTITHREADING)
@@ -1730,7 +1690,7 @@ static int group_wait_ready(void)
 
     while (!group.error && !group.returned && !group.wait_done) {
         if (group.wait_armed) {
-#if defined(TEST_WITH_PREEMPTION) && defined(TEST_WITH_CUIS_WAIT_TEST)
+#if defined(TEST_WITH_CUIS_WAIT_TEST)
             if (group.mode==11 || wait_admission(group.target)==1)
 #endif
                 return 1;
@@ -1785,7 +1745,7 @@ static long group_cuis_wait(void)
     /* A runnable peer may preempt us before Fpoll. Publish only after ARM
      * owns the session and any retained window. */
     group.wait_armed=1;
-#if !(defined(TEST_WITH_PREEMPTION) && defined(TEST_WITH_CUIS_WAIT_TEST))
+#if !defined(TEST_WITH_CUIS_WAIT_TEST)
     /* Exercise retirement before the first poll when the test cannot
      * observe a blocked scheduler wait. */
     if (group.mode==10)
@@ -1993,14 +1953,10 @@ void pclone_run_group_tests(void)
         group.mode=mode; group.ready=group.requested=group.error=group.returned=group.peer_done=group.peer_go=group.child_go=group.child_done=group.atexit_calls=0;
         ptest_assert_msg(launch_entry(group_peer,CLONE_VM,group.stack[5],&peer_pid,&peer_tid)>0,"independent shared-ASPACE peer created");
         ptest_assert_msg(launch_entry(group_leader,CLONE_VM|CLONE_COPY_STANDARD_HANDLES|CLONE_COPY_CWD,group.stack[0],&pid,&tid)>0,"group PROCESS created");
-#if defined(TEST_WITH_PREEMPTION)
         {
             unsigned long start=(unsigned long)Ssystem(S_GETLVAL,0x4baL,0L);
             while(!group.requested && (unsigned long)Ssystem(S_GETLVAL,0x4baL,0L)-start<1000UL)(void)Syield();
         }
-#else
-        for (spin=0;spin<2000 && !group.requested;spin++) (void)Syield();
-#endif
         if(!group.requested || group.error) {
             char message[128];
             sprintf(message,"group request mode=%d anchored=%d ready=%ld requested=%ld error=%ld returned=%ld\r\n",
@@ -2093,9 +2049,7 @@ static void test_runnable(void)
             runnable_stacks[cycle][page] = 0;
     }
     test_process_wait();
-#if defined(TEST_WITH_PREEMPTION)
     test_preempt();
-#endif
 #if defined(__arm__) || defined(__mc68000__)
     {
         extern void clone_initial_entry(void *);
@@ -2158,9 +2112,6 @@ static void test_runnable(void)
         }
         ptest_assert_msg(result > 0 && result == tid && pid > 0 && pid != probe.parent,
                          "native NEW_PROCESS must publish distinct PID and positive TID");
-#if !defined(TEST_WITH_PREEMPTION)
-        ptest_assert_msg(probe.steps == 0,"child dispatched before Pclone returned");
-#endif
         waited = Pwaitpid(pid,0,0);
         ptest_assert_msg((waited >> 16) == pid,"blocked process wait must dispatch and reap clone");
         ptest_assert_msg((waited & 65535) == (mode == 1 ? 23 : mode == 2 ? 11*256 : 0),
@@ -2187,7 +2138,7 @@ static void test_runnable(void)
     result = launch_probe(CLONE_VM|CLONE_SAME_PROCESS,2,&pid,&other_tid);
     ptest_assert_msg(result == other_tid && other_tid > 0 && other_tid != tid,
                      "native siblings must have independent TIDs");
-#if defined(TEST_WITH_PREEMPTION) && defined(TEST_WITH_MULTITHREADING)
+#if defined(TEST_WITH_MULTITHREADING)
     ptest_assert_msg(join_tid(tid,0)==0 && join_tid(other_tid,0)==0,
                      "timer-dispatched siblings complete through exact TID joins");
 #else

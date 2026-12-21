@@ -1,7 +1,6 @@
 /* Production timer policy: no private BEGIN selector, syscall or voluntary
  * yield in either worker's progress loop. Serial execution cannot complete
  * the alternating handshake. Both PROCESS and THREAD ownership are exercised. */
-#if defined(TEST_WITH_PREEMPTION)
 #include <stddef.h>
 #if defined(TEST_WITH_NATIVE_PREEMPT_PROBES) && \
     (!defined(TEST_WITH_PRIVATE_CLONE_TEST) || !defined(TEST_WITH_MMAP))
@@ -477,4 +476,3 @@ static void test_preempt(void)
 #endif
 #endif
 }
-#endif

@@ -35,11 +35,7 @@ static void check_irq_pattern(const M68K_USER_IRQ_CAPTURE *c)
     const M68K_USER_IRQ_FRAME *f=&c->image;
     if (f->d[7]!=0x71307137UL) return;
     irq_pattern_seen++;
-#if CONF_WITH_IRQ_RESTART
     if (f->d[0]>40000000UL) irq_pattern_bad=TRUE;
-#else
-    if (f->d[0]>4000000UL) irq_pattern_bad=TRUE;
-#endif
     for (i=1;i<7;i++) if (f->d[i]!=0x71307130UL) irq_pattern_bad=TRUE;
     for (i=0;i<6;i++) if (f->a[i]!=0x71307130UL) irq_pattern_bad=TRUE;
     if (c->binding.fpu_type) {
@@ -82,10 +78,8 @@ static void read_control(M68K_IRQ_BINDING *b)
         __asm__ volatile (".long 0x4e7a0007; move.l %%d0,%0" : "=m"(b->tt[3]) :: "d0", "memory");
     }
 }
-#if CONF_WITH_SAVED_RETURN || CONF_WITH_PREEMPTION
 extern LONG m68k_fpu_save_complete(void *);
 extern void m68k_fpu_restore_complete(const void *);
-#endif
 #if CONF_WITH_IRQ_RESTART_TEST && CONF_M68K_ROM_WINDOW
 static BOOL b2_capture_needed(const KTHREAD_CONTEXT *execution,const M68K_USER_IRQ_FRAME *frame,UWORD model)
 {
@@ -120,12 +114,13 @@ void m68k_capture_user_irq(const M68K_USER_IRQ_FRAME *frame)
     if ((frame->sr&0x2000) || (frame->format_vector&0xf000)) return;
     execution=ksched_interrupt_target(run,&space,&tid);
     if (!execution) return;
-#if CONF_WITH_PREEMPTION
     /* Invalidate freshness even when skipping a diagnostic copy. The device
      * tick runs later; prepare on its last quantum tick, never afterward. */
     execution->interrupted_user.valid=FALSE;
-    if (!ksched_preempt_capture_needed()) return;
+#if CONF_WITH_IRQ_RESTART_TEST
+    if (execution->irq_restart.automatic)
 #endif
+    if (!ksched_preempt_capture_needed()) return;
     binding.root=aspace_hw_current();
     binding.expected_root=aspace_root(kaspace_backend(space));
     binding.model=mcpu; binding.fpu_type=fputype;
@@ -141,7 +136,7 @@ void m68k_capture_user_irq(const M68K_USER_IRQ_FRAME *frame)
      * cycle-driven 040 emulation. Capture the active probe and standalone
      * diagnostic witnesses, then keep ordinary IRQ return. */
     ksched_irq_restart_observe_user(execution->identity);
-    if (!b2_capture_needed(execution,frame,binding.model)) return;
+    if (!execution->irq_restart.automatic && !b2_capture_needed(execution,frame,binding.model)) return;
 #endif
     read_control(&binding);
     memcpy(&capture->image,frame,sizeof(*frame));
@@ -151,13 +146,11 @@ void m68k_capture_user_irq(const M68K_USER_IRQ_FRAME *frame)
     if (fputype) {
         /* Reuse the existing 030/040/060 backend and restore immediately.
          * FSAVE images remain opaque and model-tagged, not a new restore ABI. */
-#if CONF_WITH_SAVED_RETURN || CONF_WITH_PREEMPTION
         if (m68k_irq_restart_model(mcpu)) {
             if (m68k_fpu_save_complete(&capture->fpu)!=E_OK) return;
             m68k_fpu_restore_complete(&capture->fpu);
             capture->complete_fpu=TRUE;
         } else
-#endif
         {
             m68k_fpu_save(&capture->fpu);
             m68k_fpu_restore(&capture->fpu);
@@ -167,9 +160,7 @@ void m68k_capture_user_irq(const M68K_USER_IRQ_FRAME *frame)
     capture->tid=tid; capture->cpu=execution->owner_cpu;
     capture->sequence++;
     capture->valid=TRUE;
-#if CONF_WITH_IRQ_RESTART
     interrupt_restart_user_capture(execution);
-#endif
 #if CONF_WITH_EXIT_HANDOFF_TEST
     check_irq_pattern(capture);
     if (capture->image.d[7]==0x71307137UL &&
@@ -180,17 +171,14 @@ void m68k_capture_user_irq(const M68K_USER_IRQ_FRAME *frame)
         __asm__ volatile ("" ::: "memory");
         memcpy(destination,&capture->image,sizeof(*destination));
         __asm__ volatile ("move.l %0,%%usp" :: "a"((ULONG)0) : "memory");
-#if CONF_WITH_SAVED_RETURN || CONF_WITH_PREEMPTION
         if (fputype) {
             m68k_fpu_init();
             m68k_fpu_restore_complete(&capture->fpu);
         }
-#endif
         irq_roundtrip_seen++;
     }
 #endif
 }
-#if CONF_WITH_IRQ_RESTART
 static BOOL restart_binding(KASPACE *space,M68K_USER_IRQ_FRAME *frame,M68K_IRQ_BINDING *b)
 {
     b->model=mcpu;b->fpu_type=fputype;
@@ -214,9 +202,16 @@ ULONG m68k_restart_user_irq(M68K_USER_IRQ_FRAME *frame)
     if ((frame->sr&0x3000) || (frame->format_vector&0xf000)) return 0;
     execution=ksched_interrupt_target(run,&space,&tid);
     if (!execution || execution->irq_restart.state!=IRQ_RESTART_ARMED) return 0;
-#if CONF_WITH_PREEMPTION
-    if (!ksched_preempt_due()) return 0;
+#if CONF_WITH_IRQ_RESTART_TEST && CONF_M68K_ROM_WINDOW
+    /* The explicit B2 ROM probe qualifies the 040 stack ABI. The automatic
+     * path independently validates each CPU and ABI at the return boundary. */
+    if (!execution->irq_restart.automatic && (mcpu!=40 || CONF_WITH_MFASTCALL))
+        return 0;
 #endif
+#if CONF_WITH_IRQ_RESTART_TEST
+    if (execution->irq_restart.automatic)
+#endif
+    if (!ksched_preempt_due()) return 0;
     c=&execution->interrupted_user;
     if (!c->valid) return 0;
     /* This prefix was freshly reconstructed after device-register restore.
@@ -239,4 +234,3 @@ ULONG m68k_restart_user_irq(M68K_USER_IRQ_FRAME *frame)
     /* The outer assembly epilogue restores FPU after this final C return. */
     return fputype ? (ULONG)(uintptr_t)&c->fpu : 0;
 }
-#endif

@@ -80,7 +80,6 @@ C_SYM(m68k_fpu_init):
         rts
 
 
-#if CONF_WITH_SAVED_RETURN || CONF_WITH_PREEMPTION || CONF_WITH_USER_CALLBACKS
         /* Unlike launcher preservation, snapshot all user registers even for
          * a NULL FSAVE image. No old kernel/peer FP registers may leak. */
         .globl C_SYM(m68k_fpu_save_complete)
@@ -164,4 +163,3 @@ C_SYM(m68k_fpu_restore_complete):
         fmovem.l FPU_CTL(%a1),%fpcr/%fpsr/%fpiar
         frestore (%a1)
         rts
-#endif

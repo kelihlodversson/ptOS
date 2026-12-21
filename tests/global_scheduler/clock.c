@@ -36,7 +36,8 @@ long Cconws(const char *text) { (void)text; return 0; }
 long Cconout(short c) { (void)c; return 0; }
 void Pterm(short code) { stopped=code; longjmp(stop,1); }
 long Pgetpid(void) { return 42; }
-long Pgetppid(void) { return 0; }
+static long parent_pid;
+long Pgetppid(void) { return parent_pid; }
 long Pexecve(short mode,const char *path,char *const argv[],char *const envp[])
 { assert(mode==100 && !strcmp(path,"C:\\GLOBALCH.TOS")); assert(!strcmp(argv[0],path) && !strcmp(argv[1],"g") && !argv[2] && envp); return 77; }
 long Pwaitpid(short pid,short mode,long usage)
@@ -44,19 +45,21 @@ long Pwaitpid(short pid,short mode,long usage)
 long Mfree(void *address) { (void)address; abort(); }
 int main(void)
 {
+    static const short deadline[] = {28, 10, 20, 8, 19};
     static unsigned scenario, wrap; /* survive the modeled terminal longjmp */
-    for(scenario=0;scenario<3;scenario++) for(wrap=0;wrap<2;wrap++) {
+    for(scenario=0;scenario<5;scenario++) for(wrap=0;wrap<2;wrap++) {
         memset(&basepage,0,sizeof(basepage)); memset(data,0,sizeof(data)); memset(disk,0,sizeof(disk));
         disk[0]=MAGIC; disk[1]=41; disk[2]=42; disk[3]=scenario==1 ? 2:1;
-        role=scenario==1 ? 2:0;
+        role=(scenario==1 || scenario==3) ? 2:0;
+        parent_pid=scenario==4 ? 41:0;
         if(!scenario) { basepage.p_cmdlin[0]=1; basepage.p_cmdlin[1]='g'; }
         initial=clock_value=wrap ? ULONG_MAX-500:0;
         reads=yields=0; stopped=0;
         if(!setjmp(stop)) { global_fixture_main(0, NULL); abort(); }
-        assert(stopped==(scenario==0 ? 28:scenario==1 ? 10:20));
-        assert(disk[6]==stopped && reads==11 && yields==10);
-        assert(clock_value-initial==1100UL); /* start sample + exact1000-tick deadline */
+        assert(stopped==deadline[scenario]);
+        assert(disk[6]==stopped && reads==(scenario==1 ? 13:scenario==2 ? 12:11) && yields==10);
+        assert(clock_value-initial==(scenario==1 ? 1300UL:scenario==2 ? 1200UL:1100UL)); /* start sample + exact1000-tick deadline */
     }
-    puts("Actual scheduler AUTO fixture: three stalled waits expire at1000 ticks, unsigned wrap preserved: PASS (host clock model)");
+    puts("Actual scheduler AUTO fixture: five stalled waits expire at1000 ticks, unsigned wrap preserved: PASS (host clock model)");
     return 0;
 }

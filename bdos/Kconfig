@@ -106,30 +106,11 @@ config CONF_PCLONE_ENTRY_ALIGNMENT
     default 4 if ARCH_ARM
     default 2
 
-config CONF_WITH_PREEMPTION
-    bool "Timer preemption of supported native USER continuations" if !(TARGET_RPI1 || CONF_M68K_PREEMPT_030 || CONF_M68K_PREEMPT_040_FASTCALL || CONF_AMIGA_HIGHER_HALF_68040) || CONF_WITH_PRIVATE_CLONE_TEST || (CONF_WITH_EXIT_HANDOFF_TEST && CONF_WITH_FORK_RETURN_TEST)
-    depends on ARCH_X86_64 || (ARCH_ARM && (CPU_ARMV7 || TARGET_RPI1)) || CONF_M68K_PREEMPT_030 || CONF_M68K_PREEMPT_040_FASTCALL || (ARCH_M68K_CLASSIC && !CONF_WITH_MFASTCALL && (MACHINE_VIRT_M68K || CONF_M68K_ROM_WINDOW_040))
-    default y
-    help
-      Phase C: a 20 ms quantum on the existing 200 Hz system timer, using
-      the ordinary scheduler and retained hardware IRQ return transaction.
-      Kernel, callback and nested launcher interruptions only defer work.
-      Supported profiles are x32 without TLS/XSAVE, ARM1176 A32/D16,
-      ARMv7 A32/D32, the
-      68040 stack and fastcall ABIs, and both ABIs on the higher-half
-      68030 and 68060 ROMs. The m68k IRQ path requires a format-0 frame,
-      supported MMU controls and a null or idle FPU state. Only private
-      test builds can disable the mandatory timer profiles.
-
 config CONF_M68K_PREEMPT_030
     def_bool ARCH_M68K_CLASSIC && CONF_M68K_ROM_WINDOW && !CONF_M68K_ROM_WINDOW_040 && CONF_WITH_PROCESS_ASPACES
 
 config CONF_M68K_PREEMPT_040_FASTCALL
     def_bool ARCH_M68K_CLASSIC && (MACHINE_VIRT_M68K || CONF_M68K_ROM_WINDOW_040) && CONF_WITH_MFASTCALL
-
-config CONF_WITH_IRQ_RESTART
-    def_bool CONF_WITH_IRQ_RESTART_TEST || CONF_WITH_PREEMPTION
-
 
 config CONF_WITH_LEGACY_ELF_ARGS
     def_bool CONF_WITH_ELF_SHARED || ARCH_M68K
@@ -174,8 +155,7 @@ config CONF_WITH_SAVED_RETURN
     bool
     depends on !ARCH_M68K || !CONF_WITH_MFASTCALL
     depends on !ARCH_ARM || CPU_ARMV7
-    default y if CONF_WITH_FORK_RETURN_TEST || CONF_WITH_FORK || CONF_WITH_PREEMPTION || CONF_WITH_SIGNALS
-    default y if ARCH_M68K && CONF_WITH_IRQ_RESTART_TEST
+    default y
     help
       Internal: capture a system call's user return image so a new THREAD
       resumes after the same trap (Pfork/Pvfork and the test probe).

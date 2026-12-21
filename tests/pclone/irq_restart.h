@@ -465,7 +465,21 @@ long pclone_run_irq_image(int role)
 #if defined(TEST_WITH_MULTITHREADING) && !defined(TEST_M68K_ROM_WINDOW)
     if(role=='O')return irq_restart_orphan_image();
 #endif
-    for(i=0;i<2;i++) {
+    if(role=='A') {
+        unsigned long start=(unsigned long)Ssystem(S_GETLVAL,0x4baL,0L);
+        long handle;
+        /* Observe the wait claim before taking the B2 resource baselines.
+         * The sibling publishes the witness only after closing its file. */
+        while((handle=Fopen(B2_WAIT_WITNESS,0))<0) {
+            if ((unsigned long)Ssystem(S_GETLVAL,0x4baL,0L)-start>=1000UL) {
+                ok=0;
+                break;
+            }
+            (void)Syield();
+        }
+        if(handle>=0 && Fclose((short)handle))ok=0;
+    }
+    for(i=0;ok && i<2;i++) {
         long memory=Malloc(RUNNABLE_STACK_SIZE);
         if(memory<=0) { ok=0;break; }
         runnable_stacks[i]=(void *)memory;
@@ -481,23 +495,26 @@ long pclone_run_irq_image(int role)
 static void irq_restart_test_exact_child(void)
 {
     int32_t pid=0,tid=0,status=-1;
-    long result,excluded;
+    long result;
     ptest_assert_msg(Pwaitpid(-1,1,0)==-33L,"isolated exact-child probe starts without children");
     anchored_thief_stop=anchored_thief_taken=anchored_thief_polls=0;
-    if(launch_entry(anchored_thief,CLONE_VM|CLONE_SAME_PROCESS,
+    anchored_thief_excluded=0;
+    (void)Fdelete(B2_WAIT_WITNESS);
+    (void)Fdelete(B2_WAIT_TEMP);
+    if(launch_entry(anchored_irq_thief,CLONE_VM|CLONE_SAME_PROCESS,
                     runnable_stacks[2],&pid,&tid)<=0) {
         ptest_assert_msg(0,"start competing B2 exact-child waiter");
         return;
     }
     while(!anchored_thief_polls)(void)Syield();
-    excluded=anchored_thief_excluded;
     /* On m68k the ELF loader owns the text leaves. Legacy PRG text requires
      * the private-image authority separately tested by irq_restart_driver. */
     result=irq_launch(IRQ_RESTART_IMAGE, "A");
     anchored_thief_stop=1;
     ptest_assert_msg(join_tid(tid,&status)==0 && status==0,"join B2 competing waiter");
-    ptest_assert_msg(result==0x713b && anchored_thief_excluded>excluded && !anchored_thief_taken &&
+    ptest_assert_msg(result==0x713b && anchored_thief_excluded>0 && !anchored_thief_taken &&
                      Pwaitpid(-1,1,0)==-33L,"retained IRQ coexists with exclusive full-status Pexec(0) wait");
+    (void)Fdelete(B2_WAIT_WITNESS);
     if(!ptest_failures())conws("native retained IRQ with managed exact-child wait: PASS\r\n");
 }
 

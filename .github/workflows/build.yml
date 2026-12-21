@@ -457,9 +457,8 @@ jobs:
           import kconfiglib
           config = kconfiglib.Kconfig()
           config.load_config()
-          for name in ("CONF_WITH_X86_64_MEMTEST", "CONF_WITH_PREEMPTION"):
-              config.syms[name].set_value(2)
-              assert config.syms[name].str_value == "y"
+          config.syms["CONF_WITH_X86_64_MEMTEST"].set_value(2)
+          assert config.syms["CONF_WITH_X86_64_MEMTEST"].str_value == "y"
           assert config.syms["CONF_WITH_DEMAND_PAGING"].str_value == "n"
           assert config.syms["CONF_WITH_MMAP"].str_value == "n"
           config.write_config()
@@ -772,7 +771,7 @@ jobs:
           packages: ${{ matrix.qemu }} dosfstools mtools fonts-dejavu-core fonts-inter fonts-tlwg-loma-otf fonts-liberation
       - name: Install fontTools
         run: python3 -m pip install fonttools
-      - name: Prove gated IRQ restart with timer policy disabled
+      - name: Prove retained IRQ restart alongside automatic timer preemption
         env:
           IRQ_RESTART_TEST: '1'
           EXEC_REPLACEMENT_TEST: '1'
@@ -953,7 +952,7 @@ jobs:
                        'CONF_WITH_X86_64_MEMTEST'):
               config.syms[name].set_value(0)
               assert config.syms[name].str_value == 'n', name
-          for name in ('CONF_WITH_PREEMPTION', 'CONF_WITH_SAVED_RETURN', 'CONF_WITH_FORK'):
+          for name in ('CONF_WITH_SAVED_RETURN', 'CONF_WITH_FORK'):
               assert config.syms[name].str_value == 'y', name
           for name in ('CONF_WITH_MMAP', 'CONF_WITH_IRQ_RESTART_TEST',
                        'CONF_WITH_CUIS', 'CONF_WITH_CUIS_WAIT_TEST'):
