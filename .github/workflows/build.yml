@@ -684,40 +684,6 @@ jobs:
             obj/binfmt/${{ matrix.arch }}*/test.json
           retention-days: 14
 
-  exec-replacement-native:
-    name: Pexec(200) ${{ matrix.machine }} ${{ matrix.fs }}
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {arch: x86_64, machine: pc-x86_64, fs: xfs, qemu: qemu-system-x86}
-          - {arch: arm, machine: virt-arm-aspace, fs: xfs, qemu: qemu-system-arm}
-          - {arch: m68k, machine: virt-m68k-aspace, fs: xfs, qemu: qemu-system-misc}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-      - uses: ./.github/actions/setup-toolchain
-        with:
-          arch: ${{ matrix.arch }}
-      - uses: ./.github/actions/apt-install
-        with:
-          packages: ${{ matrix.qemu }} ovmf dosfstools mtools fonts-dejavu-core fonts-inter fonts-tlwg-loma-otf fonts-liberation
-      - name: Install fontTools
-        run: python3 -m pip install fonttools
-      - name: Exercise executable replacement and rollback
-        env:
-          EXEC_REPLACEMENT_TEST: '1'
-          EXEC_HANDOFF_TEST: '1'
-          EXEC_STAGING_PROFILE: '1'
-          # 68k MMU only (#1018): ARM/x32 have no shared-VM Pexec.
-          SHARED_VM_PEXEC: ${{ matrix.arch == 'm68k' && '1' || '0' }}
-          PROCESS_FILES_TEST: '1'
-          # This m68k profile uses the small nested probe to fit the classic window.
-          FPOLL_PROVIDER_TEST: ${{ matrix.arch == 'm68k' && matrix.fs == 'xfs' && '1' || '0' }}
-        run: tools/ci-regression.sh "${{ matrix.machine }}"
-
   native-irq-restart:
     name: Native B2 IRQ restart ${{ matrix.machine }} ${{ matrix.fs }}
     runs-on: ubuntu-24.04
@@ -873,7 +839,7 @@ jobs:
   native-preemption:
     name: Native timer preemption ${{ matrix.machine }} ${{ matrix.fs }}
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ matrix.arch == 'm68k' && 60 || 40 }}
+    timeout-minutes: ${{ matrix.arch == 'arm' && 40 || 60 }}
     strategy:
       fail-fast: false
       matrix:
@@ -948,6 +914,25 @@ jobs:
           tools/check-build-warnings.sh native-preemption-eager.log
           make test-dir 2>&1 | tee -a native-preemption-eager.log
           tools/run-regression-tests.sh pc-x86_64 2>&1 | tee -a native-preemption-eager.log
+      # This clean build follows the eager x32 case, which needs the
+      # standard configuration left in the worktree.
+      - name: Exercise Pexec staging, executable replacement and rollback
+        if: ${{ !cancelled() && steps.standard.outcome != 'skipped' }}
+        timeout-minutes: 30
+        env:
+          EXEC_REPLACEMENT_TEST: '1'
+          EXEC_HANDOFF_TEST: '1'
+          EXEC_STAGING_PROFILE: '1'
+          # 68k MMU only (#1018): ARM/x32 have no shared-VM Pexec.
+          SHARED_VM_PEXEC: ${{ matrix.arch == 'm68k' && '1' || '0' }}
+          PROCESS_FILES_TEST: '1'
+          # This m68k profile uses the small nested probe to fit the classic window.
+          FPOLL_PROVIDER_TEST: ${{ matrix.arch == 'm68k' && matrix.fs == 'xfs' && '1' || '0' }}
+        run: |
+          set -o pipefail
+          git show -s --format='source %H%nparents %P' HEAD | tee native-preemption-staging.log
+          trap 'test ! -f obj/auto.conf || cp obj/auto.conf native-preemption-staging.conf' EXIT
+          tools/ci-regression.sh "${{ matrix.machine }}" 2>&1 | tee -a native-preemption-staging.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -956,6 +941,7 @@ jobs:
             native-preemption.log
             native-preemption-eager.log
             native-preemption-descriptors.log
+            native-preemption-staging.log
             native-preemption-*.conf
             obj/auto.conf
             obj/autoconf.h
@@ -1188,7 +1174,7 @@ jobs:
   # does not have to be edited every time a configuration is added.
   all-builds:
     name: All builds
-    needs: [build, build-atari, x86_64, regression, shared-pexec, release-archives, raspi-sdcard]
+    needs: [build, build-atari, x86_64, regression, native-preemption, shared-pexec, release-archives, raspi-sdcard]
     # Runs even when a configuration failed, which is the whole point, but not
     # when the run was cancelled: superseding a pull request run is normal, and
     # reporting the leftover as a failed build is just misleading.
@@ -1220,6 +1206,7 @@ jobs:
           echo "Atari builds:          ${{ needs.build-atari.result }}"
           echo "x86_64 configurations: ${{ needs.x86_64.result }}"
           echo "regression suite:      ${{ needs.regression.result }}"
+          echo "native QEMU coverage:  ${{ needs.native-preemption.result }}"
           echo "positive shared Pexec: ${{ needs.shared-pexec.result }}"
           echo "release archives:      ${{ needs.release-archives.result }}"
           echo "raspi SD card image:   ${{ needs.raspi-sdcard.result }}"
@@ -1229,11 +1216,12 @@ jobs:
           [ '${{ needs.build-atari.result }}' = success ] || ok=false
           [ '${{ needs.x86_64.result }}' = success ] || ok=false
           [ '${{ needs.regression.result }}' = success ] || ok=false
+          [ '${{ needs.native-preemption.result }}' = success ] || ok=false
           [ '${{ needs.shared-pexec.result }}' = success ] || ok=false
           [ '${{ needs.release-archives.result }}' = success ] || ok=false
           [ '${{ needs.raspi-sdcard.result }}' = success ] || ok=false
 
           if ! $ok; then
-            echo "::error::at least one required job failed (configuration build, regression suite, release archives or SD card image): see the results above"
+            echo "::error::at least one required job did not succeed: see the results above"
             exit 1
           fi
