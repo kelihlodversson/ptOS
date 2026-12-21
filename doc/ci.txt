@@ -35,8 +35,13 @@ ARM and x32 each retain a clean Pexec staging build with separate logs and
 effective configurations for the image-policy and private-snapshot probes.
 Moving the three staging profiles into the timer jobs removed three runner
 jobs. The All builds gate requires success from the combined QEMU jobs.
-The native QEMU B2 IRQ and dedicated shared-Pexec jobs remain during the
-profile audit.
+The same three native QEMU jobs finish with a separate clean B2 IRQ
+build and boot. Each keeps its own log and effective configuration on
+x32, ARM and m68k. The B2 profile enables mmap and retained IRQ probes
+while the standard timer profile keeps its normal CUIS wait coverage.
+This removes three more runner jobs without removing a boot. A B2
+failure now also fails the All builds gate through the native QEMU job.
+The dedicated shared-Pexec job remains during the profile audit.
 
 The extended Build tier runs the Hatari B2 IRQ matrix nightly and on
 manual dispatch. It retains the explicit IRQ refusal probe on Falcon
