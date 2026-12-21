@@ -121,99 +121,6 @@ jobs:
             python3 tools/test-native-desktop.py "$GUEST" --legacy-accessory
           fi
 
-  xfs-bio:
-    name: XFS BIO ext2 (${{ matrix.config }}${{ matrix.fastcall && ' fastcall' || '' }})
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {config: pc-x86_64, arch: x86_64, target: x32, kernel: pc-x86_64.efi, packages: "qemu-system-x86 ovmf"}
-          - {config: virt-arm-aspace, arch: arm, target: arm, kernel: virt-arm.elf, packages: qemu-system-arm}
-          - {config: virt-m68k-aspace, arch: m68k, target: m68k, kernel: virt-m68k.elf, packages: qemu-system-misc}
-          - {config: virt-m68k-aspace, fastcall: "y", arch: m68k, target: m68k, kernel: virt-m68k.elf, packages: qemu-system-misc}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-      - uses: ./.github/actions/setup-toolchain
-        with:
-          arch: ${{ matrix.arch }}
-      - uses: ./.github/actions/apt-install
-        with:
-          packages: dosfstools mtools e2fsprogs ${{ matrix.packages }}
-      - name: Verify native BIO on ext2 and FreeMiNT VFAT writes on FAT12/16/32
-        env:
-          DEFCONFIG: ${{ matrix.config }}
-          FASTCALL: ${{ matrix.fastcall }}
-          TARGET: ${{ matrix.target }}
-          KERNEL: ${{ matrix.kernel }}
-        run: |
-          make "${DEFCONFIG}_defconfig"
-          python3 - <<'PYCONFIG'
-          import os
-          import kconfiglib
-          os.environ["CONFIG_"] = ""
-          conf = kconfiglib.Kconfig()
-          conf.load_config(".config")
-          options = ["CONF_WITH_XFS_BIO", "CONF_WITH_XFS_TEST", "CONF_WITH_XFS_BIO_TEST"]
-          if os.environ["FASTCALL"] == "y":
-              options.append("CONF_WITH_MFASTCALL")
-          for option in options:
-              conf.syms[option].set_value(2)
-              assert conf.syms[option].tri_value == 2, option
-          conf.write_config(".config")
-          PYCONFIG
-          make -j2
-          if [ "$FASTCALL" != y ]; then
-            python3 tools/test-xfs-bio-boot.py "$TARGET" "$KERNEL"
-          fi
-      - uses: ./.github/actions/setup-hatari
-        if: matrix.fastcall == 'y'
-      # FreeMiNT's independent FAT driver runs on an ST boot ROM. Build its
-      # firmware from the fixed pre-cutover revision; the pTOS under test
-      # is still the protected kernel built above from the PR.
-      - uses: actions/checkout@v4
-        if: matrix.fastcall == 'y'
-        with:
-          ref: 01035d0c0cfe7aea0f4d02f5033da18caf5ecc84
-          path: freemint-boot-rom
-      - name: Exchange FAT16 and FAT32 media with FreeMiNT 1.18.0
-        if: matrix.fastcall == 'y'
-        run: |
-          work=$(mktemp -d)
-          cp virt-m68k.elf "$work/ptos.elf"
-          curl -fsSL --retry 3 https://github.com/freemint/freemint/releases/download/freemint-1_18_0/freemint-1.18.0.zip -o "$work/mint.zip"
-          echo "66e27bce41e53e0745d2f489c6266532fdab269b67e1b842535874e2a9486d5e  $work/mint.zip" | sha256sum -c
-          unzip -p "$work/mint.zip" freemint/auto/mint000.prg > "$work/MINT000.PRG"
-          m68k-unknown-ptos-prgelf-gcc -m68000 -mmintelf -Os -Wall -Werror tests/xfs/freemint_interchange.c -o "$work/INIT.TOS"
-          make -C freemint-boot-rom atari256_defconfig
-          make -C freemint-boot-rom -j2 COUNTRY=us UNIQUE=us
-          python3 tools/test-xfs-bio-boot.py m68k "$work/ptos.elf" --freemint "$work/MINT000.PRG" "$work/INIT.TOS" freemint-boot-rom/ptos256us.img
-
-      - name: Exercise read-write ext2 through GEMDOS and check disk consistency
-        env:
-          TARGET: ${{ matrix.target }}
-          KERNEL: ${{ matrix.kernel }}
-        run: |
-          CONFIG_= python3 - <<'PYCONFIG'
-          import kconfiglib
-          conf = kconfiglib.Kconfig()
-          conf.load_config()
-          assert conf.syms["CONF_WITH_EXT2"].str_value == "y"
-          for option in ("CONF_WITH_SHUTDOWN", "CONF_WITH_REGRESSION_TESTS", "CONF_WITH_RAMFS"):
-              conf.syms[option].set_value("y")
-              assert conf.syms[option].str_value == "y", option
-          for option in ("CONF_WITH_XFS_BIO_TEST", "CONF_WITH_XFS_TEST", "CONF_WITH_X86_64_MEMTEST"):
-              if option in conf.syms:
-                  conf.syms[option].set_value("n")
-          conf.write_config()
-          PYCONFIG
-          make -j2 all obj/ext2-probe.prg
-          python3 tools/test-ext2-boot.py "$TARGET" "$KERNEL" obj/ext2-probe.prg --rev0
-          python3 tools/test-ext2-boot.py "$TARGET" "$KERNEL" obj/ext2-probe.prg --root-only
-          python3 tools/test-ext2-boot.py "$TARGET" "$KERNEL" obj/ext2-probe.prg --mounts-only
-
   # Temporary: pin the build matrix until Ubuntu 26.04 compatibility is validated.
   elf-shared-core:
     name: x32 ELF shared-library metadata
@@ -801,7 +708,7 @@ jobs:
           arch: ${{ matrix.arch }}
       - uses: ./.github/actions/apt-install
         with:
-          packages: ${{ matrix.qemu }} dosfstools mtools fonts-dejavu-core fonts-inter fonts-tlwg-loma-otf fonts-liberation
+          packages: ${{ matrix.qemu }} dosfstools mtools e2fsprogs fonts-dejavu-core fonts-inter fonts-tlwg-loma-otf fonts-liberation
       - name: Install fontTools
         run: python3 -m pip install fonttools
       - name: Exercise timer preemption, executable replacement and PROCESS descriptors
@@ -952,6 +859,40 @@ jobs:
           path: |
             obj/binfmt/m68k*/*.log
             obj/binfmt/m68k*/test.json
+          retention-days: 14
+      - name: Run XFS BIO and ext2 qualification
+        if: ${{ !cancelled() && steps.standard.outcome != 'skipped' }}
+        timeout-minutes: 20
+        env:
+          XFS_PROFILE: ${{ matrix.arch == 'x86_64' && 'x32' || matrix.arch }}
+        run: |
+          set -o pipefail
+          mkdir -p logs
+          tools/ci-xfs-bio.sh "$XFS_PROFILE" 2>&1 | tee "logs/xfs-bio-$XFS_PROFILE.log"
+      - uses: ./.github/actions/setup-hatari
+        id: xfs_hatari
+        if: ${{ !cancelled() && matrix.arch == 'm68k' && steps.standard.outcome != 'skipped' }}
+      - uses: actions/checkout@v4
+        id: xfs_freemint_rom
+        if: ${{ !cancelled() && steps.xfs_hatari.outcome == 'success' }}
+        with:
+          ref: 01035d0c0cfe7aea0f4d02f5033da18caf5ecc84
+          path: freemint-boot-rom
+      - name: Run m68k fastcall ext2 and FreeMiNT FAT media exchange
+        if: ${{ !cancelled() && steps.xfs_freemint_rom.outcome == 'success' }}
+        timeout-minutes: 20
+        run: |
+          set -o pipefail
+          mkdir -p logs
+          tools/ci-xfs-bio.sh m68k-fastcall freemint-boot-rom 2>&1 | tee logs/xfs-bio-m68k-fastcall.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-xfs-bio-${{ matrix.machine }}
+          path: |
+            logs/xfs-bio-*.log
+            logs/xfs-bio-*/*.config
+          if-no-files-found: ignore
           retention-days: 14
 
   release-archives:

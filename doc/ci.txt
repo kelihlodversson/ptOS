@@ -35,7 +35,7 @@ ARM and x32 each retain a clean Pexec staging build with separate logs and
 effective configurations for the image-policy and private-snapshot probes.
 Moving the three staging profiles into the timer jobs removed three runner
 jobs. The All builds gate requires success from the combined QEMU jobs.
-The same three native QEMU jobs finish with a separate clean B2 IRQ
+The same three native QEMU jobs include a separate clean B2 IRQ
 build and boot. Each keeps its own log and effective configuration on
 x32, ARM and m68k. The B2 profile enables mmap and retained IRQ probes
 while the standard timer profile keeps its normal CUIS wait coverage.
@@ -57,6 +57,14 @@ These cases keep individual logs and verdicts. The ARM regression job
 keeps the Pi 0/1 and Pi 2 boots and the ARM fork and executable-handler
 checks. The x32 build groups retain the desktop and executable-handler
 checks. This saves one more job and three full regression runs.
+
+The native runners also execute the XFS BIO and ext2 cases on x32,
+ARM and m68k, with a separate m68k fastcall profile for the
+FreeMiNT FAT media exchange and ext2. Each case starts from a clean
+build and records its BIO and ext2 configs and log. The FreeMiNT peer
+still uses the pinned ST ROM and independent FAT driver, while the
+ptOS peer runs the candidate kernel. This saves four runner jobs and
+keeps all four profiles under the All builds gate.
 
 The extended Build tier runs the Hatari B2 IRQ matrix nightly and on
 manual dispatch. It retains the explicit IRQ refusal probe on Falcon
