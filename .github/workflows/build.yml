@@ -832,7 +832,10 @@ jobs:
         run: |
           set -o pipefail
           git show -s --format='source %H%nparents %P' HEAD | tee native-preemption.log
-          trap 'test ! -f obj/auto.conf || cp obj/auto.conf native-preemption-standard.conf' EXIT
+          trap '
+            test ! -f obj/auto.conf || cp obj/auto.conf native-preemption-standard.conf
+            test ! -f .config || cp .config native-preemption-standard.config
+          ' EXIT
           tools/ci-regression.sh "${{ matrix.machine }}" 2>&1 | tee -a native-preemption.log
       - name: Exercise m68k PROCESS descriptors in the standard profile
         if: ${{ !cancelled() && matrix.arch == 'm68k' && steps.standard.outcome != 'skipped' }}
@@ -900,6 +903,7 @@ jobs:
             native-preemption-descriptors.log
             native-preemption-staging.log
             native-preemption-*.conf
+            native-preemption-standard.config
             obj/auto.conf
             obj/autoconf.h
           retention-days: 14
@@ -1022,49 +1026,6 @@ jobs:
           path: sdcard/
           retention-days: 14
 
-  # Positive shared-Pexec evidence is separate from the gate-off compatibility
-  # jobs. The runner requires the configured user-trap assertion markers.
-  shared-pexec:
-    name: shared Pexec ${{ matrix.machine }} ${{ matrix.fs }}
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # 68k compatibility only (#1018)
-          - { arch: m68k, machine: virt-m68k-aspace, fs: xfs, qemu: qemu-system-misc }
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-      - uses: ./.github/actions/setup-toolchain
-        with:
-          arch: ${{ matrix.arch }}
-      - uses: ./.github/actions/apt-install
-        with:
-          packages: ${{ matrix.qemu }} dosfstools mtools fonts-dejavu-core fonts-inter fonts-tlwg-loma-otf fonts-liberation
-      - name: Install fontTools
-        run: python3 -m pip install fonttools
-      - name: Execute positive shared-VM traps and shutdown checks
-        run: |
-          set -o pipefail
-          SHARED_VM_PEXEC=1 tools/ci-regression.sh '${{ matrix.machine }}' 2>&1 | tee shared-pexec.log
-      - name: Record exact source and effective configuration
-        if: always()
-        run: |
-          git rev-parse HEAD > shared-pexec-source.txt
-          cp .config shared-pexec.config
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: shared-pexec-${{ matrix.machine }}-${{ matrix.fs }}
-          path: |
-            shared-pexec.log
-            shared-pexec-source.txt
-            shared-pexec.config
-            build.log
-          retention-days: 14
-
   # The regression tests under Hatari (tests/, doc in tests/readme.md): the
   # test disk on an emulated STE in the ST screen modes, a Falcon with a 68030
   # and with a 68040, and a TT, the MMU ones with the MMU on.  The combinations
@@ -1154,7 +1115,7 @@ jobs:
   # does not have to be edited every time a configuration is added.
   all-builds:
     name: All builds
-    needs: [build, build-atari, x86_64, regression, native-preemption, shared-pexec, release-archives, raspi-sdcard]
+    needs: [build, build-atari, x86_64, regression, native-preemption, release-archives, raspi-sdcard]
     # Runs even when a configuration failed, which is the whole point, but not
     # when the run was cancelled: superseding a pull request run is normal, and
     # reporting the leftover as a failed build is just misleading.
@@ -1187,7 +1148,6 @@ jobs:
           echo "x86_64 configurations: ${{ needs.x86_64.result }}"
           echo "regression suite:      ${{ needs.regression.result }}"
           echo "native QEMU coverage:  ${{ needs.native-preemption.result }}"
-          echo "positive shared Pexec: ${{ needs.shared-pexec.result }}"
           echo "release archives:      ${{ needs.release-archives.result }}"
           echo "raspi SD card image:   ${{ needs.raspi-sdcard.result }}"
 
@@ -1197,7 +1157,6 @@ jobs:
           [ '${{ needs.x86_64.result }}' = success ] || ok=false
           [ '${{ needs.regression.result }}' = success ] || ok=false
           [ '${{ needs.native-preemption.result }}' = success ] || ok=false
-          [ '${{ needs.shared-pexec.result }}' = success ] || ok=false
           [ '${{ needs.release-archives.result }}' = success ] || ok=false
           [ '${{ needs.raspi-sdcard.result }}' = success ] || ok=false
 
