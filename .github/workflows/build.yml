@@ -609,8 +609,9 @@ jobs:
   native-preemption:
     name: Native timer preemption ${{ matrix.machine }} ${{ matrix.fs }}
     runs-on: ubuntu-24.04
-    # Leave room for sequential IRQ, XFS and graphics deadlines, setup and artifact uploads.
-    timeout-minutes: ${{ matrix.arch == 'm68k' && 180 || matrix.arch == 'arm' && 130 || 60 }}
+    # ARM and m68k have up to 127 and 197 minutes of test steps, respectively.
+    # Leave the rest for setup and artifact uploads.
+    timeout-minutes: ${{ matrix.arch == 'm68k' && 220 || matrix.arch == 'arm' && 150 || 60 }}
     strategy:
       fail-fast: false
       matrix:
@@ -632,6 +633,7 @@ jobs:
         run: python3 -m pip install fonttools
       - name: Exercise timer preemption, executable replacement and PROCESS descriptors
         id: standard
+        timeout-minutes: ${{ matrix.arch == 'm68k' && 20 || matrix.arch == 'arm' && 15 || 60 }}
         env:
           EXEC_REPLACEMENT_TEST: '1'
           EXEC_HANDOFF_TEST: '1'
@@ -651,6 +653,7 @@ jobs:
           tools/ci-regression.sh "${{ matrix.machine }}" 2>&1 | tee -a native-preemption.log
       - name: Exercise m68k PROCESS descriptors in the standard profile
         if: ${{ !cancelled() && matrix.arch == 'm68k' && steps.standard.outcome != 'skipped' }}
+        timeout-minutes: 20
         env:
           EXEC_REPLACEMENT_TEST: '1'
           EXEC_HANDOFF_TEST: '1'
@@ -770,6 +773,7 @@ jobs:
           retention-days: 14
       - name: Run native executable-handler boot tests
         if: ${{ !cancelled() && matrix.arch == 'm68k' && steps.standard.outcome != 'skipped' }}
+        timeout-minutes: 15
         run: tools/ci-binfmt.sh m68k
       - uses: actions/upload-artifact@v4
         if: always() && matrix.arch == 'm68k'
@@ -819,8 +823,9 @@ jobs:
         env:
           GRAPHICS_PROFILES: ${{ matrix.arch == 'm68k' && 'cdis cdis-fastcall desktop' || 'cdis desktop' }}
         run: |
+          # Each profile owns the build tree until its entire process group exits.
           tools/ci-group.sh --names "$GRAPHICS_PROFILES" \
-            timeout --kill-after=30s 10m tools/ci-native-graphics.sh '${{ matrix.arch }}'
+            timeout --signal=KILL 10m tools/ci-native-graphics.sh '${{ matrix.arch }}'
       - uses: actions/upload-artifact@v4
         if: always() && matrix.arch != 'x86_64'
         with:
