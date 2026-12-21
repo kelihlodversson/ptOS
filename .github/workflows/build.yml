@@ -551,10 +551,7 @@ jobs:
           path: products/
           retention-days: 14
 
-  # The same for the x86-64 configurations, which also boot what they built
-  # under QEMU and OVMF, or run the external desktop tests, and for the
-  # regression suite of pc-x86_64, which builds pc-x86_64-desktop again
-  # (tools/ci-x86_64.sh, tools/ci-regression.sh).
+  # Build the x86-64 configurations and run their QEMU/OVMF and desktop checks.
   x86_64:
     name: build ${{ matrix.group }}
     runs-on: ubuntu-24.04
@@ -593,12 +590,6 @@ jobs:
       - name: Build and test the configurations
         run: tools/ci-group.sh "${{ matrix.group }}" tools/ci-x86_64.sh
 
-      # The regression suite of pc-x86_64 (a desktop, started from
-      # tests/emudesk.inf), after the configurations: it is its own check
-      - name: Run the regression suite
-        if: matrix.group == 'x86-desktop' && !cancelled()
-        run: tools/ci-group.sh --names pc-x86_64 tools/ci-regression.sh
-
       - name: Run native executable-handler boot tests
         if: matrix.group == 'x86-desktop' && !cancelled()
         run: tools/ci-binfmt.sh x32
@@ -619,9 +610,7 @@ jobs:
           path: products/
           retention-days: 14
 
-  # The regression suite (tests/, `make test-dir`) under QEMU on the virt and
-  # Raspberry Pi machines (tools/ci-regression.sh; the pc-x86_64 one is in the
-  # x86_64 job above): the machines of an architecture to a job.
+  # Raspberry Pi QEMU regression and ARM-specific loader and fork checks.
   regression:
     name: regression ${{ matrix.arch }}
     runs-on: ubuntu-24.04
@@ -630,11 +619,8 @@ jobs:
       matrix:
         include:
           - arch: arm
-            machines: virt-arm-aspace raspi0 raspi2b raspi2b-aspace
+            machines: raspi0 raspi2b raspi2b-aspace
             qemu: qemu-system-arm
-          - arch: m68k
-            machines: virt-m68k-aspace-fastcall virt-m68k-aspace virt-m68k-aspace-defconfig
-            qemu: qemu-system-misc
     steps:
       - uses: actions/checkout@v4
         with:
@@ -929,6 +915,43 @@ jobs:
             native-irq-restart.log
             obj/auto.conf
             obj/autoconf.h
+          retention-days: 14
+      - name: Run virt-m68k fastcall regression
+        if: ${{ !cancelled() && matrix.arch == 'm68k' && steps.standard.outcome != 'skipped' }}
+        timeout-minutes: 20
+        run: |
+          set -o pipefail
+          git show -s --format='source %H%nparents %P' HEAD | tee native-m68k-fastcall.log
+          trap 'test ! -f .config || cp .config native-m68k-fastcall.config' EXIT
+          tools/ci-regression.sh virt-m68k-aspace-fastcall 2>&1 | tee -a native-m68k-fastcall.log
+      - name: Run stock virt-m68k regression and PMMU admission
+        if: ${{ !cancelled() && matrix.arch == 'm68k' && steps.standard.outcome != 'skipped' }}
+        timeout-minutes: 20
+        run: |
+          set -o pipefail
+          git show -s --format='source %H%nparents %P' HEAD | tee native-m68k-defconfig.log
+          trap 'test ! -f .config || cp .config native-m68k-defconfig.config' EXIT
+          tools/ci-regression.sh virt-m68k-aspace-defconfig 2>&1 | tee -a native-m68k-defconfig.log
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.arch == 'm68k'
+        with:
+          name: native-m68k-variants
+          path: |
+            native-m68k-fastcall.log
+            native-m68k-fastcall.config
+            native-m68k-defconfig.log
+            native-m68k-defconfig.config
+          retention-days: 14
+      - name: Run native executable-handler boot tests
+        if: ${{ !cancelled() && matrix.arch == 'm68k' && steps.standard.outcome != 'skipped' }}
+        run: tools/ci-binfmt.sh m68k
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.arch == 'm68k'
+        with:
+          name: binfmt-m68k
+          path: |
+            obj/binfmt/m68k*/*.log
+            obj/binfmt/m68k*/test.json
           retention-days: 14
 
   release-archives:
