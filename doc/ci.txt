@@ -48,6 +48,16 @@ log and both the generated and Kconfig configurations before starting
 the B2 build. This removes one runner job and its redundant build and
 OrthoTOS and regression boots. All builds requires the combined lane.
 
+The native QEMU profiles also replace the separate pc-x86_64, virt ARM
+and stack-ABI virt m68k runs of the main regression suite. The retained
+profiles add test instrumentation to the baseline configurations. The
+m68k job still boots the stock defconfig and checks PMMU admission,
+boots the fastcall profile, and runs the m68k executable-handler cases.
+These cases keep individual logs and verdicts. The ARM regression job
+keeps the Pi 0/1 and Pi 2 boots and the ARM fork and executable-handler
+checks. The x32 build groups retain the desktop and executable-handler
+checks. This saves one more job and three full regression runs.
+
 The extended Build tier runs the Hatari B2 IRQ matrix nightly and on
 manual dispatch. It retains the explicit IRQ refusal probe on Falcon
 68030, and the retained IRQ, register/FPU and exact-child probes on
