@@ -865,8 +865,10 @@ jobs:
           EXEC_REPLACEMENT_TEST: '1'
           EXEC_HANDOFF_TEST: '1'
           PROCESS_FILES_TEST: '1'
+          # The m68k OrthoTOS integration profile also enables image-policy
+          # and private-snapshot probes.
           SHARED_VM_PEXEC: ${{ matrix.arch == 'm68k' && '1' || '0' }}
-          FPOLL_PROVIDER_TEST: ${{ matrix.arch != 'm68k' && '1' || '0' }}
+          FPOLL_PROVIDER_TEST: '1'
           REGRESSION_RAW_DISK: '1'
         run: |
           set -o pipefail
@@ -914,20 +916,16 @@ jobs:
           tools/check-build-warnings.sh native-preemption-eager.log
           make test-dir 2>&1 | tee -a native-preemption-eager.log
           tools/run-regression-tests.sh pc-x86_64 2>&1 | tee -a native-preemption-eager.log
-      # This clean build follows the eager x32 case, which needs the
-      # standard configuration left in the worktree.
+      # m68k exercises staging in the standard profile. On x32 this clean
+      # build follows the eager case, which needs the standard configuration.
       - name: Exercise Pexec staging, executable replacement and rollback
-        if: ${{ !cancelled() && steps.standard.outcome != 'skipped' }}
+        if: ${{ !cancelled() && matrix.arch != 'm68k' && steps.standard.outcome != 'skipped' }}
         timeout-minutes: 30
         env:
           EXEC_REPLACEMENT_TEST: '1'
           EXEC_HANDOFF_TEST: '1'
           EXEC_STAGING_PROFILE: '1'
-          # 68k MMU only (#1018): ARM/x32 have no shared-VM Pexec.
-          SHARED_VM_PEXEC: ${{ matrix.arch == 'm68k' && '1' || '0' }}
           PROCESS_FILES_TEST: '1'
-          # This m68k profile uses the small nested probe to fit the classic window.
-          FPOLL_PROVIDER_TEST: ${{ matrix.arch == 'm68k' && matrix.fs == 'xfs' && '1' || '0' }}
         run: |
           set -o pipefail
           git show -s --format='source %H%nparents %P' HEAD | tee native-preemption-staging.log
