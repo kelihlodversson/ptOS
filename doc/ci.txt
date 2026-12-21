@@ -38,6 +38,13 @@ jobs. The All builds gate requires success from the combined QEMU jobs.
 The native B2 IRQ and dedicated shared-Pexec jobs remain during the profile
 audit.
 
+ParaTOS's OrthoTOS boot check owns the classic PRG command-tail, ARGV,
+basepage, relocation and staged load/GO matrix. The existing ptLibc
+Pexecve check owns C wrapper translation. The ptOS harness keeps the
+native Pexecve and clone contracts, including replacement and rollback,
+and representative PRG startup and shared/private GO checks on the
+actual kernel.
+
 The job counts, retired target names and timings below document past audits.
 
 The checks of a pull request
