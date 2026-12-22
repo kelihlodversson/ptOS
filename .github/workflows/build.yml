@@ -591,6 +591,7 @@ jobs:
       - name: Run production timer policy on Falcon and TT
         env:
           HATARI_TIMER_PROFILES: ${{ matrix.profiles }}
+          HATARI_TIMER_SUITE: ${{ github.event_name == 'pull_request' && 'focused' || 'full' }}
         run: |
           git show -s --format='source %H%nparents %P' HEAD
           tools/ci-group.sh --names "$HATARI_TIMER_PROFILES" \

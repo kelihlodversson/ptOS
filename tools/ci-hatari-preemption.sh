@@ -1,6 +1,7 @@
 #!/bin/sh
-# Run production timer preemption with the full native ROM fixtures.
+# Run production timer preemption with the native ROM fixtures.
 # Usage: tools/ci-hatari-preemption.sh [CPU [ABI-FPU]]
+# HATARI_TIMER_SUITE selects the focused PR shell or the full regression shell.
 set -eu
 mkdir -p logs
 cpu=${1:-68040}
@@ -8,6 +9,12 @@ case $cpu in
     68030) config=falcon-aspace; falcon=f030a; tt=tta ;;
     68040) config=falcon-aspace040; falcon=f040a; tt=tt040a ;;
     *) echo "unsupported Hatari timer CPU: $cpu" >&2; exit 2 ;;
+esac
+suite=${HATARI_TIMER_SUITE:-full}
+case $suite in
+    focused) disk=test-hd-hatari-timer.img ;;
+    full) disk=test-hd-shell.img ;;
+    *) echo "unsupported Hatari timer suite: $suite" >&2; exit 2 ;;
 esac
 
 profile=${2:-}
@@ -72,14 +79,19 @@ make -j"$(getconf _NPROCESSORS_ONLN)" >"$log_prefix.build" 2>&1 || {
     exit 1
 }
 cp obj/auto.conf "$log_prefix.auto.conf"
-make test-hd-shell >"$log_prefix.testdisk" 2>&1
+make "$disk" >"$log_prefix.testdisk" 2>&1
+callback_check=
+if grep -qx 'CONF_WITH_CALLBACK_FPU_TEST=y' "${KCONFIG_CONFIG:-.config}"; then
+    callback_check=--require-callback-fpu
+fi
 halt=$(awk '/^ +0x[0-9a-f]+ +halt$/ { print $1; exit }' emutos.map)
 panic=$(awk '/^ +0x[0-9a-f]+ +dopanic$/ { print $1; exit }' emutos.map)
 test -n "$halt"
 test -n "$panic"
 run_mode() {
-    python3 tools/run-hatari-tests.py --tos "$rom" --disk test-hd-shell.img \
+    python3 tools/run-hatari-tests.py --tos "$rom" --disk "$disk" \
         --mode "$1" ${HATARI_TIMER_FPU:+--timer-fpu "$HATARI_TIMER_FPU"} \
+        --timer-suite "$suite" ${callback_check:+"$callback_check"} \
         --timeout 1200 --require-native-preemption --halt "$halt" --panic "$panic" \
         >"$log_prefix-$1.log" 2>&1
 }
