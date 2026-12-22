@@ -132,6 +132,15 @@ serial log for every boot that produced one. The x86-desktop group runs
 its own desktop and executable-handler checks. This brings ordinary Build
 to 17 jobs.
 
+The arm-rpi build group also runs the Pi 0/1, Pi 2 and Pi 2 ASPACE QEMU
+regressions, the ARM saved-return check and the native executable-handler
+tests. It uploads the original kernel and SD artifacts before the test
+profiles rebuild the kernels. The regressions can run after a build or
+packaging failure when their tools are available. The per-profile verdicts
+reach All builds through the arm-rpi group. The group uploads binfmt-arm
+with the executable-handler results. Sharing the runner and tool setup
+brings ordinary Build to 16 jobs.
+
 When the Amiberry path filter matches a PR, the workflow uses five
 runner jobs: emulator setup, Amiga ROM boot and regression, and one
 production timer job for each of 68030, 68040 and 68060. Each CPU job
