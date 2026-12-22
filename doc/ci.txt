@@ -82,16 +82,19 @@ PRs, and the QEMU B2 matrix retains its existing triggers. To qualify
 changes to m68k IRQ return, FPU state or the Hatari harness, dispatch
 Build on the candidate branch.
 
-The six production Hatari timer profiles share three runners. The
-68030 no-FPU and 68881 stack cases share one runner, the two 68882 cases
-share a second, and the 68040 stack and fastcall cases share a third.
+The six production Hatari timer profiles share two runners on pull
+requests. One runs the four 68030 cases and the other runs the two
+68040 cases. On nightly, manual and push runs, the 68030 no-FPU and
+68881 stack cases have their own runner, the two 68882 cases share a
+second, and the two 68040 cases share a third.
 Every profile runs Falcon and TT concurrently against separate copies
 of its test disk. Each starts from a clean build, publishes its own
-effective configuration and logs, and reports an independent result
-with a 50-minute deadline. A profile failure
-still allows the next profile to run. The Hatari tests gate requires
-success from the regular regressions and the production timer groups.
-This saves three Build runner jobs.
+effective configuration and logs, and reports an independent result with
+a 50-minute deadline. A profile failure still allows the next profile
+to run. The Hatari tests gate requires success from the regular
+regressions and the production timer groups. The combined 68030 group
+shares toolchain and Hatari setup across all four PR cases and saves one
+more runner job, bringing the ordinary Build workflow to 21 jobs.
 
 On pull requests the production timer groups use a focused shell with
 the existing Pclone suite and the typed FPU callback suite where enabled.
@@ -99,8 +102,7 @@ Each boot requires a fresh focused-shell receipt, the same native timer
 verdicts and ROM halt, and the callback verdict when enabled. The ordinary
 Hatari groups still run their full regressions on Falcon and TT. The timer
 groups run the full suite in each of their six configurations on nightly,
-manual and push runs. The production ROMs, emulator modes, and number of
-boots and jobs stay the same.
+manual and push runs.
 
 When the Amiberry path filter matches a PR, the workflow uses five
 runner jobs: emulator setup, Amiga ROM boot and regression, and one
