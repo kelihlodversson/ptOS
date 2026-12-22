@@ -141,12 +141,13 @@ reach All builds through the arm-rpi group. The group uploads binfmt-arm
 with the executable-handler results. Sharing the runner and tool setup
 brings ordinary Build to 16 jobs.
 
-The arm-virt build group shares the native virt-ARM runner and SDK.
-The clone ABI layout check and preset builds run after the native tests
-and their artifact uploads, with a clean object directory. The builds can
-still run after a native test failure when the SDK and ABI layout check
-succeed. The group uploads ptos-arm-virt separately, and All builds
-requires the combined result. Ordinary Build uses 15 jobs.
+The arm-virt and m68k-other build groups share their respective native
+virt runners and SDKs. The clone ABI layout checks and preset builds
+follow the native tests and their artifact uploads, with a clean object
+directory for the builds. The builds can run after a native test failure
+when the SDK and ABI layout check succeed. The groups upload ptos-arm-virt
+and ptos-m68k-other separately, and All builds requires the combined
+results. Ordinary Build uses 14 jobs.
 
 When the Amiberry path filter matches a PR, the workflow uses five
 runner jobs: emulator setup, Amiga ROM boot and regression, and one

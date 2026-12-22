@@ -309,7 +309,6 @@ jobs:
         # The configurations of a group are in .github/ci-configs
         include:
           - {group: m68k-amiga, arch: m68k}
-          - {group: m68k-other, arch: m68k}
           - {group: arm-rpi, arch: arm}
     steps:
       # native graphics libraries use the FreeType submodule
@@ -321,10 +320,6 @@ jobs:
         id: sdk
         with:
           arch: ${{ matrix.arch }}
-
-      - name: Check clone user ABI layout
-        if: matrix.group == 'm68k-other'
-        run: sh tools/check-clone-layout.sh "${{ matrix.arch }}"
 
       - name: Build the configurations
         run: tools/ci-group.sh "${{ matrix.group }}" tools/ci-build.sh
@@ -658,15 +653,15 @@ jobs:
   native-preemption:
     name: Native timer preemption ${{ matrix.machine }} ${{ matrix.fs }}
     runs-on: ubuntu-24.04
-    # Allow for native test deadlines, the ARM preset builds and runner setup.
-    timeout-minutes: ${{ matrix.arch == 'm68k' && 220 || matrix.arch == 'arm' && 165 || 60 }}
+    # Allow for native test deadlines, preset builds and runner setup.
+    timeout-minutes: ${{ matrix.arch == 'm68k' && 235 || matrix.arch == 'arm' && 165 || 60 }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - {arch: x86_64, machine: pc-x86_64, fs: xfs, qemu: qemu-system-x86 ovmf}
           - {arch: arm, machine: virt-arm-aspace, fs: xfs, qemu: qemu-system-arm, group: arm-virt}
-          - {arch: m68k, machine: virt-m68k-aspace, fs: xfs, qemu: qemu-system-misc}
+          - {arch: m68k, machine: virt-m68k-aspace, fs: xfs, qemu: qemu-system-misc, group: m68k-other}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -883,24 +878,24 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-      - name: Check ARM clone user ABI layout
-        id: arm_virt_layout
-        if: ${{ !cancelled() && matrix.group == 'arm-virt' && steps.sdk.outcome == 'success' }}
-        run: sh tools/check-clone-layout.sh arm
+      - name: Check clone user ABI layout
+        id: preset_layout
+        if: ${{ !cancelled() && matrix.group != '' && steps.sdk.outcome == 'success' }}
+        run: sh tools/check-clone-layout.sh '${{ matrix.arch }}'
 
-      - name: Build the virt ARM configurations
-        if: ${{ !cancelled() && steps.arm_virt_layout.outcome == 'success' }}
+      - name: Build the virt configurations
+        if: ${{ !cancelled() && steps.preset_layout.outcome == 'success' }}
         timeout-minutes: 15
         run: |
           # A timed-out native test can leave partial make dependency files.
           git clean -qfdx -- obj/
           tools/ci-group.sh '${{ matrix.group }}' tools/ci-build.sh
 
-      - name: Keep the virt ARM build products
-        if: always() && matrix.group == 'arm-virt'
+      - name: Keep the virt build products
+        if: always() && matrix.group != ''
         uses: actions/upload-artifact@v4
         with:
-          name: ptos-arm-virt
+          name: ptos-${{ matrix.group }}
           path: products/
           retention-days: 14
 
@@ -1002,7 +997,7 @@ jobs:
           echo "m68k and arm builds (including release archives and Pi regressions): ${{ needs.build.result }}"
           echo "Atari builds:          ${{ needs.build-atari.result }}"
           echo "x86_64 configurations: ${{ needs.x86_64.result }}"
-          echo "native QEMU coverage and virt ARM builds: ${{ needs.native-preemption.result }}"
+          echo "native QEMU coverage and virt builds: ${{ needs.native-preemption.result }}"
 
           ok=true
           [ '${{ needs.build.result }}' = success ] || ok=false
