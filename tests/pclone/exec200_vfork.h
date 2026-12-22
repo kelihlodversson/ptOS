@@ -1,13 +1,10 @@
-/* Public Pvfork with a replacement in the other executable format. */
+/* Public Pvfork with a native ELF replacement. */
 #ifndef EXEC200_VFORK_H
 #define EXEC200_VFORK_H
 
 #include "gemdos_search.h"
-#ifdef TEST_NATIVE_ELF_ENTRY
-#include "../launch.h"
-#endif
 
-#if defined(__mc68000__) && defined(TEST_HAS_PRG_FIXTURES) && defined(TEST_WITH_ELF_LOADER) && defined(TEST_WITH_FORK)
+#if defined(__mc68000__) && defined(TEST_WITH_ELF_LOADER) && defined(TEST_WITH_FORK)
 #define EXEC200_VFORK_CASE 5
 #define EXEC200_VFORK_GATE "VF200GO.TMP"
 
@@ -31,11 +28,7 @@ static __attribute__((unused)) void exec200_vfork_source(const char *target)
     if (child==0) {
         EXEC_REPLACE_TEST_STATE original;
         EXEC200_TAIL t={0};
-#ifdef TEST_NATIVE_ELF_ENTRY
         long failed=test_launch(200,"NOVF200.TOS",0);
-#else
-        long failed=Pexec(200,"NOVF200.TOS","",0);
-#endif
         if (failed!=-33L) exec200_fail(who,"failed replacement",failed);
         exec200_saved_credentials(who);
         (void)Syield();

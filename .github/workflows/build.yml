@@ -39,88 +39,6 @@ permissions:
   contents: read
 
 jobs:
-  native-cdis-scene:
-    name: Native libvdi and CDIS scanout (${{ matrix.arch }}${{ matrix.fastcall && ' fastcall' || '' }})
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {arch: arm, guest: ARM, qemu: qemu-system-arm}
-          - {arch: m68k, guest: M68K, qemu: qemu-system-misc}
-          - {arch: m68k, guest: M68K, qemu: qemu-system-misc, fastcall: 'y'}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-      - uses: ./.github/actions/setup-toolchain
-        with:
-          arch: ${{ matrix.arch }}
-      - uses: ./.github/actions/apt-install
-        with:
-          packages: dosfstools mtools ${{ matrix.qemu }}
-      - name: Verify routed input, direct surface writes and console restoration
-        env:
-          ARCH_NAME: ${{ matrix.arch }}
-          FASTCALL: ${{ matrix.fastcall }}
-          GUEST: ${{ matrix.guest }}
-        run: |
-          make "virt-${ARCH_NAME}-aspace_defconfig"
-          CONFIG_= python3 - <<'PYCONFIG'
-          import os
-          import kconfiglib
-          config = kconfiglib.Kconfig()
-          config.load_config()
-          options = ["CONF_WITH_MMAP", "CONF_WITH_ELF_SHARED", "CONF_WITH_CDIS_SURFACES",
-                     "CONF_WITH_CUIS", "CONF_WITH_USER_CALLBACKS"]
-          if os.environ["FASTCALL"] == "y":
-              options.append("CONF_WITH_MFASTCALL")
-          for name in options:
-              config.syms[name].set_value(2)
-              assert config.syms[name].str_value == "y", name
-          config.write_config()
-          PYCONFIG
-          make -j2 all obj/libvdi/SCENEN.TOS obj/libvdi/MODTEST.TOS obj/libvdi/probe.so
-          python3 tools/test-cdis-native.py "$GUEST" --typed-vectors
-          if [ "$GUEST" = M68K ]; then
-            make -j2 obj/libvdi/SCENEF.TOS obj/libvdi/MODTEF.TOS obj/libvdi/fast/probe.so
-            python3 tools/test-cdis-native.py "$GUEST" --fastcall --typed-vectors
-          fi
-
-  native-aes-desktop:
-    name: Native libaes desktop (${{ matrix.arch }})
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {arch: arm, guest: ARM, qemu: qemu-system-arm}
-          - {arch: m68k, guest: M68K, qemu: qemu-system-misc}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-      - uses: ./.github/actions/setup-toolchain
-        with:
-          arch: ${{ matrix.arch }}
-      - uses: ./.github/actions/apt-install
-        with:
-          packages: dosfstools mtools cmake ${{ matrix.qemu }}
-      - name: Boot the external desktop and exercise native GEM
-        env:
-          ARCH_NAME: ${{ matrix.arch }}
-          GUEST: ${{ matrix.guest }}
-        run: |
-          make "virt-${ARCH_NAME}-desktop_defconfig"
-          make -j2 all obj/desk/NATIVES.ACC
-          python3 tools/test-native-desktop.py "$GUEST"
-          if [ "$GUEST" = M68K ]; then
-            make -j2 orthotos-boot-test obj/desk/CLASSIC.ACC
-            python3 tools/test-native-desktop.py "$GUEST" --legacy-accessory
-            make -j2 orthotos-boot-test ORTHOTOS_FASTCALL=ON
-            python3 tools/test-native-desktop.py "$GUEST" --legacy-accessory
-          fi
-
   # Temporary: pin the build matrix until Ubuntu 26.04 compatibility is validated.
   elf-shared-core:
     name: x32 ELF shared-library metadata
@@ -691,7 +609,9 @@ jobs:
   native-preemption:
     name: Native timer preemption ${{ matrix.machine }} ${{ matrix.fs }}
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ matrix.arch == 'arm' && 40 || 60 }}
+    # ARM and m68k have up to 127 and 197 minutes of test steps, respectively.
+    # Leave the rest for setup and artifact uploads.
+    timeout-minutes: ${{ matrix.arch == 'm68k' && 220 || matrix.arch == 'arm' && 150 || 60 }}
     strategy:
       fail-fast: false
       matrix:
@@ -713,13 +633,12 @@ jobs:
         run: python3 -m pip install fonttools
       - name: Exercise timer preemption, executable replacement and PROCESS descriptors
         id: standard
+        timeout-minutes: ${{ matrix.arch == 'm68k' && 20 || matrix.arch == 'arm' && 15 || 60 }}
         env:
           EXEC_REPLACEMENT_TEST: '1'
           EXEC_HANDOFF_TEST: '1'
           PROCESS_FILES_TEST: '1'
-          # The m68k OrthoTOS integration profile also enables image-policy
-          # and private-snapshot probes.
-          SHARED_VM_PEXEC: ${{ matrix.arch == 'm68k' && '1' || '0' }}
+          EXEC_STAGING_PROFILE: ${{ matrix.arch == 'm68k' && '1' || '0' }}
           FPOLL_PROVIDER_TEST: '1'
           REGRESSION_RAW_DISK: '1'
         run: |
@@ -732,6 +651,7 @@ jobs:
           tools/ci-regression.sh "${{ matrix.machine }}" 2>&1 | tee -a native-preemption.log
       - name: Exercise m68k PROCESS descriptors in the standard profile
         if: ${{ !cancelled() && matrix.arch == 'm68k' && steps.standard.outcome != 'skipped' }}
+        timeout-minutes: 20
         env:
           EXEC_REPLACEMENT_TEST: '1'
           EXEC_HANDOFF_TEST: '1'
@@ -851,6 +771,7 @@ jobs:
           retention-days: 14
       - name: Run native executable-handler boot tests
         if: ${{ !cancelled() && matrix.arch == 'm68k' && steps.standard.outcome != 'skipped' }}
+        timeout-minutes: 15
         run: tools/ci-binfmt.sh m68k
       - uses: actions/upload-artifact@v4
         if: always() && matrix.arch == 'm68k'
@@ -869,6 +790,24 @@ jobs:
           set -o pipefail
           mkdir -p logs
           tools/ci-xfs-bio.sh "$XFS_PROFILE" 2>&1 | tee "logs/xfs-bio-$XFS_PROFILE.log"
+      - name: Run native AES desktop and VDI/CDIS scanout
+        if: ${{ !cancelled() && matrix.arch != 'x86_64' && steps.standard.outcome != 'skipped' }}
+        timeout-minutes: 32
+        env:
+          GRAPHICS_PROFILES: ${{ matrix.arch == 'm68k' && 'cdis cdis-fastcall desktop' || 'cdis desktop' }}
+        run: |
+          # Each profile owns the build tree until its entire process group exits.
+          tools/ci-group.sh --names "$GRAPHICS_PROFILES" \
+            timeout --signal=KILL 10m tools/ci-native-graphics.sh '${{ matrix.arch }}'
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.arch != 'x86_64'
+        with:
+          name: native-graphics-${{ matrix.machine }}
+          path: |
+            logs/native-graphics-*/*.log
+            logs/native-graphics-*/*.config
+          if-no-files-found: ignore
+          retention-days: 14
       - uses: ./.github/actions/setup-hatari
         id: xfs_hatari
         if: ${{ !cancelled() && matrix.arch == 'm68k' && steps.standard.outcome != 'skipped' }}

@@ -27,9 +27,9 @@ descriptor tests. On ARM virt and x32, it enables the same Fpoll provider
 fixture as the former descriptor jobs and runs the shared suite once per
 architecture. The eager x32 sub-run restores its previous test settings.
 On virt m68k, the standard timer run uses the staging configuration with
-image-policy, private-snapshot and Fpoll provider probes, and runs the
-OrthoTOS boot check. A separately logged descriptor run retains the base
-configuration without those additions. Combining the m68k staging and
+image-policy, private-snapshot and Fpoll provider probes. A separately
+logged descriptor run retains the base configuration without those
+additions. Combining the m68k staging and
 standard timer profiles saves a full-suite boot.
 ARM and x32 each retain a clean Pexec staging build with separate logs and
 effective configurations for the image-policy and private-snapshot probes.
@@ -41,12 +41,11 @@ x32, ARM and m68k. The B2 profile enables mmap and retained IRQ probes
 while the standard timer profile keeps its normal CUIS wait coverage.
 This removes three more runner jobs without removing a boot. A B2
 failure now also fails the All builds gate through the native QEMU job.
-The m68k standard profile also runs OrthoTOS staged and pathname
-Pexec, image-policy rollback, private snapshots and the shutdown checks
-from the former shared-Pexec job. It publishes the source revision, full
+The m68k standard profile runs image-policy rollback, private snapshots
+and the shutdown checks from the former shared-Pexec job. It publishes the source revision, full
 log and both the generated and Kconfig configurations before starting
-the B2 build. This removes one runner job and its redundant build and
-OrthoTOS and regression boots. All builds requires the combined lane.
+the B2 build. This removes one runner job and a regression boot. All
+builds requires the combined lane.
 
 The native QEMU profiles also replace the separate pc-x86_64, virt ARM
 and stack-ABI virt m68k runs of the main regression suite. The retained
@@ -65,6 +64,14 @@ build and records its BIO and ext2 configs and log. The FreeMiNT peer
 still uses the pinned ST ROM and independent FAT driver, while the
 ptOS peer runs the candidate kernel. This saves four runner jobs and
 keeps all four profiles under the All builds gate.
+
+The ARM and m68k native QEMU jobs also run the external AES desktop
+and VDI/CDIS scanout profiles. The m68k lane retains both the stack
+and fastcall CDIS kernel configurations. ParaTOS CI covers the
+classic EmuDesk accessory with both userspace ABIs. Each profile starts
+from a clean config, publishes its own log and config, and reports a separate
+verdict. This saves five more runner jobs and puts the five profiles
+under the All builds gate.
 
 The extended Build tier runs the Hatari B2 IRQ matrix nightly and on
 manual dispatch. It retains the explicit IRQ refusal probe on Falcon
@@ -85,12 +92,18 @@ B2 IRQ profiles run on matching pushes, weekly, and on manual dispatch.
 That tier retains all 17 jobs and their original assertions. Dispatch
 Amiberry on a candidate branch to qualify these extra FPU or B2 paths.
 
-ParaTOS's OrthoTOS boot check owns the classic PRG command-tail, ARGV,
-basepage, relocation and staged load/GO matrix. The existing ptLibc
-Pexecve check owns C wrapper translation. The ptOS harness keeps the
-native Pexecve and clone contracts, including replacement and rollback,
-and representative PRG startup and shared/private GO checks on the
-actual kernel.
+ParaTOS's OrthoTOS boot check owns classic PRG command tails, ARGV,
+basepages, relocation, environment conversion and the staged load/GO
+matrix. The existing ptLibc Pexecve check owns C wrapper translation.
+ParaTOS also checks successful replacements involving a classic PRG and
+public Pvfork in both directions between ELF and PRG. The ptOS harness
+uses native ELF programs for executable replacement and checks same-PROCESS
+identity, root turnover, rollback, inherited descriptors, credentials,
+retained IRQ retirement and exact-child Pvfork release and reap. Its regression
+disk boots without OrthoTOS. The independently staged executable-handler
+probe verifies the original PRG launch vectors at the interpreter handoff,
+and injects each image construction failure before retrying the PRG-target
+replacement with its native interpreter fixture (#1261).
 
 The job counts, retired target names and timings below document past audits.
 

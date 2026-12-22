@@ -1580,15 +1580,9 @@ ORTHOTOS_LIBDIR = obj/ldso/runtime/GEMSYS/LIB/M68K
 ifeq ($(ORTHOTOS_FASTCALL),ON)
 ORTHOTOS_CMPT_FILE = LIBCMPTF.SO
 ORTHOTOS_LIBC_FILE = LIBCF.SO
-ORTHOTOS_VDI_FILE = LIBVDIF.SO
-ORTHOTOS_FONT_FILE = LIBFT2F.SO
-ORTHOTOS_AES_FILE = LIBAESF.SO
 else ifeq ($(ORTHOTOS_FASTCALL),OFF)
 ORTHOTOS_CMPT_FILE = LIBCMPT.SO
 ORTHOTOS_LIBC_FILE = LIBC.SO
-ORTHOTOS_VDI_FILE = LIBVDI.SO
-ORTHOTOS_FONT_FILE = LIBFT2.SO
-ORTHOTOS_AES_FILE = LIBAES.SO
 else
 $(error ORTHOTOS_FASTCALL must be ON or OFF)
 endif
@@ -1605,7 +1599,6 @@ ORTHOTOS_LIBC = $(PTLIBC_SHARED_DIR)/libc.so
 endif
 ORTHOTOS_LIBS = $(addprefix $(ORTHOTOS_LIBDIR)/,$(ORTHOTOS_LIBC_FILE) $(ORTHOTOS_CMPT_FILE) LD.SO)
 ORTHOTOS_INI = configs/m68k/PTOS.INI
-ORTHOTOS_BOOT_FILES = $(ORTHOTOS_BINDIR) $(ORTHOTOS_INI)
 
 $(ORTHOTOS_SOURCE)/CMakeLists.txt:
 	@echo "$@ missing: run git submodule update --init external/paratos" >&2
@@ -1622,16 +1615,7 @@ $(ORTHOTOS_IMAGE): obj/ldso/ld.so lib/gemlib/mt_gem.h $(ORTHOTOS_LIBC) $(ORTHOTO
 	  -DCMAKE_RUNTIME_OUTPUT_DIRECTORY=$(abspath $(ORTHOTOS_BINDIR))
 	+cmake --build obj/orthotos-build --target paratos
 
-.PHONY: orthotos-boot-files orthotos-boot-test
-ORTHOTOS_TEST_AES = $(if $(CONF_WITH_LIBAES),$(ORTHOTOS_LIBDIR)/$(ORTHOTOS_AES_FILE))
-orthotos-boot-test: orthotos-boot-files $(ORTHOTOS_TEST_AES) $(if $(CONF_WITH_CDIS_SURFACES),$(addprefix $(ORTHOTOS_LIBDIR)/,$(ORTHOTOS_VDI_FILE) $(ORTHOTOS_FONT_FILE)))
-	$(CROSS_COMPILE)nm --defined-only virt-m68k.elf > obj/orthotos-kernel.sym
-	! grep -E ' (GSX_ENTRY|vditrap|linea_vars|linea_init|phys_work|vdi_v[[:alnum:]_]*|normal_blit|bit_blt|FT_[[:alnum:]_]+)$$' obj/orthotos-kernel.sym
-ifdef CONF_WITH_CDIS_SURFACES
-	$(ORTHOTOS_SOURCE)/tests/orthotos/boot.sh "$(CURDIR)" $(ORTHOTOS_IMAGE) $(ORTHOTOS_LIBDIR)/$(ORTHOTOS_CMPT_FILE) $(ORTHOTOS_LIBDIR)/$(ORTHOTOS_LIBC_FILE) $(ORTHOTOS_LIBDIR)/$(ORTHOTOS_VDI_FILE) $(ORTHOTOS_TEST_AES)
-endif
-	$(ORTHOTOS_SOURCE)/tests/orthotos/boot.sh "$(CURDIR)" $(ORTHOTOS_IMAGE) $(ORTHOTOS_LIBDIR)/$(ORTHOTOS_CMPT_FILE) $(ORTHOTOS_LIBDIR)/$(ORTHOTOS_LIBC_FILE)
-
+.PHONY: orthotos-boot-files
 orthotos-boot-files: $(ORTHOTOS_IMAGE) $(ORTHOTOS_INI) $(ORTHOTOS_LIBS)
 endif
 
@@ -1758,7 +1742,6 @@ TEST_CC = $(CC)
 TEST_LIBS = $(LIBS)
 TEST_CPUFLAGS = $(CPUFLAGS)
 endif
-TEST_PRG_FIXTURES = $(if $(BUILD_TOOLCHAIN_ELF),,$(ARCH_M68K))
 
 # ROM-window MMU backends deliberately reject private cloning in aspace_clone.
 # Phase C keeps kernel ownership counters/adapters, but its ROM user proof uses
@@ -1806,8 +1789,7 @@ TEST_CFLAGS = $(TEST_CPUFLAGS) $(CSTANDARD) $(OPTFLAGS) $(DEBUGFLAGS) \
               $(if $(or $(MACHINE_AMIGA),$(CONF_ATARI_HIGHER_HALF)),-DTEST_LOG_FILE) \
               $(if $(CONF_ATARI_HIGHER_HALF),-DTEST_MMU_IO_ADDR=0xffff8240UL -DTEST_MMU_IO_CACHE) \
               $(if $(CONF_AMIGA_HIGHER_HALF),-DTEST_MMU_IO_ADDR=0xf0dff180UL -DTEST_MMU_IO_CACHE) \
-              $(if $(filter y,$(CONF_WITH_ELF_SHARED)),$(if $(or $(ARCH_ARM),$(ARCH_M68K),$(ARCH_X86_64)),-DTEST_WITH_ELF_SHARED)) \
-              $(if $(TEST_PRG_FIXTURES),-DTEST_HAS_PRG_FIXTURES)
+              $(if $(filter y,$(CONF_WITH_ELF_SHARED)),$(if $(or $(ARCH_ARM),$(ARCH_M68K),$(ARCH_X86_64)),-DTEST_WITH_ELF_SHARED))
 
 # obj/pbench_gem.o (tools/pBench/gem.c) gives suites that need it minimal
 # AES/VDI bindings, e.g. text_blit; it is compiled by the pBench rules below.
@@ -1896,21 +1878,6 @@ endif
 runtests.tos: $(TEST_STARTUP) $(TEST_OBJ) $(TEST_SUITE_OBJ) $(LIBCMINI_LIB)
 	$(TEST_LD) $(TEST_LDFLAGS) $(TEST_STARTUP) $(TEST_OBJ) $(TEST_SUITE_OBJ) $(LIBCMINI_LIB) $(TEST_LIBS) -o $@
 
-ifdef LDSO_VECTOR_TEST_PRG
-# minicrt0 only parses the environment. The PRG vector probe needs the
-# full startup that consumes marker 127 and the ARGV=NULL argument block.
-LDSO_VECTOR_TEST_PRG_STARTUP = $(LIBCMINI_OBJDIR)/crt0.o
-$(LDSO_VECTOR_TEST_PRG_STARTUP): $(LIBCMINI_LIB)
-	@$(LIBCMINI_MAKE) $@
-
-obj/pexecve_prg.o: tests/ldso_runtime/pexecve_prg.c $(AUTOCONF_H) | obj
-	$(TEST_CC) $(TEST_CFLAGS) $(DEPFLAGS) -c $< -o $@
-
-$(LDSO_VECTOR_TEST_PRG): $(LDSO_VECTOR_TEST_PRG_STARTUP) obj/pexecve_prg.o $(LIBCMINI_LIB)
-	@mkdir -p $(@D)
-	$(TEST_LD) $(TEST_PRG_LDFLAGS) $^ -L$(dir $(LIBCMINI_LIB)) $(TEST_LIBS) -o $@
-endif
-
 ifeq ($(CONF_WITH_FORK_CORE),y)
 TEST_FORK_PARENT_FILES = FORKPAR.TOS
 obj/fork_parent_native.o: tests/pclone/fork_parent_native.c $(AUTOCONF_H) | obj
@@ -1950,27 +1917,18 @@ EXECHAND.TOS: $(TEST_STARTUP) obj/exec_handoff_native.o $(LIBCMINI_LIB)
 endif
 TOCLEAN += EXECHAND.TOS
 
-# EXEC200.TOS replaces itself with EXEC200B.TOS through public Pexec(200)
-# (tests/pclone/exec200_*.c). On m68k the subject and EXEC200P are classic
-# PRGs, while EXEC200B is ELF, so the replacements cross both format ABIs.
+# The native ELF subject replaces itself with another ELF image through Pexecve(200).
 ifeq ($(CONF_WITH_EXEC_REPLACEMENT_TEST),y)
 TEST_EXEC200_FILES = EXEC200.TOS EXEC200B.TOS
 TEST_EXEC200_IRQ = $(if $(CONF_WITH_IRQ_RESTART_TEST),obj/clone_irq_registers.o)
 obj/exec200_native.o: tests/pclone/exec200_native.c tests/pclone/exec200_probe.h tests/pclone/exec200_check.h $(AUTOCONF_H) | obj
-	$(TEST_CC) $(if $(TEST_PRG_FIXTURES),$(TEST_PRG_CFLAGS),$(TEST_CFLAGS)) $(DEPFLAGS) -c $< -o $@
+	$(TEST_CC) $(TEST_CFLAGS) $(DEPFLAGS) -c $< -o $@
 obj/exec200_image.o: tests/pclone/exec200_image.c tests/pclone/exec200_probe.h tests/pclone/exec200_check.h $(AUTOCONF_H) | obj
 	$(TEST_CC) $(TEST_CFLAGS) $(DEPFLAGS) -c $< -o $@
 
-EXEC200.TOS: $(if $(TEST_PRG_FIXTURES),$(LIBCMINI_CRT0),$(TEST_STARTUP)) obj/exec200_native.o $(TEST_EXEC200_IRQ) $(LIBCMINI_LIB)
-	$(TEST_LD) $(if $(TEST_PRG_FIXTURES),$(TEST_PRG_LDFLAGS),$(TEST_LDFLAGS)) $^ $(TEST_LIBS) -o $@
+EXEC200.TOS: $(TEST_STARTUP) obj/exec200_native.o $(TEST_EXEC200_IRQ) $(LIBCMINI_LIB)
+	$(TEST_LD) $(TEST_LDFLAGS) $^ $(TEST_LIBS) -o $@
 ifdef ARCH_M68K
-ifndef BUILD_TOOLCHAIN_ELF
-TEST_EXEC200_FILES += EXEC200P.TOS
-EXEC200P.TOS: $(LIBCMINI_CRT0) obj/exec200_prg.o $(TEST_EXEC200_IRQ) $(LIBCMINI_LIB)
-	$(TEST_LD) $(TEST_PRG_LDFLAGS) $^ $(TEST_LIBS) -o $@
-obj/exec200_prg.o: tests/pclone/exec200_image.c $(AUTOCONF_H) | obj
-	$(TEST_CC) $(TEST_PRG_CFLAGS) -DEXEC200_PRG -DEXEC200_IMAGE_NAME='"EXEC200P.TOS"' $(DEPFLAGS) -c $< -o $@
-endif
 TEST_EXEC200_LIBGCC_DIR = $(shell dirname $$($(TEST_CC) $(TEST_CPUFLAGS) -print-libgcc-file-name))
 EXEC200B.TOS: $(TEST_STARTUP) obj/exec200_image.o $(TEST_EXEC200_IRQ) $(LIBCMINI_LIB)
 	$(CROSS_COMPILE)ld --oformat=elf32-m68k -z noexecstack -q -Ttext=0x10000 -Tdata=0x100000 -Tbss=0x200000 -e _start \
@@ -1981,7 +1939,7 @@ EXEC200B.TOS: $(TEST_STARTUP) obj/exec200_image.o $(TEST_EXEC200_IRQ) $(LIBCMINI
 	$(TEST_LD) $(TEST_LDFLAGS) $(TEST_STARTUP) obj/exec200_image.o $(TEST_EXEC200_IRQ) $(LIBCMINI_LIB) $(TEST_LIBS) -o $@
 endif
 endif
-TOCLEAN += EXEC200.TOS EXEC200B.TOS EXEC200P.TOS
+TOCLEAN += EXEC200.TOS EXEC200B.TOS EXEC200P.TOS TPATEST.TOS
 
 # Link a second native m68k harness with independent segment pages and holes
 # for the clone ABI probes. Set the ELF segment base so the startup note sits
@@ -2322,16 +2280,7 @@ $(LDSO_RUNTIME_DIR)/LIB/X32/LIBDYN.SO: obj/ldso/test/libdyn.so
 endif
 endif
 
-ifdef TEST_PRG_FIXTURES
-obj/legacy_tpa_prg.o: tests/legacy_tpa/legacy_tpa.c $(AUTOCONF_H) | obj
-	$(TEST_CC) $(TEST_PRG_CFLAGS) $(DEPFLAGS) -c $< -o $@
-TPATEST.TOS: $(LIBCMINI_CRT0) obj/legacy_tpa_prg.o obj/testlib.o $(LIBCMINI_LIB)
-	$(TEST_LD) $(TEST_PRG_LDFLAGS) $^ $(TEST_LIBS) -o $@
-TEST_TPA_FILE = TPATEST.TOS
-TOCLEAN += TPATEST.TOS
-endif
-
-TEST_HD_FILES = $(LIBVDI_TEST) $(ORTHOTOS_BOOT_FILES) $(TEST_TPA_FILE) $(TEST_PREEMPT_FILES) $(TEST_FORK_PARENT_FILES) $(TEST_EXEC_HANDOFF_FILES) $(TEST_EXEC200_FILES) $(TEST_IMAGE_POLICY_FILES) $(TEST_CLONE_ABI_FILES) $(TEST_GLOBAL_FILES) $(TEST_PROCESS_EXEC_FILES) $(TEST_GROUP_FILES) $(TEST_NESTED_FILES) $(LDSO_RUNTIME_DIR) $(LDSO_TEST_APP) $(LDSO_STATIC_TEST_APP) runtests.tos $(EMUCON_TOS) $(EMUDESK_PRG) $(TEST_SHUTDOWN_FILES) $(TEST_VECTOR_FILES) $(TEST_DESK_INF) $(TEST_PIE_FILES) $(TEST_SHARED_VM_FILES) $(TEST_LOAD_FAIL_FILES) $(TEST_PTOS_RELOC_FILES) $(TEST_ISO_FILES) $(TEST_BROAD_VA_FILES)
+TEST_HD_FILES = $(LIBVDI_TEST) $(TEST_PREEMPT_FILES) $(TEST_FORK_PARENT_FILES) $(TEST_EXEC_HANDOFF_FILES) $(TEST_EXEC200_FILES) $(TEST_IMAGE_POLICY_FILES) $(TEST_CLONE_ABI_FILES) $(TEST_GLOBAL_FILES) $(TEST_PROCESS_EXEC_FILES) $(TEST_GROUP_FILES) $(TEST_NESTED_FILES) $(LDSO_RUNTIME_DIR) $(LDSO_TEST_APP) $(LDSO_STATIC_TEST_APP) runtests.tos $(EMUCON_TOS) $(EMUDESK_PRG) $(TEST_SHUTDOWN_FILES) $(TEST_VECTOR_FILES) $(TEST_DESK_INF) $(TEST_PIE_FILES) $(TEST_SHARED_VM_FILES) $(TEST_LOAD_FAIL_FILES) $(TEST_PTOS_RELOC_FILES) $(TEST_ISO_FILES) $(TEST_BROAD_VA_FILES)
 
 $(TEST_FONT_STAGE)/FONTS/PTOSTEST.TTF: tests/fonts/PTOSTEST.TTF
 	@mkdir -p $(dir $@)
@@ -2351,7 +2300,7 @@ $(TEST_FONT_STAGE)/FONTS/LICENSE.TXT: tests/fonts/LICENSE
 # in a 4 MiB disk. Use the next power of two for both suite images.
 test-hd.img test-hd-shell.img: TEST_HD_SIZE = 8388608
 
-test-hd.img: $(LIBVDI_TEST) $(ORTHOTOS_LIBS) $(ORTHOTOS_IMAGE) $(ORTHOTOS_INI) $(TEST_TPA_FILE) $(TEST_PREEMPT_FILES) $(TEST_FORK_PARENT_FILES) $(TEST_EXEC_HANDOFF_FILES) $(TEST_EXEC200_FILES) $(TEST_IMAGE_POLICY_FILES) $(TEST_CLONE_ABI_FILES) $(TEST_GLOBAL_BUILD) $(TEST_PROCESS_EXEC_FILES) $(TEST_GROUP_FILES) $(TEST_NESTED_FILES) $(LDSO_RUNTIME_FILES) $(LDSO_TEST_APP) $(LDSO_STATIC_TEST_APP) runtests.tos $(EMUCON_TOS) $(EMUDESK_PRG) $(TEST_SHUTDOWN_FILES) $(TEST_VECTOR_FILES) $(TEST_DESK_INF) $(TEST_PIE_FILES) $(TEST_SHARED_VM_FILES) $(TEST_LOAD_FAIL_FILES) $(TEST_PTOS_RELOC_FILES) $(TEST_ISO_FILES) $(TEST_BROAD_VA_FILES) $(TEST_FONT_FILES) $(shell find $(TEST_DESTDIR) -type f)
+test-hd.img: Makefile $(LIBVDI_TEST) $(TEST_PREEMPT_FILES) $(TEST_FORK_PARENT_FILES) $(TEST_EXEC_HANDOFF_FILES) $(TEST_EXEC200_FILES) $(TEST_IMAGE_POLICY_FILES) $(TEST_CLONE_ABI_FILES) $(TEST_GLOBAL_BUILD) $(TEST_PROCESS_EXEC_FILES) $(TEST_GROUP_FILES) $(TEST_NESTED_FILES) $(LDSO_RUNTIME_FILES) $(LDSO_TEST_APP) $(LDSO_STATIC_TEST_APP) runtests.tos $(EMUCON_TOS) $(EMUDESK_PRG) $(TEST_SHUTDOWN_FILES) $(TEST_VECTOR_FILES) $(TEST_DESK_INF) $(TEST_PIE_FILES) $(TEST_SHARED_VM_FILES) $(TEST_LOAD_FAIL_FILES) $(TEST_PTOS_RELOC_FILES) $(TEST_ISO_FILES) $(TEST_BROAD_VA_FILES) $(TEST_FONT_FILES) $(shell find $(TEST_DESTDIR) -type f)
 	@echo '  MKHD   $@'
 	@./tools/mkhdisk.sh $@ $(TEST_HD_SIZE) $(TEST_HD_FILES) $(if $(TEST_GLOBAL_BUILD),obj/global-stage/AUTO) $(TEST_DESTDIR) $(TEST_FONT_STAGE)
 
@@ -2382,7 +2331,7 @@ test-hd-shell: test-hd-shell.img
 TEST_DIR = test-dir
 
 .PHONY: test-dir
-test-dir: $(ORTHOTOS_LIBS) $(ORTHOTOS_IMAGE) $(TEST_CLONE_ABI_FILES) $(TEST_GLOBAL_BUILD) $(LDSO_RUNTIME_FILES) $(LDSO_TEST_APP) $(TEST_HD_FILES) $(TEST_FONT_FILES) $(shell find $(TEST_DESTDIR) -type f)
+test-dir: $(TEST_CLONE_ABI_FILES) $(TEST_GLOBAL_BUILD) $(LDSO_RUNTIME_FILES) $(LDSO_TEST_APP) $(TEST_HD_FILES) $(TEST_FONT_FILES) $(shell find $(TEST_DESTDIR) -type f)
 	@echo '  MKDIR  $(TEST_DIR)'
 	@rm -rf $(TEST_DIR)
 	@mkdir -p $(TEST_DIR)

@@ -61,34 +61,6 @@ static int test_syscalls(const char *path)
         if (pexecve(0, dynamic_path, dynamic_argv, envp) != 76)
             return 93;
     }
-#if PTOS_TEST_PRG
-    {
-        char prg_path[] = "A:\\VEC.PRG";
-        const char *const prg_env[] = {variable, "FLAG=", 0};
-
-        prg_path[0] = path[0];
-        status = pexecve(0, prg_path, argv, prg_env);
-        if (status != 77)
-            return status < 0 ? 160 - status : status;
-        /* The empty envp string terminates a classic PRG environment.
-         * OrthoTOS rejects it after startup and exits before entering VEC.PRG. */
-        status = pexecve(0, prg_path, argv, envp);
-        if (status != 1)
-            return 110;
-        pid = pexecve(100, prg_path, argv, envp);
-        if (pid <= 0 || (uint32_t)wait_child(pid, 0) != ((uint32_t)pid << 16 | 1U))
-            return 111;
-#if PTOS_TEST_EXEC_REPLACE
-        {
-            const char *const replace_argv[] = {"replace-with-invalid-prg-env", prg_path, 0};
-
-            pid = pexecve(100, path, replace_argv, envp);
-            if (pid <= 0 || (uint32_t)wait_child(pid, 0) != ((uint32_t)pid << 16 | 1U))
-                return 112;
-        }
-#endif
-    }
-#endif
     pid = pexecve(100, path, argv, envp);
     if (pid <= 0 || pid == self)
         return 88;
@@ -130,12 +102,6 @@ int app_main(uint32_t argc, const char **argv, const char **envp, uintptr_t fina
 
     if (argc == 2 && equal(argv[0], "check-syscalls"))
         return test_syscalls(argv[1]);
-#if PTOS_TEST_PRG && PTOS_TEST_EXEC_REPLACE
-    if (argc == 2 && equal(argv[0], "replace-with-invalid-prg-env")) {
-        (void)pexecve(200, argv[1], argv, envp);
-        return 113;  /* Any return means the original image survived. */
-    }
-#endif
     if (bss || finalizer || (argc != 4 && argc != 5) || argv[argc] ||
         argv[1][0] || !equal(argv[2], "two words") || !equal(argv[3], "literal\"quote"))
         return 81;
