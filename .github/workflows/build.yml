@@ -311,7 +311,6 @@ jobs:
           - {group: m68k-amiga, arch: m68k}
           - {group: m68k-other, arch: m68k}
           - {group: arm-rpi, arch: arm}
-          - {group: arm-virt, arch: arm}
     steps:
       # native graphics libraries use the FreeType submodule
       - uses: actions/checkout@v4
@@ -324,7 +323,7 @@ jobs:
           arch: ${{ matrix.arch }}
 
       - name: Check clone user ABI layout
-        if: matrix.group == 'arm-virt' || matrix.group == 'm68k-other'
+        if: matrix.group == 'm68k-other'
         run: sh tools/check-clone-layout.sh "${{ matrix.arch }}"
 
       - name: Build the configurations
@@ -658,21 +657,21 @@ jobs:
   native-preemption:
     name: Native timer preemption ${{ matrix.machine }} ${{ matrix.fs }}
     runs-on: ubuntu-24.04
-    # ARM and m68k have up to 127 and 197 minutes of test steps, respectively.
-    # Leave the rest for setup and artifact uploads.
-    timeout-minutes: ${{ matrix.arch == 'm68k' && 220 || matrix.arch == 'arm' && 150 || 60 }}
+    # Allow for native test deadlines, the ARM preset builds and runner setup.
+    timeout-minutes: ${{ matrix.arch == 'm68k' && 220 || matrix.arch == 'arm' && 165 || 60 }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - {arch: x86_64, machine: pc-x86_64, fs: xfs, qemu: qemu-system-x86 ovmf}
-          - {arch: arm, machine: virt-arm-aspace, fs: xfs, qemu: qemu-system-arm}
+          - {arch: arm, machine: virt-arm-aspace, fs: xfs, qemu: qemu-system-arm, group: arm-virt}
           - {arch: m68k, machine: virt-m68k-aspace, fs: xfs, qemu: qemu-system-misc}
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
       - uses: ./.github/actions/setup-toolchain
+        id: sdk
         with:
           arch: ${{ matrix.arch }}
       - uses: ./.github/actions/apt-install
@@ -883,6 +882,27 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+      - name: Check ARM clone user ABI layout
+        id: arm_virt_layout
+        if: ${{ !cancelled() && matrix.group == 'arm-virt' && steps.sdk.outcome == 'success' }}
+        run: sh tools/check-clone-layout.sh arm
+
+      - name: Build the virt ARM configurations
+        if: ${{ !cancelled() && steps.arm_virt_layout.outcome == 'success' }}
+        timeout-minutes: 15
+        run: |
+          # A timed-out native test can leave partial make dependency files.
+          git clean -qfdx -- obj/
+          tools/ci-group.sh '${{ matrix.group }}' tools/ci-build.sh
+
+      - name: Keep the virt ARM build products
+        if: always() && matrix.group == 'arm-virt'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ptos-arm-virt
+          path: products/
+          retention-days: 14
+
   # Run all four Falcon and TT regressions against the systems and test disks
   # from build m68k-atari (#987). The runner limits parallel boots to its CPUs.
   hatari:
@@ -981,7 +1001,7 @@ jobs:
           echo "m68k and arm builds (including release archives and Pi regressions): ${{ needs.build.result }}"
           echo "Atari builds:          ${{ needs.build-atari.result }}"
           echo "x86_64 configurations: ${{ needs.x86_64.result }}"
-          echo "native QEMU coverage:  ${{ needs.native-preemption.result }}"
+          echo "native QEMU coverage and virt ARM builds: ${{ needs.native-preemption.result }}"
 
           ok=true
           [ '${{ needs.build.result }}' = success ] || ok=false
