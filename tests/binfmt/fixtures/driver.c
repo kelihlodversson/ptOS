@@ -179,6 +179,8 @@ static int run(const char *name, const char *kind, int mode, int classic, long e
 }
 
 #if defined(__m68k__) && defined(NATIVE_VECTOR_FIXTURE)
+static const char prg_rollback_receipt[] = "rollback complete";
+
 static int prg_replacement_child(void)
 {
     const char *disk = getenv("BOOT"), *fd = getenv("FD");
@@ -208,9 +210,12 @@ static int prg_replacement_child(void)
         }
     }
 
-    /* The original process must remain usable for a successful retry. The
-     * native interpreter checks the redirected vectors and exits with 37. */
-    if (exec200_probe(0, EXEC_REPLACE_ARM)) return 4;
+    /* Only the original image can attest that all rollback checks ran.
+     * The retry's interpreter appends its own marker and exits with 37. */
+    if (exec200_probe(0, EXEC_REPLACE_ARM) ||
+        Fwrite((short)shared, sizeof(prg_rollback_receipt) - 1, prg_rollback_receipt) !=
+            (long)sizeof(prg_rollback_receipt) - 1)
+        return 4;
     run("SUB\\RAW.TOS", "PRG", 200, 0, 37, 1);
     puts("binfmt boot: FAIL PRG replacement returned to the old image");
     return 5;
@@ -220,16 +225,24 @@ static int prg_replacement(void)
 {
     char self[] = "A:\\EMUCON.TOS";
     char *args[] = { self, "prg-replacement", NULL };
+    char evidence[sizeof(prg_rollback_receipt) - 1 + 5];
     long child, status, before = Fseek(0, (short)shared, 2);
 
+    if (before < 0) return 1;
     self[0] += boot;
     make_vector_environment("PRG");
     child = Pexecve(100, self, args, envp);
     if (child <= 0) return 1;
     status = Pwaitpid(child, 0, 0);
     if ((unsigned long)status != ((unsigned long)child << 16 | 37) ||
-        Fseek(0, (short)shared, 2) != before + 5)
+        Fseek(0, (short)shared, 2) != before + (long)sizeof(evidence) ||
+        Fseek(before, (short)shared, 0) != before ||
+        Fread((short)shared, sizeof(evidence), evidence) != (long)sizeof(evidence) ||
+        memcmp(evidence, prg_rollback_receipt, sizeof(prg_rollback_receipt) - 1) ||
+        memcmp(evidence + sizeof(prg_rollback_receipt) - 1, "child", 5)) {
+        puts("binfmt boot: FAIL missing PRG rollback receipt or retry result");
         return 1;
+    }
     puts("binfmt PRG target replacement and image rollback: PASS");
     return 0;
 }
