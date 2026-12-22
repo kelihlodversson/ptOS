@@ -568,15 +568,20 @@ jobs:
   hatari-preemption:
     name: Native ${{ matrix.cpu }} timer preemption on Hatari (${{ matrix.fpus }})
     runs-on: ubuntu-26.04
-    # Two 50-minute case deadlines plus setup and artifact upload.
-    timeout-minutes: 120
+    # Four or two 50-minute case deadlines plus setup and artifact upload.
+    timeout-minutes: ${{ matrix.group == '68030' && 220 || 120 }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {cpu: '68030', fpus: 'no FPU and 68881', group: 68030-none-68881, profiles: 'stack-none stack-68881'}
-          - {cpu: '68030', fpus: '68882', group: 68030-68882, profiles: 'stack-68882 fastcall-68882'}
-          - {cpu: '68040', fpus: internal, group: 68040-internal, profiles: 'stack-internal fastcall-internal'}
+        include: >-
+          ${{ fromJSON(github.event_name == 'pull_request' && '[
+            {"cpu":"68030", "fpus":"all FPU profiles", "group":"68030", "profiles":"stack-none stack-68881 stack-68882 fastcall-68882"},
+            {"cpu":"68040", "fpus":"internal", "group":"68040-internal", "profiles":"stack-internal fastcall-internal"}
+          ]' || '[
+            {"cpu":"68030", "fpus":"no FPU and 68881", "group":"68030-none-68881", "profiles":"stack-none stack-68881"},
+            {"cpu":"68030", "fpus":"68882", "group":"68030-68882", "profiles":"stack-68882 fastcall-68882"},
+            {"cpu":"68040", "fpus":"internal", "group":"68040-internal", "profiles":"stack-internal fastcall-internal"}
+          ]') }}
     steps:
       - uses: actions/checkout@v4
         with:
