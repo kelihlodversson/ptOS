@@ -440,14 +440,8 @@ jobs:
 
   # Build the x86-64 configurations and run their QEMU/OVMF and desktop checks.
   x86_64:
-    name: build ${{ matrix.group }}
+    name: x86 builds and boot tests
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {group: x86-boot}
-          - {group: x86-desktop}
     steps:
       # native graphics libraries use the FreeType submodule
       - uses: actions/checkout@v4
@@ -471,17 +465,32 @@ jobs:
           packages: --no-install-recommends fonts-dejavu-core fonts-inter fonts-tlwg-loma-otf fonts-liberation
 
       - name: Install fontTools
+        id: x86_setup
         run: python3 -m pip install fonttools
 
-      - name: Build and test the configurations
-        run: tools/ci-group.sh "${{ matrix.group }}" tools/ci-x86_64.sh
+      - name: Build and test the x86 boot configurations
+        env:
+          CI_PRODUCTS_DIR: products/x86-boot
+        run: tools/ci-group.sh x86-boot tools/ci-x86_64.sh
+
+      - name: Clear the boot configuration objects
+        id: x86_clean
+        if: ${{ !cancelled() && steps.x86_setup.outcome == 'success' }}
+        # A failed build can leave partial dependency files for Make to read.
+        run: git clean -qfdx -- obj/
+
+      - name: Build and test the x86 desktop configurations
+        if: ${{ !cancelled() && steps.x86_clean.outcome == 'success' }}
+        env:
+          CI_PRODUCTS_DIR: products/x86-desktop
+        run: tools/ci-group.sh x86-desktop tools/ci-x86_64.sh
 
       - name: Run native executable-handler boot tests
-        if: matrix.group == 'x86-desktop' && !cancelled()
+        if: ${{ !cancelled() && steps.x86_clean.outcome == 'success' }}
         run: tools/ci-binfmt.sh x32
 
       - uses: actions/upload-artifact@v4
-        if: always() && matrix.group == 'x86-desktop'
+        if: always()
         with:
           name: binfmt-x32
           path: |
@@ -492,8 +501,15 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ptos-${{ matrix.group }}
-          path: products/
+          name: ptos-x86-boot
+          path: products/x86-boot/
+          retention-days: 14
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ptos-x86-desktop
+          path: products/x86-desktop/
           retention-days: 14
 
   hatari-irq-restart:

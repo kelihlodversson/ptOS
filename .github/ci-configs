@@ -1,6 +1,6 @@
 # The configurations of configs/ and the build.yml job each is built in
-# (name, then group).  A group is one job that builds its configurations one
-# after the other (tools/ci-group.sh), shown as "build GROUP" in the checks;
+# (name, then group).  A group builds its configurations one after the other
+# (tools/ci-group.sh). A runner job can build more than one group;
 # the x86-* ones also boot or run what they built under QEMU.
 #
 # Every configuration has to be listed once: the "All builds" job fails
