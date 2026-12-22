@@ -82,14 +82,17 @@ PRs, and the QEMU B2 matrix retains its existing triggers. To qualify
 changes to m68k IRQ return, FPU state or the Hatari harness, dispatch
 Build on the candidate branch.
 
-When the Amiberry path filter matches a PR, the workflow uses eight
+When the Amiberry path filter matches a PR, the workflow uses five
 runner jobs: emulator setup, Amiga ROM boot and regression, and one
-production timer profile per stack/fastcall ABI on each of 68030, 68040
-and 68060. These profiles exercise the 68882 on 68030 and the CPU's
+production timer job for each of 68030, 68040 and 68060. Each CPU job
+shares setup across its stack and fastcall cases. Each case starts clean,
+reports its own result, and keeps its effective config, build, disk, and
+cache-mode logs. Both cases run even if an earlier case fails. These
+profiles exercise the 68882 on 68030 and the CPU's
 integrated FPU on 68040 and 68060, each with caches off and on. The four
 FPU-less timer profiles, the 68881 fastcall profile and the four explicit
 B2 IRQ profiles run on matching pushes, weekly, and on manual dispatch.
-That tier retains all 17 jobs and their original assertions. Dispatch
+The full workflow uses 14 runner jobs and retains the original assertions. Dispatch
 Amiberry on a candidate branch to qualify these extra FPU or B2 paths.
 
 ParaTOS's OrthoTOS boot check owns classic PRG command tails, ARGV,
