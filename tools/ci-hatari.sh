@@ -27,8 +27,8 @@
 # Hatari and python3 have to be installed (CI: the pinned Hatari of
 # tools/hatari-pin.sh), and the m68k toolchain for a --group that has to build.
 #
-# CI runs the event's full set on one runner using the systems and test disks
-# from "build m68k-atari" (tools/ci-build.sh runs --prepare, #987). The manual
+# CI runs the event's full set using the systems and test disks built on the
+# same runner (tools/ci-build.sh runs --prepare, #987). The manual
 # CPU groups can build missing inputs locally. --check compares those groups
 # with the event's full set and checks that the workflow selects the full set.
 #
@@ -134,8 +134,7 @@ case ${1:-} in
       if [ -f "products/$config/system.img" ] && [ -f "products/$config/test-hd.img" ]; then
         echo "$config: the system and test disk of the build job"
       elif [ -n "${GITHUB_ACTIONS:-}" ]; then
-        # the job has no toolchain: the build job did not make them
-        echo "::error title=$config::products/$config has no system.img and test-hd.img: did \"build m68k-atari\" fail, or is $config not in it (.github/ci-configs)?"
+        echo "::error title=$config::products/$config has no system.img and test-hd.img: did the Atari build fail, or is $config missing from the m68k-atari group (.github/ci-configs)?"
         exit 1
       else
         echo "::group::build $config"
@@ -165,7 +164,7 @@ run_one() {
   fi
   start=$(date +%s)
   if [[ ! -s "$rom" || ! -s "$disk" || ( -n "$map" && ! -s "$map" ) ]]; then
-    echo "$product: missing ROM, test disk or required ROM map from build m68k-atari" >"$log"
+    echo "$product: missing ROM, test disk or required ROM map from the Atari build" >"$log"
   else
     if [ -n "$map" ]; then
       # Collect the test log when the higher-half ROM halts. Console
