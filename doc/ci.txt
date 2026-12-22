@@ -111,6 +111,13 @@ the per-configuration ptos-arm-rpi artifact. Packaging starts after
 the Pi build and its result is included in All builds through the
 build matrix. This saves one more runner, for 20 ordinary Build jobs.
 
+The m68k-amiga build group also runs make release with its installed
+SDK in a clean checkout of the workflow revision. The source tarball is
+made in that checkout, away from the build products. Amiga build and
+archive steps report separately, and All builds checks the overall
+result through the build matrix. The archive step uploads
+ptos-release-archives. This brings ordinary Build to 19 jobs.
+
 When the Amiberry path filter matches a PR, the workflow uses five
 runner jobs: emulator setup, Amiga ROM boot and regression, and one
 production timer job for each of 68030, 68040 and 68060. Each CPU job
