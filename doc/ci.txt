@@ -127,7 +127,7 @@ callback, eager and login configurations. The first three run the existing
 QEMU/OVMF checks, and all four have separate build verdicts. The
 ptos-x86-boot artifact keeps the files under each configuration, with the
 serial log for every boot that produced one. The x86-desktop group runs
-its own desktop and executable-handler checks. This brings ordinary Build
+its own desktop and executable-handler checks. This brought ordinary Build
 to 17 jobs.
 
 The arm-rpi build group also runs the Pi 0/1, Pi 2 and Pi 2 ASPACE QEMU
@@ -153,6 +153,14 @@ TT boots. It still uploads ptos-m68k-atari and hatari-regression-logs
 separately. Pushes build the Atari presets without booting Hatari.
 The combined job contributes to All builds, and Hatari tests still
 checks the regression and timer jobs. Ordinary Build uses 13 jobs.
+
+The x86 boot and desktop groups share one checkout, SDK, and QEMU/OVMF
+setup. Their configurations retain individual verdicts and the groups
+keep separate ptos-x86-boot and ptos-x86-desktop artifacts. The x32
+executable-handler tests still run separately and upload binfmt-x32.
+The desktop and executable-handler steps can run after a boot group
+failure when setup and object cleanup succeed. Ordinary Build uses
+12 jobs.
 
 When the Amiberry path filter matches a PR, the workflow uses five
 runner jobs: emulator setup, Amiga ROM boot and regression, and one
