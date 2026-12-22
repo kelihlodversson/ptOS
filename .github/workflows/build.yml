@@ -566,19 +566,17 @@ jobs:
           retention-days: 14
 
   hatari-preemption:
-    name: Native ${{ matrix.cpu }} timer preemption on Hatari (${{ matrix.abi }}, ${{ matrix.fpu }})
+    name: Native ${{ matrix.cpu }} timer preemption on Hatari (${{ matrix.fpus }})
     runs-on: ubuntu-26.04
-    timeout-minutes: 50
+    # Two 50-minute case deadlines plus setup and artifact upload.
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {cpu: '68040', fpu: internal, abi: stack}
-          - {cpu: '68040', fpu: internal, abi: fastcall}
-          - {cpu: '68030', fpu: none, abi: stack}
-          - {cpu: '68030', fpu: '68881', abi: stack}
-          - {cpu: '68030', fpu: '68882', abi: stack}
-          - {cpu: '68030', fpu: '68882', abi: fastcall}
+          - {cpu: '68030', fpus: 'no FPU and 68881', group: 68030-none-68881, profiles: 'stack-none stack-68881'}
+          - {cpu: '68030', fpus: '68882', group: 68030-68882, profiles: 'stack-68882 fastcall-68882'}
+          - {cpu: '68040', fpus: internal, group: 68040-internal, profiles: 'stack-internal fastcall-internal'}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -592,18 +590,16 @@ jobs:
           packages: dosfstools mtools
       - name: Run production timer policy on Falcon and TT
         env:
-          HATARI_TIMER_FASTCALL: ${{ matrix.abi == 'fastcall' && '1' || '0' }}
-          HATARI_TIMER_FPU: ${{ matrix.cpu == '68030' && matrix.fpu || '' }}
+          HATARI_TIMER_PROFILES: ${{ matrix.profiles }}
         run: |
           git show -s --format='source %H%nparents %P' HEAD
-          tools/ci-hatari-preemption.sh "${{ matrix.cpu }}"
+          tools/ci-group.sh --names "$HATARI_TIMER_PROFILES" \
+            timeout --signal=KILL 50m tools/ci-hatari-preemption.sh '${{ matrix.cpu }}'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: hatari-preemption-${{ matrix.cpu }}-${{ matrix.abi }}-${{ matrix.fpu }}-logs
-          path: |
-            logs/*
-            obj/auto.conf
+          name: hatari-preemption-${{ matrix.group }}-logs
+          path: logs/hatari-preemption-${{ matrix.cpu }}-*
           retention-days: 14
 
   native-preemption:
@@ -997,7 +993,7 @@ jobs:
   # whatever the groups are.  Not part of "All builds".
   hatari-tests:
     name: Hatari tests
-    needs: [hatari]
+    needs: [hatari, hatari-preemption]
     if: ${{ !cancelled() && github.event_name != 'push' }}
     runs-on: ubuntu-latest
     steps:
@@ -1009,8 +1005,10 @@ jobs:
       - name: Check the results
         run: |
           echo "Hatari groups: ${{ needs.hatari.result }}"
-          if [ '${{ needs.hatari.result }}' != success ]; then
-            echo "::error::at least one Hatari group failed, or did not run: see the jobs \"Hatari GROUP\" (and \"build m68k-atari\", which builds their systems)"
+          echo "Hatari timer groups: ${{ needs.hatari-preemption.result }}"
+          if [ '${{ needs.hatari.result }}' != success ] ||
+             [ '${{ needs.hatari-preemption.result }}' != success ]; then
+            echo '::error::at least one required Hatari regression or timer group did not succeed'
             exit 1
           fi
 

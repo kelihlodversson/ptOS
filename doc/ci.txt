@@ -82,6 +82,17 @@ PRs, and the QEMU B2 matrix retains its existing triggers. To qualify
 changes to m68k IRQ return, FPU state or the Hatari harness, dispatch
 Build on the candidate branch.
 
+The six production Hatari timer profiles share three runners. The
+68030 no-FPU and 68881 stack cases share one runner, the two 68882 cases
+share a second, and the 68040 stack and fastcall cases share a third.
+Every profile runs Falcon and TT concurrently against separate copies
+of its test disk. Each starts from a clean build, publishes its own
+effective configuration and logs, and reports an independent result
+with a 50-minute deadline. A profile failure
+still allows the next profile to run. The Hatari tests gate requires
+success from the regular regressions and the production timer groups.
+This saves three Build runner jobs.
+
 When the Amiberry path filter matches a PR, the workflow uses five
 runner jobs: emulator setup, Amiga ROM boot and regression, and one
 production timer job for each of 68030, 68040 and 68060. Each CPU job
