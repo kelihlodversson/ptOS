@@ -1,7 +1,7 @@
 # Keyboard input
 
 CUIS routes physical keyboard input to the focused input context. Native
-applications can read `V:/dev/kbd` directly or use the extended AES event
+applications can read `V:/dev/event/kbd` directly or use the extended AES event
 API. GEM applications can continue using `evnt_keybd` and `MU_KEYBD`.
 The physical BIOS console and terminal input remain available through
 their existing interfaces.

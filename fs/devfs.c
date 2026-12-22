@@ -5,9 +5,6 @@
 #include "biosbind.h"
 #include "console.h"
 #include "devfs.h"
-#if CONF_WITH_CUIS
-#include "../aes/cuis_keyboard.h"
-#endif
 #include "fpipe.h"
 #include "fpoll_kernel.h"
 #include "fs.h"
@@ -22,12 +19,13 @@
 #include "volumefs_internal.h"
 #include "xfs_bio_disk.h"
 #include "xfs_buffer.h"
+#include "xep.h"
 #include "../bios/blkdev.h"
 #include "../bios/disk.h"
 
-enum device_kind { DEV_ROOT, DEV_CON, DEV_AUX, DEV_PRN, DEV_NULL, DEV_PTMX, DEV_PTS, DEV_PTY, DEV_BLOCK, DEV_KBD };
+enum device_kind { DEV_ROOT, DEV_CON, DEV_AUX, DEV_PRN, DEV_NULL, DEV_PTMX, DEV_PTS, DEV_PTY, DEV_BLOCK, DEV_EVENT, DEV_PROVIDER };
 
-#define DEV_FIXED_COUNT (ARRAY_SIZE(characters) + 2 + !!CONF_WITH_CUIS)
+#define DEV_FIXED_COUNT (ARRAY_SIZE(characters) + 3)
 
 static const struct {
     const char *name;
@@ -48,6 +46,17 @@ static void device_cookie(fcookie *cookie, UWORD kind, unsigned unit)
     *cookie = (fcookie){ &devfs_driver, VOLUMEFS_DRIVE, kind, unit };
 }
 
+static XEP_PROVIDER *device_provider(const fcookie *cookie)
+{
+    return (XEP_PROVIDER *)(uintptr_t)cookie->index;
+}
+
+/* The lookup/enumeration reference now belongs to the cookie. */
+static void provider_cookie(fcookie *cookie, XEP_PROVIDER *provider)
+{
+    *cookie = (fcookie){ &devfs_driver, VOLUMEFS_DRIVE, DEV_PROVIDER, (long)(uintptr_t)provider };
+}
+
 static PTY_PAIR *device_pair(const fcookie *cookie)
 {
     return (PTY_PAIR *)(uintptr_t)cookie->index;
@@ -65,19 +74,25 @@ static LONG slave_cookie(fcookie *cookie, PTY_PAIR *pair)
 static long _cdecl device_release(fcookie *cookie)
 {
     if (cookie->aux == DEV_PTY) pty_release(device_pair(cookie));
+    if (cookie->aux == DEV_PROVIDER) xep_release(device_provider(cookie));
     return E_OK;
 }
 
 static long _cdecl device_duplicate(fcookie *out, fcookie *cookie)
 {
     if (cookie->aux == DEV_PTY) return slave_cookie(out, device_pair(cookie));
+    if (cookie->aux == DEV_PROVIDER) {
+        LONG rc = xep_hold(device_provider(cookie));
+
+        if (rc < 0) return rc;
+    }
     *out = *cookie;
     return E_OK;
 }
 
 static BOOL device_directory(const fcookie *cookie)
 {
-    return cookie->aux == DEV_ROOT || cookie->aux == DEV_PTS;
+    return cookie->aux == DEV_ROOT || cookie->aux == DEV_PTS || cookie->aux == DEV_EVENT;
 }
 
 static BOOL device_pty(const FILEPTR *file)
@@ -275,16 +290,21 @@ static long _cdecl device_lookup(fcookie *dir, const char *name, fcookie *cookie
         return E_OK;
     }
     if (dir->aux == DEV_PTS) return lookup_slave(name, cookie);
+    if (dir->aux == DEV_EVENT) {
+        XEP_PROVIDER *provider;
+        LONG rc = xep_lookup(name, &provider);
+
+        if (!rc) provider_cookie(cookie, provider);
+        return rc;
+    }
+    if (vfat_equal(name, "event")) {
+        device_cookie(cookie, DEV_EVENT, 0);
+        return E_OK;
+    }
     if (vfat_equal(name, "ptmx") || vfat_equal(name, "pts")) {
         device_cookie(cookie, vfat_equal(name, "pts") ? DEV_PTS : DEV_PTMX, 0);
         return E_OK;
     }
-#if CONF_WITH_CUIS
-    if (vfat_equal(name, "kbd")) {
-        device_cookie(cookie, DEV_KBD, 0);
-        return E_OK;
-    }
-#endif
     for (i = 0; i < ARRAY_SIZE(characters); i++)
         if (vfat_equal(name, characters[i].name)) {
             device_cookie(cookie, DEV_CON + i, 0);
@@ -336,8 +356,12 @@ static long _cdecl device_stat(fcookie *cookie, XATTR *attr)
         attr->mode = XFS_IFCHR | 0620;
         attr->rdev = 0x200 + pty_number(pair);
         attr->index = attr->rdev;
+    } else if (cookie->aux == DEV_PROVIDER) {
+        attr->mode = XFS_IFCHR | 0444;
+        attr->rdev = xep_device_number(device_provider(cookie));
+        attr->index = xep_node(device_provider(cookie));
     } else {
-        attr->mode = XFS_IFCHR | (cookie->aux == DEV_KBD ? 0444 : 0666);
+        attr->mode = XFS_IFCHR | 0666;
         attr->rdev = cookie->aux;
     }
     return E_OK;
@@ -399,9 +423,10 @@ BOOL devfs_is_legacy_character(const struct fcookie *cookie)
     return cookie->fs == &devfs_driver && cookie->aux >= DEV_CON && cookie->aux <= DEV_NULL;
 }
 
-BOOL devfs_is_keyboard(const fcookie *cookie)
+BOOL devfs_process_private(const fcookie *cookie)
 {
-    return cookie->fs == &devfs_driver && cookie->aux == DEV_KBD;
+    return cookie->fs == &devfs_driver && cookie->aux == DEV_PROVIDER &&
+        xep_process_private(device_provider(cookie));
 }
 
 static DEVDRV * _cdecl device_getdev(fcookie *cookie, long *error)
@@ -409,9 +434,7 @@ static DEVDRV * _cdecl device_getdev(fcookie *cookie, long *error)
     *error = E_OK;
     if (cookie->aux == DEV_PTMX) return (DEVDRV *)&pty_master_device;
     if (cookie->aux == DEV_PTY) return (DEVDRV *)&pty_slave_device;
-#if CONF_WITH_CUIS
-    if (cookie->aux == DEV_KBD) return (DEVDRV *)&cuis_keyboard_device;
-#endif
+    if (cookie->aux == DEV_PROVIDER) return (DEVDRV *)&xep_device;
 #if CONF_WITH_XFS_BIO
     if (cookie->aux == DEV_BLOCK)
         return (DEVDRV *)&block_device;
@@ -429,9 +452,7 @@ static long _cdecl device_user_transfer(FILEPTR *file, BOOL write, ULONG address
     LONG rc;
 
     if (device_pty(file)) return pty_user_transfer(file, write, address, len);
-#if CONF_WITH_CUIS
-    if (file->fc.aux == DEV_KBD) return write ? EACCDN : cuis_keyboard_read(file, address, len);
-#endif
+    if (file->fc.aux == DEV_PROVIDER) return write ? EACCDN : xep_read(file, address, len);
     if (!len || file->fc.aux == DEV_NULL)
         return write ? len : 0;
     if (!write && len > INT16_MAX)
@@ -471,9 +492,7 @@ static long _cdecl device_ready(const FILEPTR *file, UWORD events, UQUAD *next_t
     LONG ready = 0;
 
     if (device_pty(file)) return pty_ready(file, events);
-#if CONF_WITH_CUIS
-    if (file->fc.aux == DEV_KBD) return cuis_keyboard_ready(file, events);
-#endif
+    if (file->fc.aux == DEV_PROVIDER) return xep_ready(file, events);
     if (file->fc.aux == DEV_NULL || file->fc.aux == DEV_BLOCK)
         return events & (FS_READY_READ | FS_READY_WRITE);
     device = HXFORM(character_handle(file));
@@ -496,10 +515,7 @@ static long _cdecl device_ready_now(const FILEPTR *file, UWORD events)
 static long _cdecl device_ioctl_spec(const FILEPTR *file, UWORD command, XFS_IOCTL_SPEC *spec)
 {
     if (device_pty(file)) return pty_ioctl_spec(file, command, spec);
-#if CONF_WITH_CUIS
-    if (file->fc.aux == DEV_KBD && command != GEMDOS_F_SETFL)
-        return cuis_keyboard_ioctl_spec(file, command, spec);
-#endif
+    if (file->fc.aux == DEV_PROVIDER) return xep_ioctl_spec(file, command, spec);
     if (file->fc.aux == DEV_BLOCK || command != GEMDOS_F_SETFL)
         return EINVFN;
     *spec = (XFS_IOCTL_SPEC){ .kind = XFS_IOCTL_SCALAR };
@@ -509,10 +525,7 @@ static long _cdecl device_ioctl_spec(const FILEPTR *file, UWORD command, XFS_IOC
 static long _cdecl device_ioctl(FILEPTR *file, UWORD command, void *buffer, ULONG size)
 {
     if (device_pty(file)) return pty_ioctl(file, command, buffer, size);
-#if CONF_WITH_CUIS
-    if (file->fc.aux == DEV_KBD && command != GEMDOS_F_SETFL)
-        return cuis_keyboard_ioctl(file, command, buffer, size);
-#endif
+    if (file->fc.aux == DEV_PROVIDER) return xep_ioctl(file, command, buffer, size);
     if (command != GEMDOS_F_SETFL || size != sizeof(ULONG))
         return EINVFN;
     file->flags = (file->flags & ~GEMDOS_O_NDELAY) | (*(const ULONG *)buffer & GEMDOS_O_NDELAY);
@@ -553,10 +566,17 @@ static long _cdecl device_readdir(DIR *dir, char *out, int size, fcookie *cookie
     char number_name[16];
     const char *name;
     PTY_PAIR *pair = NULL;
+    XEP_PROVIDER *provider = NULL;
     ULONG index;
     int prefix = dir->flags & TOS_SEARCH ? 0 : sizeof(index);
 
-    if (dir->fc.aux == DEV_PTS) {
+    if (dir->fc.aux == DEV_EVENT) {
+        LONG rc = xep_next_provider(&cursor, &provider);
+
+        if (rc < 0) return rc;
+        name = xep_name(provider);
+        kind = DEV_PROVIDER;
+    } else if (dir->fc.aux == DEV_PTS) {
         pair = pty_next(cursor);
         if (!pair) return ENMFIL;
         cursor = pty_number(pair);
@@ -572,11 +592,9 @@ static long _cdecl device_readdir(DIR *dir, char *out, int size, fcookie *cookie
     } else if (cursor == ARRAY_SIZE(characters) + 1) {
         name = "pts";
         kind = DEV_PTS;
-#if CONF_WITH_CUIS
     } else if (cursor == ARRAY_SIZE(characters) + 2) {
-        name = "kbd";
-        kind = DEV_KBD;
-#endif
+        name = "event";
+        kind = DEV_EVENT;
     } else {
 #if CONF_WITH_XFS_BIO
         unit = cursor - DEV_FIXED_COUNT;
@@ -591,8 +609,14 @@ static long _cdecl device_readdir(DIR *dir, char *out, int size, fcookie *cookie
         return ENMFIL;
 #endif
     }
-    if (size <= prefix || strlen(name) >= (size_t)(size - prefix)) return ERANGE;
-    if (pair) {
+    if (size <= prefix || strlen(name) >= (size_t)(size - prefix)) {
+        if (provider) xep_release(provider);
+        return ERANGE;
+    }
+    if (provider) {
+        provider_cookie(cookie, provider);
+        index = xep_node(provider);
+    } else if (pair) {
         LONG rc = slave_cookie(cookie, pair);
 
         if (rc < 0) return rc;

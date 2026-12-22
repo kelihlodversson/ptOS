@@ -11,6 +11,7 @@ extern void free(void *memory);
 #define CUIS_WINDOW_CORNER 57UL
 #include "../../aes/cuis_session.c"
 #include "../../aes/cuis_keyboard.c"
+#include "../../fs/xep.c"
 
 void keyboard_stop_console_repeat(void) {}
 static BOOL caps_state;
@@ -61,7 +62,8 @@ UWORD kproc_effective_uid(PD *pd) { return pd == &first ? 0 : 1; }
 PD *run = &first;
 static union {
     CUIS_CLIENT client;
-    KEYBOARD_READER reader;
+    UBYTE xep_client[sizeof(XEP_CLIENT) + sizeof(KEYBOARD_READER) + sizeof(UQUAD) +
+                     KBD_QUEUE_CAPACITY * sizeof(KEYBOARD_RECORD)];
     CUIS_WINDOW window;
     CUIS_RECT clips[CUIS_CLIP_LIMIT];
 } pool[1024];
@@ -69,6 +71,7 @@ static ULONG allocations, frees;
 static void *reuse_allocation;
 static BOOL fail_allocation;
 static ULONG fail_at_allocation;
+static void (*allocation_hook)(void);
 static LONG copied[5];
 static BOOL fail_copy;
 static UQUAD fail_copy_address;
@@ -94,6 +97,8 @@ UQUAD cuis_input_lock(void)
     return flags;
 }
 void cuis_input_unlock(UQUAD flags) { input_irqs = (flags & 0x200) != 0; }
+uintptr_t kowner_irq_save(void) { return cuis_input_lock(); }
+void kowner_irq_restore(uintptr_t flags) { cuis_input_unlock(flags); }
 ULONG cuis_input_ticks(void) { return input_ticks; }
 UQUAD fpoll_now(void) { return input_ticks; }
 void fpoll_notify(void) { poll_notifications++; }
@@ -267,6 +272,12 @@ void *kalloc(ULONG bytes)
         fail_allocation || (fail_at_allocation && allocations == fail_at_allocation) ||
         allocations == 1024)
         return NULL;
+    if (allocation_hook) {
+        void (*hook)(void) = allocation_hook;
+
+        allocation_hook = NULL;
+        hook();
+    }
     if (reuse_allocation) {
         void *result=reuse_allocation; reuse_allocation=NULL; allocations++;
         memset(result,0xa5,bytes); return result;
@@ -307,6 +318,7 @@ WORD kproc_pid(PD *pd) { return pd == &first ? 1 : 2; }
 #include "regions.c"
 #include "focus.c"
 #include "input.c"
+#include "xep.c"
 #include "pointer.c"
 static LONG test_publish(LONG session, const CUIS_ENDPOINT_METADATA *metadata)
 {
@@ -456,6 +468,8 @@ int main(void)
     rc = focus_checks();
     if (rc) return rc;
     rc = input_checks();
+    if (rc) return rc;
+    rc = xep_checks();
     if (rc) return rc;
     rc = nonactivating_window_checks();
     if (rc) return rc;

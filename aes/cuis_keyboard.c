@@ -4,17 +4,11 @@
 #include "cuis_input.h"
 #include "cuis_keyboard.h"
 #include "kbd.h"
-#include "biosdefs.h"
-#include "fpipe.h"
-#include "fpoll_kernel.h"
+#include "../fs/xep.h"
+#include "biosext.h"
 #include "gemerror.h"
-#include "kheap.h"
-#include "ksched.h"
 #include "string.h"
-#include "../bdos/fs.h"
 #include "../bdos/kproc.h"
-#include "../bdos/kthread.h"
-#include "../bdos/uaccess.h"
 #include "../bios/ikbd.h"
 
 #define KBD_QUEUE_CAPACITY 32
@@ -28,20 +22,14 @@ typedef struct {
     BOOL caps;
 } KEYBOARD_RECORD;
 
-typedef struct keyboard_reader {
-    struct keyboard_reader *next;
+typedef struct {
     struct cuis_client *client;
-    PD *owner;
-    KPROC *process;
-    unsigned head, count;
-    ULONG reader_tid;
-    BOOL overflow, started, reading, delivered_caps;
-    KEYBOARD_RECORD queue[KBD_QUEUE_CAPACITY];
+    BOOL delivered_caps;
     KBD_STATE chords[KBD_CHORD_LIMIT];
 } KEYBOARD_READER;
 
-static KEYBOARD_READER *readers, *shortcut_owner;
-static unsigned reader_count;
+static XEP_PROVIDER *keyboard_provider;
+static XEP_CLIENT *shortcut_owner;
 static struct cuis_client *focus;
 static BOOL console_lease;
 static ULONG global_policy = CONF_CUIS_GLOBAL_SHORTCUTS ? KBD_ALLOW_CTRL | KBD_ALLOW_META : 0;
@@ -60,37 +48,23 @@ static BOOL assigned_key(unsigned key)
         (key >= KBD_RIGHT_CONTROL && key <= KBD_LAST_ASSIGNED);
 }
 
-static KEYBOARD_READER *reader_of(const FILEPTR *file)
+static void publish(XEP_CLIENT *subscription, const KBD_STATE *state)
 {
-    return (KEYBOARD_READER *)(uintptr_t)file->devinfo;
-}
+    const KEYBOARD_RECORD record = {*state, keyboard_caps_state()};
 
-static BOOL owns_reader(const KEYBOARD_READER *reader)
-{
-    return reader->owner == run && kproc_live_pd(reader->process) == run;
-}
-
-/* Producers, overflow acknowledgement and dequeue run with input IRQs
- * excluded. Once overflow is latched, the live states are the only history. */
-static void publish(KEYBOARD_READER *reader, const KBD_STATE *state)
-{
-    if (reader->overflow) return;
-    if (reader->count == KBD_QUEUE_CAPACITY) {
-        reader->head = reader->count = 0;
-        reader->overflow = TRUE;
-    } else {
-        reader->queue[(reader->head + reader->count++) % KBD_QUEUE_CAPACITY] =
-            (KEYBOARD_RECORD){*state,keyboard_caps_state()};
-    }
-    fpoll_notify();
+    (void)xep_deliver(subscription, &record);
 }
 
 static void publish_focused(const KBD_STATE *state)
 {
-    KEYBOARD_READER *reader;
+    XEP_CLIENT *subscription;
+
     if (!focus) return;
-    for (reader = readers; reader; reader = reader->next)
-        if (reader->client == focus) publish(reader, state);
+    for (subscription = xep_first(keyboard_provider); subscription; subscription = xep_next(subscription)) {
+        const KEYBOARD_READER *reader = xep_context(subscription);
+
+        if (reader->client == focus) publish(subscription, state);
+    }
 }
 
 static void finish_shortcut(const KBD_STATE *record)
@@ -133,16 +107,19 @@ static void update_ordinary(void)
     }
 }
 
-static KEYBOARD_READER *matching_reader(void)
+static XEP_CLIENT *matching_reader(void)
 {
-    KEYBOARD_READER *reader;
+    XEP_CLIENT *subscription;
     unsigned i;
 
     if (!global_policy || console_lease) return NULL;
-    for (reader = readers; reader; reader = reader->next)
-        if (reader->client)
-            for (i = 0; i < KBD_CHORD_LIMIT; i++)
-                if (!memcmp(&physical, &reader->chords[i], sizeof(physical))) return reader;
+    for (subscription = xep_first(keyboard_provider); subscription; subscription = xep_next(subscription)) {
+        const KEYBOARD_READER *reader = xep_context(subscription);
+
+        if (!reader->client) continue;
+        for (i = 0; i < KBD_CHORD_LIMIT; i++)
+            if (!memcmp(&physical, &reader->chords[i], sizeof(physical))) return subscription;
+    }
     return NULL;
 }
 
@@ -203,178 +180,54 @@ ULONG cuis_keyboard_pointer_modifiers(void)
 
 void cuis_keyboard_retire(struct cuis_client *client)
 {
-    KEYBOARD_READER *reader;
+    XEP_CLIENT *subscription;
 
-    for (reader = readers; reader; reader = reader->next) {
+    for (subscription = xep_first(keyboard_provider); subscription; subscription = xep_next(subscription)) {
+        KEYBOARD_READER *reader = xep_context(subscription);
+
         if (reader->client != client) continue;
-        if (shortcut_owner == reader) finish_shortcut(&global_cancel);
+        if (shortcut_owner == subscription) finish_shortcut(&global_cancel);
         reader->client = NULL;
+        xep_retire(subscription);
     }
-    fpoll_notify();
 }
 
-static long _cdecl keyboard_open(FILEPTR *file)
+static BOOL keyboard_may_open(void)
 {
-    KEYBOARD_READER *reader;
-    UQUAD flags;
-    LONG result = E_OK;
+    return cuis_keyboard_context(UINT32_MAX) != NULL;
+}
 
-    if ((file->flags & MODE_FAC) != RO_MODE) return EACCDN;
-    reader = kalloc(sizeof(*reader));
-    if (!reader) return ENSMEM;
-    memset(reader, 0, sizeof(*reader));
-    reader->process = kproc_retain(run);
-    if (!reader->process) {
-        kfree(reader);
-        return EACCDN;
-    }
-    flags = cuis_input_lock();
+static LONG keyboard_bind(XEP_CLIENT *subscription)
+{
+    KEYBOARD_READER *reader = xep_context(subscription);
+
     reader->client = cuis_keyboard_context(UINT32_MAX);
-    if (!reader->client) result = EACCDN;
-    else if (reader_count == KBD_READER_LIMIT) result = ENHNDL;
-    else {
-        reader->owner = run;
-        reader->next = readers;
-        readers = reader;
-        reader_count++;
-        file->devinfo = (long)(uintptr_t)reader;
-        publish(reader, reader->client == focus ? &ordinary : &(KBD_STATE){0});
-    }
-    cuis_input_unlock(flags);
-    if (result < 0) {
-        kproc_release(reader->process);
-        kfree(reader);
-    }
-    return result;
-}
-
-static long _cdecl keyboard_close(FILEPTR *file, int pid)
-{
-    KEYBOARD_READER *reader = reader_of(file), **link;
-    UQUAD flags = cuis_input_lock();
-
-    (void)pid;
-    if (shortcut_owner == reader) shortcut_owner = NULL;
-    for (link = &readers; *link != reader; link = &(*link)->next) ;
-    *link = reader->next;
-    reader_count--;
-    cuis_input_unlock(flags);
-    kproc_release(reader->process);
-    kfree(reader);
+    if (!reader->client) return EACCDN;
+    publish(subscription, reader->client == focus ? &ordinary : &(KBD_STATE){0});
     return E_OK;
 }
 
-LONG cuis_keyboard_ready(const FILEPTR *file, UWORD events)
+static void keyboard_unbind(XEP_CLIENT *subscription)
 {
-    KEYBOARD_READER *reader = reader_of(file);
-    UQUAD flags = cuis_input_lock();
-    LONG result = 0;
-
-    if (!owns_reader(reader)) result = FS_READY_ERROR;
-    else if (reader->overflow) result = FS_READY_ERROR;
-    else if (reader->count) result = events & FS_READY_READ;
-    else if (!reader->client) result = FS_READY_HANGUP;
-    cuis_input_unlock(flags);
-    return result;
+    if (shortcut_owner == subscription) shortcut_owner = NULL;
 }
 
-/* The read admission checks ownership on the caller's stack. The
- * scheduler can evaluate its predicate from the controller's context. */
-static BOOL keyboard_readable(void *argument)
+static void keyboard_recover(XEP_CLIENT *subscription)
 {
-    FILEPTR *file = argument;
-    KEYBOARD_READER *reader = reader_of(file);
-    return reader->count || reader->overflow || !reader->client ||
-        (file->flags & GEMDOS_O_NDELAY);
+    const KEYBOARD_READER *reader = xep_context(subscription);
+
+    publish(subscription, &ordinary_cancel);
+    publish(subscription, &global_cancel);
+    publish(subscription, reader->client && reader->client == focus ? &ordinary : &(KBD_STATE){0});
+    publish(subscription, shortcut_owner == subscription ? &shortcut : &global_release);
 }
 
-static void recover(KEYBOARD_READER *reader)
+static void keyboard_consumed(XEP_CLIENT *subscription, const void *data)
 {
-    BOOL caps = keyboard_caps_state();
-    reader->queue[0] = (KEYBOARD_RECORD){ordinary_cancel,caps};
-    reader->queue[1] = (KEYBOARD_RECORD){global_cancel,caps};
-    reader->queue[2] = (KEYBOARD_RECORD){
-        reader->client && reader->client == focus ? ordinary : (KBD_STATE){{0}},caps};
-    reader->queue[3] = (KEYBOARD_RECORD){shortcut_owner == reader ? shortcut : global_release,caps};
-    reader->head = 0;
-    reader->count = 4;
-    reader->overflow = FALSE;
-}
+    KEYBOARD_READER *reader = xep_context(subscription);
+    const KEYBOARD_RECORD *record = data;
 
-LONG cuis_keyboard_read(FILEPTR *file, VADDR address, LONG bytes)
-{
-    KEYBOARD_READER *reader = reader_of(file);
-    const LONG record_size = sizeof(KBD_STATE);
-    UQUAD flags;
-    LONG done = 0, result = E_OK;
-    ULONG tid = kthread_tid(ksched_exit_thread(run));
-
-    if (!bytes) return 0;
-    if (bytes < record_size || bytes % record_size) return EINVAL;
-    flags = cuis_input_lock();
-    if (!owns_reader(reader) || reader->reading || (reader->reader_tid && reader->reader_tid != tid)) {
-        cuis_input_unlock(flags);
-        return EACCDN;
-    }
-    reader->reader_tid = tid;
-    reader->started = reader->reading = TRUE;
-    cuis_input_unlock(flags);
-    while (done < bytes) {
-        KPROC_USER_COPY copy = {0};
-        BOOL eof = FALSE;
-
-        result = kproc_user_copy_begin(&copy, address + done, record_size, TRUE);
-        if (result) break;
-        flags = cuis_input_lock();
-        if (reader->overflow) {
-            if (!done) recover(reader);
-            result = EOVERFLOW;
-        } else if (reader->count) {
-            const KEYBOARD_RECORD *record = &reader->queue[reader->head];
-
-            if (!kproc_user_copy_write(&copy, &record->state)) result = EIMBA;
-            else {
-                if (!record->state.bytes[0]) reader->delivered_caps = record->caps;
-                reader->head = (reader->head + 1) % KBD_QUEUE_CAPACITY;
-                reader->count--;
-                /* Retirement leaves queued records readable. Draining the
-                 * last record makes hangup visible to an independent poller. */
-                if (!reader->count && !reader->client) fpoll_notify();
-                done += record_size;
-            }
-        } else if (reader->client) result = EAGAIN;
-        else eof = TRUE;
-        cuis_input_unlock(flags);
-        kproc_user_copy_end(&copy);
-        if (result != EAGAIN) {
-            if (result || eof) break;
-            flags = cuis_input_lock();
-            eof = !keyboard_readable(file);
-            cuis_input_unlock(flags);
-            if (eof) break;
-        } else {
-            KSCHED_WAIT_RESULT waited = KSCHED_WAIT_READY;
-
-            if (done || (file->flags & GEMDOS_O_NDELAY)) break;
-#if CONF_WITH_X86_64_MEMTEST
-            cuis_input_test_wait(0);
-#endif
-            flags = cuis_input_lock();
-            if (ksched_cancellation_pending()) waited = KSCHED_WAIT_CANCELLED;
-            else if (!keyboard_readable(file)) {
-                waited = ksched_wait_cancelable(keyboard_readable,file);
-                if (waited == KSCHED_WAIT_UNMANAGED) cuis_input_idle();
-            }
-            cuis_input_unlock(flags);
-            if (waited == KSCHED_WAIT_CANCELLED) { result = EACCDN; break; }
-            result = E_OK;
-        }
-    }
-    flags = cuis_input_lock();
-    reader->reading = FALSE;
-    cuis_input_unlock(flags);
-    /* The GEMDOS boundary delivers cancellation after XFS has unpinned the file. */
-    return done ? done : result;
+    if (!record->state.bytes[0]) reader->delivered_caps = record->caps;
 }
 
 static BOOL eligible(const KBD_STATE *chord)
@@ -401,18 +254,20 @@ static BOOL eligible(const KBD_STATE *chord)
 
 static LONG set_global_policy(ULONG policy)
 {
-    KEYBOARD_READER *reader;
+    XEP_CLIENT *subscription;
     unsigned i;
 
     if (!CONF_CUIS_GLOBAL_SHORTCUTS || kproc_effective_uid(run)) return EACCDN;
     if (policy & ~(KBD_ALLOW_CTRL | KBD_ALLOW_META)) return EINVAL;
     global_policy = policy;
-    for (reader = readers; reader; reader = reader->next) {
+    for (subscription = xep_first(keyboard_provider); subscription; subscription = xep_next(subscription)) {
+        KEYBOARD_READER *reader = xep_context(subscription);
+
         if (!reader->client) continue;
         for (i = 0; i < KBD_CHORD_LIMIT; i++) {
             KBD_STATE *pattern = &reader->chords[i];
             if (!eligible(pattern)) {
-                if (shortcut_owner == reader &&
+                if (shortcut_owner == subscription &&
                     !memcmp(&pattern->bytes[1], &shortcut.bytes[1], sizeof(*pattern) - 1))
                     finish_shortcut(&global_cancel);
                 *pattern = (KBD_STATE){0};
@@ -422,21 +277,24 @@ static LONG set_global_policy(ULONG policy)
     return E_OK;
 }
 
-static LONG registration(KEYBOARD_READER *reader, UWORD command, const KBD_STATE *chord)
+static LONG registration(XEP_CLIENT *subscription, UWORD command, const KBD_STATE *chord)
 {
-    KEYBOARD_READER *other;
+    KEYBOARD_READER *reader = xep_context(subscription);
+    XEP_CLIENT *other;
     unsigned i, free_slot = KBD_CHORD_LIMIT;
 
     if (!global_policy) return EACCDN;
     if (!eligible(chord)) return EINVAL;
-    for (other = readers; other; other = other->next) {
-        if (!other->client || (command == KBD_UNREGISTER_GLOBAL && other != reader)) continue;
+    for (other = xep_first(keyboard_provider); other; other = xep_next(other)) {
+        KEYBOARD_READER *candidate = xep_context(other);
+
+        if (!candidate->client || (command == KBD_UNREGISTER_GLOBAL && other != subscription)) continue;
         for (i = 0; i < KBD_CHORD_LIMIT; i++) {
-            KBD_STATE *pattern = &other->chords[i];
-            if (other == reader && !kbd_has_keys(pattern)) free_slot = i;
+            KBD_STATE *pattern = &candidate->chords[i];
+            if (other == subscription && !kbd_has_keys(pattern)) free_slot = i;
             if (memcmp(chord, pattern, sizeof(*chord))) continue;
             if (command == KBD_REGISTER_GLOBAL) return EACCDN;
-            if (shortcut_owner == reader &&
+            if (shortcut_owner == subscription &&
                 !memcmp(&chord->bytes[1], &shortcut.bytes[1], sizeof(*chord) - 1))
                 finish_shortcut(&global_cancel);
             *pattern = (KBD_STATE){0};
@@ -449,9 +307,8 @@ static LONG registration(KEYBOARD_READER *reader, UWORD command, const KBD_STATE
     return E_OK;
 }
 
-long _cdecl cuis_keyboard_ioctl_spec(const FILEPTR *file, UWORD command, XFS_IOCTL_SPEC *spec)
+static LONG keyboard_control_spec(UWORD command, XFS_IOCTL_SPEC *spec)
 {
-    (void)file;
     if (command == KBD_BIND_SESSION || command == KBD_GLOBAL_POLICY)
         *spec = (XFS_IOCTL_SPEC){.kind = XFS_IOCTL_IN, .size = sizeof(ULONG)};
     else if (command == KBD_GET_CAPS)
@@ -462,39 +319,55 @@ long _cdecl cuis_keyboard_ioctl_spec(const FILEPTR *file, UWORD command, XFS_IOC
     return E_OK;
 }
 
-long _cdecl cuis_keyboard_ioctl(FILEPTR *file, UWORD command, void *data, ULONG bytes)
+static LONG keyboard_control(XEP_CLIENT *subscription, UWORD command, void *data, ULONG bytes)
 {
-    KEYBOARD_READER *reader = reader_of(file);
-    UQUAD flags = cuis_input_lock();
-    LONG result = EACCDN;
+    KEYBOARD_READER *reader = xep_context(subscription);
 
-    if (owns_reader(reader) && command == KBD_GET_CAPS && bytes == sizeof(ULONG)) {
-        if (reader->started && reader->reader_tid == kthread_tid(ksched_exit_thread(run))) {
-            *(ULONG *)data = reader->delivered_caps != 0;
-            result = E_OK;
-        }
-    } else if (owns_reader(reader) && reader->client) {
-        if (command == KBD_BIND_SESSION && bytes == sizeof(ULONG)) {
-            struct cuis_client *client = cuis_keyboard_context(*(const ULONG *)data);
-            if (!reader->started && client) {
-                reader->client = client;
-                reader->head = reader->count = 0;
-                reader->overflow = FALSE;
-                publish(reader, client == focus ? &ordinary : &(KBD_STATE){0});
-                result = E_OK;
-            }
-        } else if (command == KBD_GLOBAL_POLICY && bytes == sizeof(ULONG)) {
-            result = set_global_policy(*(const ULONG *)data);
-        } else if ((command == KBD_REGISTER_GLOBAL || command == KBD_UNREGISTER_GLOBAL) &&
-                   bytes == sizeof(KBD_STATE)) {
-            reader->started = TRUE;
-            result = registration(reader, command, data);
-        } else result = EINVFN;
+    if (command == KBD_GET_CAPS && bytes == sizeof(ULONG)) {
+        if (!xep_started(subscription) || !xep_reader_thread(subscription)) return EACCDN;
+        *(ULONG *)data = reader->delivered_caps != 0;
+        return E_OK;
     }
-    cuis_input_unlock(flags);
-    return result;
+    if (!reader->client) return EACCDN;
+    if (command == KBD_BIND_SESSION && bytes == sizeof(ULONG)) {
+        struct cuis_client *client = cuis_keyboard_context(*(const ULONG *)data);
+
+        if (xep_started(subscription) || !client) return EACCDN;
+        reader->client = client;
+        xep_reset(subscription);
+        publish(subscription, client == focus ? &ordinary : &(KBD_STATE){0});
+        return E_OK;
+    }
+    if (command == KBD_GLOBAL_POLICY && bytes == sizeof(ULONG))
+        return set_global_policy(*(const ULONG *)data);
+    if ((command == KBD_REGISTER_GLOBAL || command == KBD_UNREGISTER_GLOBAL) &&
+        bytes == sizeof(KBD_STATE)) {
+        xep_start(subscription);
+        return registration(subscription, command, data);
+    }
+    return EINVFN;
 }
 
-const DEVDRV cuis_keyboard_device = {
-    .open = keyboard_open, .close = keyboard_close
+#if CONF_WITH_X86_64_MEMTEST
+static void keyboard_before_wait(void) { cuis_input_test_wait(0); }
+#endif
+
+static const XEP_OPS keyboard_ops = {
+    .version = XEP_VERSION, .size = sizeof(XEP_OPS), .name = "kbd",
+    .flags = XEP_PROCESS_PRIVATE | XEP_SINGLE_READER | XEP_OVERFLOW_RESET,
+    .read_size = sizeof(KBD_STATE), .record_size = sizeof(KEYBOARD_RECORD),
+    .capacity = KBD_QUEUE_CAPACITY, .max_clients = KBD_READER_LIMIT, .client_size = sizeof(KEYBOARD_READER),
+    .may_open = keyboard_may_open, .bind = keyboard_bind, .unbind = keyboard_unbind,
+    .recover = keyboard_recover,
+    .consumed = keyboard_consumed, .ioctl_spec = keyboard_control_spec, .ioctl = keyboard_control,
+#if CONF_WITH_X86_64_MEMTEST
+    .before_wait = keyboard_before_wait,
+#endif
+    .idle = cuis_input_idle
 };
+
+void cuis_keyboard_init(void)
+{
+    if (!keyboard_provider && xep_register(&keyboard_ops, &keyboard_provider) < 0)
+        panic("Cannot register the keyboard event provider");
+}

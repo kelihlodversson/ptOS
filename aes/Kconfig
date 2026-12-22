@@ -119,5 +119,5 @@ config CONF_CUIS_GLOBAL_SHORTCUTS
     depends on CONF_WITH_CUIS
     default y
     help
-      Allow CUIS sessions to register Ctrl or Meta chords on /dev/kbd.
+      Allow CUIS sessions to register Ctrl or Meta chords on /dev/event/kbd.
       Turn this off to reserve all keyboard input for the focused session.
