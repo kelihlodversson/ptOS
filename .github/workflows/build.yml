@@ -316,7 +316,7 @@ jobs:
       # native graphics libraries use the FreeType submodule
       - uses: actions/checkout@v4
         with:
-          submodules: true
+          submodules: ${{ matrix.group == 'arm-rpi' && 'recursive' || 'true' }}
 
       - uses: ./.github/actions/setup-toolchain
         id: sdk
@@ -337,12 +337,13 @@ jobs:
           path: products/
           retention-days: 14
 
-      # The arm-rpi group already has the kernels and EmuCON in products/.
-      - name: Install SD card image tooling
-        if: matrix.group == 'arm-rpi'
+      # Packaging and QEMU both need the disk image tools.
+      - name: Install Raspberry Pi image and QEMU tooling
+        id: rpi_tools
+        if: ${{ !cancelled() && matrix.group == 'arm-rpi' && steps.sdk.outcome == 'success' }}
         uses: ./.github/actions/apt-install
         with:
-          packages: mtools dosfstools fdisk
+          packages: qemu-system-arm mtools dosfstools fdisk
 
       - name: Fetch the Raspberry Pi boot firmware
         if: matrix.group == 'arm-rpi'
@@ -379,6 +380,39 @@ jobs:
           name: ptos-raspi-sdcard
           path: sdcard/*.zip
           if-no-files-found: error
+          retention-days: 14
+
+      # Run the regression independently of the distribution build and packaging.
+      - name: Install the Raspberry Pi regression fonts
+        id: rpi_fonts
+        if: ${{ !cancelled() && steps.rpi_tools.outcome == 'success' }}
+        uses: ./.github/actions/apt-install
+        with:
+          packages: --no-install-recommends fonts-dejavu-core fonts-inter fonts-tlwg-loma-otf fonts-liberation
+
+      - name: Test ARM saved-return routing and admission
+        id: arm_saved_return
+        if: ${{ !cancelled() && steps.rpi_fonts.outcome == 'success' }}
+        run: python3 tools/test-fork-return-arm.py
+
+      - name: Run the Raspberry Pi regression suite
+        if: ${{ !cancelled() && steps.arm_saved_return.outcome == 'success' }}
+        run: |
+          python3 -m pip install fonttools
+          tools/ci-group.sh --names 'raspi0 raspi2b raspi2b-aspace' tools/ci-regression.sh
+
+      - name: Run ARM executable-handler boot tests
+        if: ${{ !cancelled() && steps.rpi_tools.outcome == 'success' }}
+        run: tools/ci-binfmt.sh arm
+
+      - name: Keep the ARM executable-handler logs
+        if: always() && matrix.group == 'arm-rpi'
+        uses: actions/upload-artifact@v4
+        with:
+          name: binfmt-arm
+          path: |
+            obj/binfmt/arm*/*.log
+            obj/binfmt/arm*/test.json
           retention-days: 14
 
       # make release includes the checkout contents in the source tarball.
@@ -506,66 +540,6 @@ jobs:
         with:
           name: ptos-${{ matrix.group }}
           path: products/
-          retention-days: 14
-
-  # Raspberry Pi QEMU regression and ARM-specific loader and fork checks.
-  regression:
-    name: regression ${{ matrix.arch }}
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm
-            machines: raspi0 raspi2b raspi2b-aspace
-            qemu: qemu-system-arm
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - uses: ./.github/actions/setup-toolchain
-        with:
-          arch: ${{ matrix.arch }}
-
-      - name: Install QEMU
-        uses: ./.github/actions/apt-install
-        with:
-          packages: ${{ matrix.qemu }} dosfstools mtools
-
-      # scalable fonts for the gdos_answer suite: TrueType and CFF, one
-      # whose ascender is taller than its em (Loma), and a monospaced one
-      # with marks of no width (Liberation Mono); fontTools makes a TrueType
-      # collection of two Liberation Sans faces
-      - name: Install the fonts
-        uses: ./.github/actions/apt-install
-        with:
-          packages: --no-install-recommends fonts-dejavu-core fonts-inter fonts-tlwg-loma-otf fonts-liberation
-
-      - name: Test ARM saved-return routing and admission
-        if: matrix.arch == 'arm'
-        run: python3 tools/test-fork-return-arm.py
-
-      # for the interpreter the test script runs (setup-toolchain selects its
-      # own Python, which the system's packages are not for)
-      - name: Install fontTools
-        run: python3 -m pip install fonttools
-
-      - name: Run the regression suite
-        run: tools/ci-group.sh --names "${{ matrix.machines }}" tools/ci-regression.sh
-
-      - name: Run native executable-handler boot tests
-        if: ${{ !cancelled() }}
-        run: |
-          tools/ci-binfmt.sh '${{ matrix.arch }}'
-
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: binfmt-${{ matrix.arch }}
-          path: |
-            obj/binfmt/${{ matrix.arch }}*/*.log
-            obj/binfmt/${{ matrix.arch }}*/test.json
           retention-days: 14
 
   hatari-irq-restart:
@@ -976,7 +950,7 @@ jobs:
   # does not have to be edited every time a configuration is added.
   all-builds:
     name: All builds
-    needs: [build, build-atari, x86_64, regression, native-preemption]
+    needs: [build, build-atari, x86_64, native-preemption]
     # Runs even when a configuration failed, which is the whole point, but not
     # when the run was cancelled: superseding a pull request run is normal, and
     # reporting the leftover as a failed build is just misleading.
@@ -1004,17 +978,15 @@ jobs:
       - name: Check the results
         if: ${{ !cancelled() }}
         run: |
-          echo "m68k and arm builds (including release and Pi SD archives): ${{ needs.build.result }}"
+          echo "m68k and arm builds (including release archives and Pi regressions): ${{ needs.build.result }}"
           echo "Atari builds:          ${{ needs.build-atari.result }}"
           echo "x86_64 configurations: ${{ needs.x86_64.result }}"
-          echo "regression suite:      ${{ needs.regression.result }}"
           echo "native QEMU coverage:  ${{ needs.native-preemption.result }}"
 
           ok=true
           [ '${{ needs.build.result }}' = success ] || ok=false
           [ '${{ needs.build-atari.result }}' = success ] || ok=false
           [ '${{ needs.x86_64.result }}' = success ] || ok=false
-          [ '${{ needs.regression.result }}' = success ] || ok=false
           [ '${{ needs.native-preemption.result }}' = success ] || ok=false
 
           if ! $ok; then
