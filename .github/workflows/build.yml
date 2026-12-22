@@ -336,6 +336,50 @@ jobs:
           path: products/
           retention-days: 14
 
+      # The arm-rpi group already has the kernels and EmuCON in products/.
+      - name: Install SD card image tooling
+        if: matrix.group == 'arm-rpi'
+        uses: ./.github/actions/apt-install
+        with:
+          packages: mtools dosfstools fdisk
+
+      - name: Fetch the Raspberry Pi boot firmware
+        if: matrix.group == 'arm-rpi'
+        run: ./tools/fetch-raspi-firmware.sh sdcard/raspi-firmware
+
+      - name: Assemble the Raspberry Pi SD card archives
+        if: matrix.group == 'arm-rpi'
+        run: |
+          VERSION="$(date -u +%Y%m%d-%H%M%S)-$(git rev-parse --short HEAD)"
+          echo "VERSION=$VERSION"
+          archive="ptos-raspi-$VERSION"
+          mkdir -p "sdcard/$archive"
+
+          cp products/rpi1/kernel.img products/rpi2/kernel7.img \
+             products/rpi3/kernel8-32.img products/rpi4/kernel7l.img "sdcard/$archive/"
+          cp sdcard/raspi-firmware/* "sdcard/$archive/"
+          rm -r sdcard/raspi-firmware
+
+          make release-raspi-resources DEST="sdcard/$archive" \
+            RASPI_EMUCON=products/rpi2/emucon.tos
+          ./tools/fetch-fonts.sh "sdcard/$archive/GEMSYS/FONTS"
+          ./tools/mkraspi-image.sh "sdcard/$archive" "sdcard/$archive.img"
+
+          cd sdcard
+          zip -9 -r "$archive.zip" "$archive"
+          rm -r "$archive"
+          zip -9 "$archive.img.zip" "$archive.img"
+          rm "$archive.img"
+
+      - name: Keep the Raspberry Pi SD card archives
+        if: matrix.group == 'arm-rpi'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ptos-raspi-sdcard
+          path: sdcard/*.zip
+          if-no-files-found: error
+          retention-days: 14
+
   # The Atari configurations, in a job of their own: the Hatari and pBench
   # jobs take their systems, test disks and pBench from its artifact (#987),
   # and wait for this job only (needs: cannot name one entry of a matrix, and
@@ -866,71 +910,6 @@ jobs:
           path: release-archives/
           retention-days: 14
 
-  raspi-sdcard:
-    name: Raspberry Pi SD card image
-    needs: [build]
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-
-      # Reuse the release kernels from the arm-rpi build artifacts.
-      - name: Collect the rpi1-4 kernel images
-        uses: actions/download-artifact@v4
-        with:
-          name: ptos-arm-rpi
-          path: raspi-build
-
-      # mtools/dosfstools build the FAT16 partition and fdisk provides sfdisk
-      # for the MBR, both without ever mounting or loop-attaching anything --
-      # see tools/mkraspi-image.sh.  dos2unix provides unix2dos, which "make
-      # release-raspi-resources" uses on the bundled text files, same as
-      # every other pTOS release archive.  curl is what
-      # tools/fetch-raspi-firmware.sh and tools/fetch-fonts.sh download with, listed explicitly
-      # rather than assumed from the runner image.
-      - name: Install SD card image tooling
-        uses: ./.github/actions/apt-install
-        with:
-          packages: mtools dosfstools fdisk dos2unix curl zip
-
-      - name: Fetch the Raspberry Pi boot firmware
-        run: ./tools/fetch-raspi-firmware.sh sdcard/raspi-firmware
-
-      # Not a release, so no version tag: a snapshot string identifies the
-      # commit this artifact was built from, same as release-archives above.
-      - name: Assemble the SD card contents
-        run: |
-          VERSION="$(date -u +%Y%m%d-%H%M%S)-$(git rev-parse --short HEAD)"
-          echo "VERSION=$VERSION"
-          archive="ptos-raspi-$VERSION"
-          mkdir -p "sdcard/$archive"
-
-          cp raspi-build/rpi[1-4]/kernel*.img "sdcard/$archive"/
-          cp sdcard/raspi-firmware/* "sdcard/$archive"/
-          rm -r sdcard/raspi-firmware
-
-          # Install the external shell and its boot-media documentation.
-          make release-raspi-resources DEST="sdcard/$archive" \
-            RASPI_EMUCON=raspi-build/rpi2/emucon.tos
-
-          # The default scalable fonts (DejaVu, with their licence), which
-          # the built-in GDOS finds in \GEMSYS\FONTS on the boot drive
-          # without any configuration: tools/fetch-fonts.sh, pinned and
-          # checked by checksum like the boot firmware.
-          ./tools/fetch-fonts.sh "sdcard/$archive/GEMSYS/FONTS"
-
-          ./tools/mkraspi-image.sh "sdcard/$archive" "sdcard/$archive.img"
-
-          cd sdcard
-          zip -9 -r "$archive.zip" "$archive" && rm -r "$archive"
-          zip -9 "$archive.img.zip" "$archive.img" && rm "$archive.img"
-          ls -l .
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ptos-raspi-sdcard
-          path: sdcard/
-          retention-days: 14
-
   # The regression tests under Hatari (tests/, doc in tests/readme.md): the
   # test disk on an emulated STE in the ST screen modes, a Falcon with a 68030
   # and with a 68040, and a TT, the MMU ones with the MMU on.  The combinations
@@ -1022,7 +1001,7 @@ jobs:
   # does not have to be edited every time a configuration is added.
   all-builds:
     name: All builds
-    needs: [build, build-atari, x86_64, regression, native-preemption, release-archives, raspi-sdcard]
+    needs: [build, build-atari, x86_64, regression, native-preemption, release-archives]
     # Runs even when a configuration failed, which is the whole point, but not
     # when the run was cancelled: superseding a pull request run is normal, and
     # reporting the leftover as a failed build is just misleading.
@@ -1050,13 +1029,12 @@ jobs:
       - name: Check the results
         if: ${{ !cancelled() }}
         run: |
-          echo "m68k and arm builds:   ${{ needs.build.result }}"
+          echo "m68k and arm builds (including Pi SD packaging): ${{ needs.build.result }}"
           echo "Atari builds:          ${{ needs.build-atari.result }}"
           echo "x86_64 configurations: ${{ needs.x86_64.result }}"
           echo "regression suite:      ${{ needs.regression.result }}"
           echo "native QEMU coverage:  ${{ needs.native-preemption.result }}"
           echo "release archives:      ${{ needs.release-archives.result }}"
-          echo "raspi SD card image:   ${{ needs.raspi-sdcard.result }}"
 
           ok=true
           [ '${{ needs.build.result }}' = success ] || ok=false
@@ -1065,7 +1043,6 @@ jobs:
           [ '${{ needs.regression.result }}' = success ] || ok=false
           [ '${{ needs.native-preemption.result }}' = success ] || ok=false
           [ '${{ needs.release-archives.result }}' = success ] || ok=false
-          [ '${{ needs.raspi-sdcard.result }}' = success ] || ok=false
 
           if ! $ok; then
             echo "::error::at least one required job did not succeed: see the results above"
