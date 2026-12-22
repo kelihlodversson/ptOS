@@ -100,8 +100,10 @@ public Pvfork in both directions between ELF and PRG. The ptOS harness
 uses native ELF programs for executable replacement and checks same-PROCESS
 identity, root turnover, rollback, inherited descriptors, credentials,
 retained IRQ retirement and exact-child Pvfork release and reap. Its regression
-disk boots without OrthoTOS. The independently staged executable-handler probes
-still verify the kernel's interpreter dispatch and argument forwarding (#1261).
+disk boots without OrthoTOS. The independently staged executable-handler
+probe verifies the original PRG launch vectors at the interpreter handoff,
+and injects each image construction failure before retrying the PRG-target
+replacement with its native interpreter fixture (#1261).
 
 The job counts, retired target names and timings below document past audits.
 

@@ -22,9 +22,10 @@ mkdir -p "$out"
 
 run_profile() {
     git show -s --format='source %H%nparents %P' HEAD
-    make distclean >/dev/null
-    # Kbuild's distclean leaves nested build directories such as the OrthoTOS CMake tree.
+    # Make reads generated dependency files even for distclean. A timed-out
+    # profile can leave a partially written dependency file in obj/.
     git clean -qfdx -- obj/
+    make distclean >/dev/null
     make "${defconfig}_defconfig"
 
     if [ "$profile" = desktop ]; then

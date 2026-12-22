@@ -10,6 +10,10 @@
 #include "../../../include/pexecve.h"
 #include "../../../include/process_fd_abi.h"
 #endif
+#if defined(__m68k__) && defined(NATIVE_VECTOR_FIXTURE)
+#include "../../pclone/exec200_probe.h"
+#include "../../../include/mapping_lifetime_test.h"
+#endif
 
 long _stksize = 16384;
 static char large[1001];
@@ -174,6 +178,63 @@ static int run(const char *name, const char *kind, int mode, int classic, long e
     return 0;
 }
 
+#if defined(__m68k__) && defined(NATIVE_VECTOR_FIXTURE)
+static int prg_replacement_child(void)
+{
+    const char *disk = getenv("BOOT"), *fd = getenv("FD");
+    EXEC_REPLACE_TEST_STATE original, current;
+    MAPPING_LIFETIME_SNAPSHOT before, after;
+    unsigned int stage;
+
+    if (!disk || !fd) return 1;
+    boot = *disk - 'A';
+    shared = atol(fd);
+    /* Warm the temporary mappings through the final rollback point before
+     * taking the baseline for each PRG-target image construction failure. */
+    if (exec200_probe(0, EXEC_REPLACE_ARM + (2 << 8) + 10) ||
+        run("SUB\\RAW.TOS", "PRG", 200, 0, -39, 0) ||
+        exec200_probe(&original, EXEC_REPLACE_QUERY) ||
+        exec200_probe(&before, MLT_SNAPSHOT))
+        return 2;
+    for (stage = 1; stage <= 8; stage++) {
+        if (exec200_probe(0, EXEC_REPLACE_ARM + (1 << 8) + stage) ||
+            run("SUB\\RAW.TOS", "PRG", 200, 0, -39, 0) ||
+            exec200_probe(&current, EXEC_REPLACE_QUERY) ||
+            exec200_probe(&after, MLT_SNAPSHOT) ||
+            memcmp(&original, &current, sizeof(original)) ||
+            memcmp(&before, &after, sizeof(before))) {
+            printf("binfmt boot: FAIL PRG replacement rollback at image stage %u\n", stage);
+            return 3;
+        }
+    }
+
+    /* The original process must remain usable for a successful retry. The
+     * native interpreter checks the redirected vectors and exits with 37. */
+    if (exec200_probe(0, EXEC_REPLACE_ARM)) return 4;
+    run("SUB\\RAW.TOS", "PRG", 200, 0, 37, 1);
+    puts("binfmt boot: FAIL PRG replacement returned to the old image");
+    return 5;
+}
+
+static int prg_replacement(void)
+{
+    char self[] = "A:\\EMUCON.TOS";
+    char *args[] = { self, "prg-replacement", NULL };
+    long child, status, before = Fseek(0, (short)shared, 2);
+
+    self[0] += boot;
+    make_vector_environment("PRG");
+    child = Pexecve(100, self, args, envp);
+    if (child <= 0) return 1;
+    status = Pwaitpid(child, 0, 0);
+    if ((unsigned long)status != ((unsigned long)child << 16 | 37) ||
+        Fseek(0, (short)shared, 2) != before + 5)
+        return 1;
+    puts("binfmt PRG target replacement and image rollback: PASS");
+    return 0;
+}
+#endif
+
 #ifdef __m68k__
 int test_psetunimpl(const char *self);
 int test_psetunimpl_reset(void);
@@ -185,6 +246,10 @@ int main(int argc, char **argv)
     char path[80];
     long handle;
     int i;
+#if defined(__m68k__) && defined(NATIVE_VECTOR_FIXTURE)
+    if (argc == 2 && !strcmp(argv[1], "prg-replacement"))
+        return prg_replacement_child();
+#endif
 #ifdef __m68k__
     if (argc == 2 && !strcmp(argv[1], "check-reset"))
         return test_psetunimpl_reset() ? 1 : 37;
@@ -243,6 +308,9 @@ int main(int argc, char **argv)
         run("SUB\\DEMO.FMT", "LONG", 0, 0, 37, 1) ||
         run("BIN\\INTERP.TOS", "NATIVE", 0, 0, 37, 1)) goto failed;
     if (run("SUB\\RAW.TOS", "PRG", 0, 0, 37, 1)) goto failed;
+#if defined(__m68k__) && defined(NATIVE_VECTOR_FIXTURE)
+    if (prg_replacement()) goto failed;
+#endif
 #ifdef __m68k__
     if (trap_1_wwlll(0x4b, 5, 0, 0, 0) != -32) goto failed;
 #endif
