@@ -5,8 +5,8 @@ set -eu
 mkdir -p logs
 cpu=${1:-68040}
 case $cpu in
-    68030) config=falcon-aspace; modes="f030a tta" ;;
-    68040) config=falcon-aspace040; modes="f040a tt040a" ;;
+    68030) config=falcon-aspace; falcon=f030a; tt=tta ;;
+    68040) config=falcon-aspace040; falcon=f040a; tt=tt040a ;;
     *) echo "unsupported Hatari timer CPU: $cpu" >&2; exit 2 ;;
 esac
 
@@ -77,13 +77,31 @@ halt=$(awk '/^ +0x[0-9a-f]+ +halt$/ { print $1; exit }' emutos.map)
 panic=$(awk '/^ +0x[0-9a-f]+ +dopanic$/ { print $1; exit }' emutos.map)
 test -n "$halt"
 test -n "$panic"
-for mode in $modes; do
+run_mode() {
     python3 tools/run-hatari-tests.py --tos "$rom" --disk test-hd-shell.img \
-        --mode "$mode" ${HATARI_TIMER_FPU:+--timer-fpu "$HATARI_TIMER_FPU"} \
+        --mode "$1" ${HATARI_TIMER_FPU:+--timer-fpu "$HATARI_TIMER_FPU"} \
         --timeout 1200 --require-native-preemption --halt "$halt" --panic "$panic" \
-        >"$log_prefix-$mode.log" 2>&1 || {
+        >"$log_prefix-$1.log" 2>&1
+}
+
+report_mode() {
+    mode=$1
+    if wait "$2"; then
+        echo "$mode:"
+        grep -E 'native timer|Summary' "$log_prefix-$mode.log"
+    else
+        echo "::error title=$mode::Hatari timer regression failed in $mode"
         tail -45 "$log_prefix-$mode.log"
-        exit 1
-    }
-    grep -E 'native timer|Summary' "$log_prefix-$mode.log"
-done
+        return 1
+    fi
+}
+
+# The runner copies the disk for each emulator. Both can read the same ROM.
+run_mode "$falcon" &
+falcon_pid=$!
+run_mode "$tt" &
+tt_pid=$!
+status=0
+report_mode "$falcon" "$falcon_pid" || status=1
+report_mode "$tt" "$tt_pid" || status=1
+exit "$status"

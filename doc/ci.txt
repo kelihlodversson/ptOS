@@ -85,9 +85,10 @@ Build on the candidate branch.
 The six production Hatari timer profiles share three runners. The
 68030 no-FPU and 68881 stack cases share one runner, the two 68882 cases
 share a second, and the 68040 stack and fastcall cases share a third.
-Every profile keeps its Falcon and TT runs. Each starts from a clean
-build, publishes its own effective configuration and logs, and reports
-an independent result with a 50-minute deadline. A profile failure
+Every profile runs Falcon and TT concurrently against separate copies
+of its test disk. Each starts from a clean build, publishes its own
+effective configuration and logs, and reports an independent result
+with a 50-minute deadline. A profile failure
 still allows the next profile to run. The Hatari tests gate requires
 success from the regular regressions and the production timer groups.
 This saves three Build runner jobs.
