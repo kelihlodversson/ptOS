@@ -319,6 +319,7 @@ jobs:
           submodules: true
 
       - uses: ./.github/actions/setup-toolchain
+        id: sdk
         with:
           arch: ${{ matrix.arch }}
 
@@ -377,6 +378,35 @@ jobs:
         with:
           name: ptos-raspi-sdcard
           path: sdcard/*.zip
+          if-no-files-found: error
+          retention-days: 14
+
+      # make release includes the checkout contents in the source tarball.
+      - name: Check out clean release sources
+        id: release_sources
+        if: ${{ !cancelled() && matrix.group == 'm68k-amiga' && steps.sdk.outcome == 'success' }}
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          submodules: true
+          path: release-workspace
+
+      - name: Build the release archives
+        id: release_archives
+        if: ${{ !cancelled() && steps.release_sources.outcome == 'success' }}
+        working-directory: release-workspace
+        run: |
+          VERSION="$(date -u +%Y%m%d-%H%M%S)-$(git rev-parse --short HEAD)"
+          echo "VERSION=$VERSION"
+          make release VERSION="$VERSION"
+          ls -l release-archives
+
+      - name: Keep the release archives
+        if: ${{ !cancelled() && steps.release_archives.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ptos-release-archives
+          path: release-workspace/release-archives/
           if-no-files-found: error
           retention-days: 14
 
@@ -880,36 +910,6 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  release-archives:
-    name: Release archives
-    runs-on: ubuntu-24.04
-    steps:
-      # release-emucon (part of "make release") builds against the
-      # lib/pt-libc submodule.
-      - uses: actions/checkout@v4
-        with:
-          submodules: true
-
-      - uses: ./.github/actions/setup-toolchain
-        with:
-          arch: m68k
-
-      # Not a release: these archives are only kept as workflow artifacts, to
-      # confirm that "make release" still works and to have something to
-      # download from a build of master.  release.yml is what publishes.
-      - name: Build the release archives
-        run: |
-          VERSION="$(date -u +%Y%m%d-%H%M%S)-$(git rev-parse --short HEAD)"
-          echo "VERSION=$VERSION"
-          make release VERSION="$VERSION"
-          ls -l release-archives
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ptos-release-archives
-          path: release-archives/
-          retention-days: 14
-
   # The regression tests under Hatari (tests/, doc in tests/readme.md): the
   # test disk on an emulated STE in the ST screen modes, a Falcon with a 68030
   # and with a 68040, and a TT, the MMU ones with the MMU on.  The combinations
@@ -1001,7 +1001,7 @@ jobs:
   # does not have to be edited every time a configuration is added.
   all-builds:
     name: All builds
-    needs: [build, build-atari, x86_64, regression, native-preemption, release-archives]
+    needs: [build, build-atari, x86_64, regression, native-preemption]
     # Runs even when a configuration failed, which is the whole point, but not
     # when the run was cancelled: superseding a pull request run is normal, and
     # reporting the leftover as a failed build is just misleading.
@@ -1029,12 +1029,11 @@ jobs:
       - name: Check the results
         if: ${{ !cancelled() }}
         run: |
-          echo "m68k and arm builds (including Pi SD packaging): ${{ needs.build.result }}"
+          echo "m68k and arm builds (including release and Pi SD archives): ${{ needs.build.result }}"
           echo "Atari builds:          ${{ needs.build-atari.result }}"
           echo "x86_64 configurations: ${{ needs.x86_64.result }}"
           echo "regression suite:      ${{ needs.regression.result }}"
           echo "native QEMU coverage:  ${{ needs.native-preemption.result }}"
-          echo "release archives:      ${{ needs.release-archives.result }}"
 
           ok=true
           [ '${{ needs.build.result }}' = success ] || ok=false
@@ -1042,7 +1041,6 @@ jobs:
           [ '${{ needs.x86_64.result }}' = success ] || ok=false
           [ '${{ needs.regression.result }}' = success ] || ok=false
           [ '${{ needs.native-preemption.result }}' = success ] || ok=false
-          [ '${{ needs.release-archives.result }}' = success ] || ok=false
 
           if ! $ok; then
             echo "::error::at least one required job did not succeed: see the results above"
