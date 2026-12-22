@@ -48,7 +48,13 @@ for combo in $combos; do
     cpu=${combo#*:}
     name=$config-$cpu
     [ "${NATIVE_THREADS:-0}" != 1 ] || name=$name-native
-    [ "${NATIVE_PREEMPT:-0}" != 1 ] || name=$name-preempt
+    if [ "${NATIVE_PREEMPT:-0}" = 1 ]; then
+        name=$name-preempt
+        case ${TIMER_STACK_ABI:-} in
+            1) name=$name-stack ;;
+            0) name=$name-fastcall ;;
+        esac
+    fi
     [ "${IRQ_RESTART_TEST:-0}" != 1 ] || name=$name-b2
     echo "::group::$name"
 
@@ -119,7 +125,13 @@ if os.environ.get('IRQ_RESTART_TEST') == '1':
 k.write_config()
 PYCONFIG
         fi
-        make -j"$(nproc)" >"logs/$name.build" 2>&1
+        if [ "${NATIVE_PREEMPT:-0}" = 1 ]; then
+            cp .config "logs/$name.config" || return 1
+        fi
+        make -j"$(nproc)" >"logs/$name.build" 2>&1 || return 1
+        if [ "${NATIVE_PREEMPT:-0}" = 1 ]; then
+            cp obj/auto.conf "logs/$name.auto.conf" || return 1
+        fi
     }
     managed=
     [ "${NATIVE_PREEMPT:-0}" != 1 ] || managed=--require-native-preemption
