@@ -1699,18 +1699,22 @@ GEN_SRC += tests/run_tests.c
 # dependency on the wildcarded sources alone -- switching config without
 # regenerating this file would leave it calling test_pie_load() on a
 # build where pie_load was just filtered out (or vice versa).
-tests/run_tests.c: Makefile $(wildcard tests/*/*.c) $(AUTOCONF_H) | obj
+tests/run_tests.c: private RUN_TEST_SUITES := $(TEST_SUITES)
+obj/run_hatari_timer_tests.c: private RUN_TEST_SUITES := $(filter callback_fpu pclone,$(TEST_SUITES))
+obj/run_hatari_timer_tests.c: private RUN_TEST_RECEIPT := Hatari timer suite complete
+tests/run_tests.c obj/run_hatari_timer_tests.c: Makefile $(wildcard tests/*/*.c) $(AUTOCONF_H) | obj
 	@echo '/* Auto-generated -- do not edit */' > $@
 	@echo '#include "test.h"' >> $@
-	@for s in $(TEST_SUITES); do \
+	@for s in $(RUN_TEST_SUITES); do \
 	  echo "extern void test_$$s(void);" >> $@; \
 	done
 	@echo '' >> $@
 	@echo 'void ptest_run_tests(void)' >> $@
 	@echo '{' >> $@
-	@for s in $(TEST_SUITES); do \
+	@for s in $(RUN_TEST_SUITES); do \
 	  echo "    test_$$s();" >> $@; \
 	done
+	@$(if $(RUN_TEST_RECEIPT),printf '%s\n' '    conws("$(RUN_TEST_RECEIPT)\r\n");' >> $@,:)
 	@echo '}' >> $@
 
 # The test harness is userland code linked against ptLibc, not the
@@ -1813,6 +1817,9 @@ obj/runtests.o: tests/runtests.c $(AUTOCONF_H) | obj
 obj/run_tests.o: tests/run_tests.c $(AUTOCONF_H) | obj
 	$(TEST_CC) $(TEST_CFLAGS) $(DEPFLAGS) -c $< -o $@
 
+obj/run_hatari_timer_tests.o: obj/run_hatari_timer_tests.c $(AUTOCONF_H)
+	$(TEST_CC) $(TEST_CFLAGS) $(DEPFLAGS) -c $< -o $@
+
 obj/testlib.o: tests/testlib.c $(AUTOCONF_H) | obj
 	$(TEST_CC) $(TEST_CFLAGS) $(DEPFLAGS) -c $< -o $@
 
@@ -1877,6 +1884,11 @@ endif
 
 runtests.tos: $(TEST_STARTUP) $(TEST_OBJ) $(TEST_SUITE_OBJ) $(LIBCMINI_LIB)
 	$(TEST_LD) $(TEST_LDFLAGS) $(TEST_STARTUP) $(TEST_OBJ) $(TEST_SUITE_OBJ) $(LIBCMINI_LIB) $(TEST_LIBS) -o $@
+
+# Keep the ordinary harness and its worker roles, with a shorter top-level
+# test list for the Hatari timer shell. RUNTESTS.TOS still hosts the workers.
+obj/hatari-timer-tests.tos: $(TEST_STARTUP) $(filter-out obj/run_tests.o,$(TEST_OBJ)) obj/run_hatari_timer_tests.o $(TEST_SUITE_OBJ) $(LIBCMINI_LIB)
+	$(TEST_LD) $(TEST_LDFLAGS) $^ $(TEST_LIBS) -o $@
 
 ifeq ($(CONF_WITH_FORK_CORE),y)
 TEST_FORK_PARENT_FILES = FORKPAR.TOS
@@ -2298,7 +2310,7 @@ $(TEST_FONT_STAGE)/FONTS/LICENSE.TXT: tests/fonts/LICENSE
 
 # The managed 68k regression fixtures exceed the 3 MiB FAT partition
 # in a 4 MiB disk. Use the next power of two for both suite images.
-test-hd.img test-hd-shell.img: TEST_HD_SIZE = 8388608
+test-hd.img test-hd-shell.img test-hd-hatari-timer.img: TEST_HD_SIZE = 8388608
 
 test-hd.img: Makefile $(LIBVDI_TEST) $(TEST_PREEMPT_FILES) $(TEST_FORK_PARENT_FILES) $(TEST_EXEC_HANDOFF_FILES) $(TEST_EXEC200_FILES) $(TEST_IMAGE_POLICY_FILES) $(TEST_CLONE_ABI_FILES) $(TEST_GLOBAL_BUILD) $(TEST_PROCESS_EXEC_FILES) $(TEST_GROUP_FILES) $(TEST_NESTED_FILES) $(LDSO_RUNTIME_FILES) $(LDSO_TEST_APP) $(LDSO_STATIC_TEST_APP) runtests.tos $(EMUCON_TOS) $(EMUDESK_PRG) $(TEST_SHUTDOWN_FILES) $(TEST_VECTOR_FILES) $(TEST_DESK_INF) $(TEST_PIE_FILES) $(TEST_SHARED_VM_FILES) $(TEST_LOAD_FAIL_FILES) $(TEST_PTOS_RELOC_FILES) $(TEST_ISO_FILES) $(TEST_BROAD_VA_FILES) $(TEST_FONT_FILES) $(shell find $(TEST_DESTDIR) -type f)
 	@echo '  MKHD   $@'
@@ -2313,12 +2325,16 @@ test-hd: test-hd.img
 # SHELL.TOS in the root directory (and still RUNTESTS.TOS, which some tests
 # start themselves), and EmuCON is left off, so that the kernel starts the
 # tests by itself.
-TEST_SHELL_STAGE = obj/test-shell
-test-hd-shell.img: test-hd.img runtests.tos
+TEST_SHELL_STAGE = obj/$(@:.img=)
+test-hd-shell.img: private TEST_SHELL = runtests.tos
+test-hd-shell.img: runtests.tos
+test-hd-hatari-timer.img: private TEST_SHELL = obj/hatari-timer-tests.tos
+test-hd-hatari-timer.img: obj/hatari-timer-tests.tos
+test-hd-shell.img test-hd-hatari-timer.img: test-hd.img
 	@echo '  MKHD   $@'
 	@rm -rf $(TEST_SHELL_STAGE)
 	@mkdir -p $(TEST_SHELL_STAGE)
-	@cp runtests.tos $(TEST_SHELL_STAGE)/SHELL.TOS
+	@cp $(TEST_SHELL) $(TEST_SHELL_STAGE)/SHELL.TOS
 	@./tools/mkhdisk.sh $@ $(TEST_HD_SIZE) $(TEST_SHELL_STAGE)/SHELL.TOS $(filter-out $(EMUCON_TOS),$(TEST_HD_FILES)) $(if $(TEST_GLOBAL_BUILD),obj/global-stage/AUTO) $(TEST_DESTDIR) $(TEST_FONT_STAGE)
 
 .PHONY: test-hd-shell
@@ -2378,7 +2394,7 @@ TOCLEAN += tests/run_tests.c runtests.tos poweroff.tos reboot.tos coldboot.tos \
            halt.tos pieprobe.tos LOADFAIL.TOS ISOPROBE.TOS HIIMAGE.TOS GROUPCH.TOS NESTCH.TOS PROCXIT.TOS GLOBALCH.TOS GLBSRC.TOS GLBCHK.TOS \
            relocprobe-unpacked.tos PTRELOC.TOS \
            relocprobe2-unpacked.tos PTRELOC2.TOS \
-           test-hd.img FIRST.TOS ACCPROBE.ACC pbench.prg pbench-hd.img
+           test-hd.img test-hd-hatari-timer.img FIRST.TOS ACCPROBE.ACC pbench.prg pbench-hd.img
 TOCLEAN_POST += pt-libc-clean
 
 .PHONY: pt-libc-clean

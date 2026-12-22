@@ -93,6 +93,15 @@ still allows the next profile to run. The Hatari tests gate requires
 success from the regular regressions and the production timer groups.
 This saves three Build runner jobs.
 
+On pull requests the production timer groups use a focused shell with
+the existing Pclone suite and the typed FPU callback suite where enabled.
+Each boot requires a fresh focused-shell receipt, the same native timer
+verdicts and ROM halt, and the callback verdict when enabled. The ordinary
+Hatari groups still run their full regressions on Falcon and TT. The timer
+groups run the full suite in each of their six configurations on nightly,
+manual and push runs. The production ROMs, emulator modes, and number of
+boots and jobs stay the same.
+
 When the Amiberry path filter matches a PR, the workflow uses five
 runner jobs: emulator setup, Amiga ROM boot and regression, and one
 production timer job for each of 68030, 68040 and 68060. Each CPU job
