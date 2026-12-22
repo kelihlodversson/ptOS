@@ -13,6 +13,8 @@ reports their types in directory records. The kernel manages the entries.
 | `disk<N>` | Block | Physical BIOS block unit with number `N` |
 | `ptmx` | Character | Unix98 pseudoterminal master allocator |
 | `pts/<N>` | Character | Slave endpoint of allocated PTY number `N` |
+| `event` | Directory | Registered native [event providers](xep.md) |
+| `event/kbd` | Character | Focus-scoped [keyboard state](keyboard.md) when CUIS is enabled |
 
 A bare name of at least two characters followed by `:` resolves to its
 lowercase name in devfs. For example, `AUX:` and `PRN:` resolve to `aux`

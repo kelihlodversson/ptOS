@@ -59,6 +59,9 @@
 #include "gemerror.h"
 #include "vt52.h"
 #include "cdis_console.h"
+#if CONF_WITH_VOLUMEFS && CONF_WITH_CUIS
+#include "../aes/cuis_keyboard.h"
+#endif
 #if CONF_WITH_CUIS && CONF_WITH_CDIS_SURFACES && !ARCH_X86_64
 #include "../aes/cuis_input.h"
 #endif
@@ -782,6 +785,9 @@ static void bios_init(void)
 #endif
 #if CONF_WITH_VOLUMEFS
     procfs_init();
+#if CONF_WITH_CUIS
+    cuis_keyboard_init();
+#endif
     devfs_init();
     volumefs_init();
 #if CONF_WITH_XFS_BIO_TEST

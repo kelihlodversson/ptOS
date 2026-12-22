@@ -34,8 +34,6 @@ BOOL cdis_image_is_opaque(const CDIS_IMAGE *image) { return !image->invert && !i
 BOOL cdis_image_is_invert(const CDIS_IMAGE *image) { return image->invert; }
 
 const UBYTE *physbase(void) { return (const UBYTE *)test_scanout; }
-uintptr_t kowner_irq_save(void) { return cuis_input_lock(); }
-void kowner_irq_restore(uintptr_t flags) { cuis_input_unlock(flags); }
 LONG cdis_image_acquire(ULONG fd, CDIS_IMAGE **result)
 {
     if (fd >= 3) return EIHNDL;

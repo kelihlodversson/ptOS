@@ -1,3 +1,10 @@
+static LONG keyboard_open(FILEPTR *file)
+{
+    cuis_keyboard_init();
+    file->fc.index = (long)(uintptr_t)keyboard_provider;
+    return xep_device.open(file);
+}
+
 /* Exercise the real CUIS keyboard reader with pinned-copy fault injection. */
 static BOOL tap_key(unsigned key)
 {
@@ -8,7 +15,7 @@ static BOOL tap_key(unsigned key)
 
 static LONG read_key(FILEPTR *file, KBD_STATE *state)
 {
-    return cuis_keyboard_read(file,(uintptr_t)state,sizeof(*state));
+    return xep_read(file,(uintptr_t)state,sizeof(*state));
 }
 
 static int nonactivating_window_checks(void)
@@ -95,10 +102,10 @@ static int nonactivating_window_checks(void)
     }
 
     run = &second;
-    CHECK(keyboard_close(&b,0) == E_OK);
+    CHECK(xep_device.close(&b,0) == E_OK);
     cuis_process_exit(&second);
     run = &first;
-    CHECK(keyboard_close(&a,0) == E_OK);
+    CHECK(xep_device.close(&a,0) == E_OK);
     cuis_process_exit(&first);
     CHECK(allocations == frees);
     return 0;
@@ -127,10 +134,10 @@ static int input_checks(void)
      * unrelated processes still cannot poll the reader themselves. */
     a.flags &= ~GEMDOS_O_NDELAY;
     run = &second;
-    CHECK(!keyboard_readable(&a) && cuis_keyboard_ready(&a,FS_READY_READ) == FS_READY_ERROR);
+    CHECK(!xep_readable(&a) && xep_ready(&a,FS_READY_READ) == FS_READY_ERROR);
     run = &first;
     cancel_on_wait = 1;
-    CHECK(read_key(&a,&record) == EACCDN && !reader_of(&a)->reading);
+    CHECK(read_key(&a,&record) == EACCDN && !client_of(&a)->reading);
     sleeps = input_sleeps;
     keyboard_key_before_wait = 0x4a;
     CHECK(read_key(&a,&record) == 32 && kbd_down(&record,0x4a));
@@ -177,11 +184,11 @@ static int input_checks(void)
     kbd_set(&chord,0x19,TRUE);
     longer = chord;
     kbd_set(&longer,0x2a,TRUE);
-    CHECK(registration(reader_of(&a),KBD_REGISTER_GLOBAL,&chord) == E_OK);
-    CHECK(registration(reader_of(&a),KBD_REGISTER_GLOBAL,&longer) == E_OK);
-    CHECK(registration(reader_of(&extra),KBD_REGISTER_GLOBAL,&chord) == EACCDN);
+    CHECK(xep_ioctl(&a,KBD_REGISTER_GLOBAL,&chord,sizeof(chord)) == E_OK);
+    CHECK(xep_ioctl(&a,KBD_REGISTER_GLOBAL,&longer,sizeof(longer)) == E_OK);
+    CHECK(xep_ioctl(&extra,KBD_REGISTER_GLOBAL,&chord,sizeof(chord)) == EACCDN);
     record = chord; record.bytes[0] = 4;
-    CHECK(registration(reader_of(&extra),KBD_REGISTER_GLOBAL,&record) == EINVAL);
+    CHECK(xep_ioctl(&extra,KBD_REGISTER_GLOBAL,&record,sizeof(record)) == EINVAL);
 
     CHECK(cuis_window_service(CUIS_WINDOW_RAISE,wa,0,0,0,0) == E_OK);
     CHECK(read_key(&a,&record) == 32 && !kbd_has_keys(&record));
@@ -204,8 +211,8 @@ static int input_checks(void)
         CHECK(read_key(&a,&record) == 32 && kbd_down(&record,7));
         CHECK(read_key(&a,&record) == 32 && !kbd_has_keys(&record));
     }
-    CHECK(cuis_keyboard_ready(&extra,0) == FS_READY_ERROR);
-    CHECK(cuis_keyboard_ready(&extra,FS_READY_READ) == FS_READY_ERROR);
+    CHECK(xep_ready(&extra,0) == FS_READY_ERROR);
+    CHECK(xep_ready(&extra,FS_READY_READ) == FS_READY_ERROR);
     CHECK(read_key(&extra,&record) == EOVERFLOW);
     CHECK(read_key(&extra,&record) == 32 && record.bytes[0] == KBD_CANCEL);
     for (i = 0; i <= KBD_QUEUE_CAPACITY; i++) CHECK(tap_key(7));
@@ -215,19 +222,19 @@ static int input_checks(void)
     CHECK(read_key(&extra,&record) == 32 && !record.bytes[0] && !kbd_has_keys(&record));
     CHECK(read_key(&extra,&record) == 32 && record.bytes[0] == KBD_GLOBAL && !kbd_has_keys(&record));
     CHECK(read_key(&extra,&record) == EAGAIN);
-    CHECK(keyboard_close(&a,0) == E_OK);
+    CHECK(xep_device.close(&a,0) == E_OK);
     CHECK(cuis_service(CUIS_SESSION_END,sa) == E_OK);
-    CHECK(cuis_keyboard_ready(&extra,FS_READY_READ) == FS_READY_READ);
-    CHECK(cuis_keyboard_ready(&extra,0) == 0);
+    CHECK(xep_ready(&extra,FS_READY_READ) == FS_READY_READ);
+    CHECK(xep_ready(&extra,0) == 0);
     notifications = poll_notifications;
     CHECK(read_key(&extra,&record) == 32 && record.bytes[0] == KBD_CANCEL);
     CHECK(poll_notifications == notifications + 1);
-    CHECK(cuis_keyboard_ready(&extra,0) == FS_READY_HANGUP);
-    CHECK(read_key(&extra,&record) == 0 && keyboard_close(&extra,0) == E_OK);
+    CHECK(xep_ready(&extra,0) == FS_READY_HANGUP);
+    CHECK(read_key(&extra,&record) == 0 && xep_device.close(&extra,0) == E_OK);
     cuis_process_exit(&first);
     run = &second;
     cuis_process_exit(&second);
-    CHECK(keyboard_close(&b,0) == E_OK);
+    CHECK(xep_device.close(&b,0) == E_OK);
     CHECK(allocations == frees && !input_bad_idle);
     return 0;
 }

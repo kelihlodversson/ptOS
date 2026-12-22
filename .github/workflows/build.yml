@@ -849,8 +849,9 @@ jobs:
       - name: Time the pBench drawing workloads through libvdi
         run: |
           make '${{ matrix.config }}_defconfig'
-          CONFIG_= python3 -m setconfig '${{ matrix.image_type }}=y' OPTIMIZE_SIZE=y CONF_WITH_CDIS_SURFACES=y
+          CONFIG_= python3 -m setconfig '${{ matrix.image_type }}=y' OPTIMIZE_SIZE=y CONF_WITH_CDIS_SURFACES=y BUILD_LTO=y
           grep -qx CONF_WITH_CDIS_SURFACES=y .config
+          grep -qx BUILD_LTO=y .config
           make -j2 '${{ matrix.rom }}' obj/ldso/runtime/GEMSYS obj/libvdi/PBENCH.TOS
           python3 tools/pBench/run-native-hatari.py --cpu '${{ matrix.cpu }}' --rom '${{ matrix.rom }}' --output logs/pbench-native.txt
       - uses: actions/upload-artifact@v4

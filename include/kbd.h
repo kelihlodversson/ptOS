@@ -1,10 +1,10 @@
-/* Native /dev/kbd ABI. SPDX-License-Identifier: GPL-2.0-or-later */
+/* Native /dev/event/kbd ABI. SPDX-License-Identifier: GPL-2.0-or-later */
 #ifndef PTOS_KBD_H
 #define PTOS_KBD_H
 
 #include <stdint.h>
 
-#define KBD_PATH "V:/dev/kbd"
+#define KBD_PATH "V:/dev/event/kbd"
 #define KBD_GLOBAL 0x01
 #define KBD_CANCEL 0x02
 #define KBD_KNOWN_FLAGS (KBD_GLOBAL | KBD_CANCEL)

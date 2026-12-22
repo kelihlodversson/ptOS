@@ -467,7 +467,7 @@ All kernel focus state remains under the external libaes configuration.
 
 Focused keyboard streams
 ------------------------
-CUIS selects the input context. Open V:/dev/kbd for its ordered physical
+CUIS selects the input context. Open V:/dev/event/kbd for its ordered physical
 key snapshots, and poll that descriptor alongside the CUIS endpoint.
 Keyboard ABI, global shortcuts, focus exclusion and recovery are described
 in doc/keyboard.md. BIOS and terminal input have independent queues.
@@ -1216,7 +1216,7 @@ and CUIS_READY_RECT2=64. The fixed-width request carries signed rectangle
 geometry, an inside/leave flag for each rectangle, unsigned 16-bit button
 mask/state, a click count from 0 to 255 and a canonical invert flag. The
 event record carries click count and the pointer snapshot. Keyboard
-readiness comes from V:/dev/kbd.
+readiness comes from V:/dev/event/kbd.
 
 CUIS_INPUT_INTERVAL (46) queries or updates the global click interval.
 The arguments are (session, milliseconds, set, 0, 0, 0). Set is 0 or 1.
