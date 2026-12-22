@@ -99,10 +99,16 @@ more runner job, bringing the ordinary Build workflow to 21 jobs.
 On pull requests the production timer groups use a focused shell with
 the existing Pclone suite and the typed FPU callback suite where enabled.
 Each boot requires a fresh focused-shell receipt, the same native timer
-verdicts and ROM halt, and the callback verdict when enabled. The ordinary
-Hatari groups still run their full regressions on Falcon and TT. The timer
+verdicts and ROM halt, and the callback verdict when enabled. The timer
 groups run the full suite in each of their six configurations on nightly,
 manual and push runs.
+
+The ordinary Hatari regression job runs the full suites in parallel on Falcon and TT
+for both CPUs. It downloads the two ROMs and their test disks from
+build m68k-atari once and keeps a separate verdict, log and duration per
+boot. Missing inputs fail the affected cases and the Hatari tests gate.
+Sharing setup and downloads for the four boots brings ordinary Build to
+18 jobs.
 
 The arm-rpi build group packages its four kernels and the Pi 2 EmuCON
 with the pinned Raspberry Pi firmware and DejaVu fonts. It uploads
