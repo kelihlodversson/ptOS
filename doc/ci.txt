@@ -117,12 +117,10 @@ archive steps report separately, and All builds checks the overall
 result through the build matrix. The archive step uploads
 ptos-release-archives. This brings ordinary Build to 19 jobs.
 
-The ordinary Hatari regression job runs the full suites in parallel on
-Falcon and TT for both CPUs. It downloads the two ROMs and their test disks
-from build m68k-atari once and keeps a separate verdict, log and duration
-per boot. Missing inputs fail the affected cases and the Hatari tests gate.
-Sharing setup and downloads for the four boots brings ordinary Build to
-18 jobs.
+Combining the ordinary Hatari regression cases brought Build to 18 jobs.
+The full suites run in parallel on Falcon and TT for both CPUs, with a
+separate verdict, log and duration per boot. Missing inputs fail the
+affected cases and the Hatari tests gate.
 
 The x86-boot build group shares SDK and emulator setup across the standard,
 callback, eager and login configurations. The first three run the existing
@@ -147,7 +145,14 @@ follow the native tests and their artifact uploads, with a clean object
 directory for the builds. The builds can run after a native test failure
 when the SDK and ABI layout check succeed. The groups upload ptos-arm-virt
 and ptos-m68k-other separately, and All builds requires the combined
-results. Ordinary Build uses 14 jobs.
+results. These changes brought ordinary Build to 14 jobs.
+
+The Hatari regression runner builds the m68k-atari group and uses the
+resulting ROMs and test disks directly for the four parallel Falcon and
+TT boots. It still uploads ptos-m68k-atari and hatari-regression-logs
+separately. Pushes build the Atari presets without booting Hatari.
+The combined job contributes to All builds, and Hatari tests still
+checks the regression and timer jobs. Ordinary Build uses 13 jobs.
 
 When the Amiberry path filter matches a PR, the workflow uses five
 runner jobs: emulator setup, Amiga ROM boot and regression, and one

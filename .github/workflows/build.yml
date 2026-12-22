@@ -438,46 +438,6 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # The Atari configurations, in a job of their own: the Hatari and pBench
-  # jobs take their systems, test disks and pBench from its artifact (#987),
-  # and wait for this job only (needs: cannot name one entry of a matrix, and
-  # waiting for all of "build" kept them waiting for its slowest group).
-  build-atari:
-    name: build ${{ matrix.group }}
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        # The configurations of a group are in .github/ci-configs
-        include:
-          - {group: m68k-atari, arch: m68k}
-    steps:
-      # native graphics libraries use the FreeType submodule
-      - uses: actions/checkout@v4
-        with:
-          submodules: true
-
-      - uses: ./.github/actions/setup-toolchain
-        with:
-          arch: ${{ matrix.arch }}
-
-      # mkfs.fat and mtools make the Hatari test disks (tools/mkhdisk.sh),
-      # which tools/ci-build.sh makes for the Hatari jobs below
-      - name: Install the disk image tools
-        uses: ./.github/actions/apt-install
-        with:
-          packages: --no-install-recommends dosfstools mtools
-
-      - name: Build the configurations
-        run: tools/ci-group.sh "${{ matrix.group }}" tools/ci-build.sh
-
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: ptos-${{ matrix.group }}
-          path: products/
-          retention-days: 14
-
   # Build the x86-64 configurations and run their QEMU/OVMF and desktop checks.
   x86_64:
     name: build ${{ matrix.group }}
@@ -899,39 +859,53 @@ jobs:
           path: products/
           retention-days: 14
 
-  # Run all four Falcon and TT regressions against the systems and test disks
-  # from build m68k-atari (#987). The runner limits parallel boots to its CPUs.
+  # Build the Atari systems and boot the four Falcon and TT cases locally.
+  # Pushes still build the Atari presets, but only non-push events boot them.
   hatari:
     name: Hatari regression
-    needs: [build-atari]
-    if: ${{ !cancelled() && github.event_name != 'push' }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 90
+    timeout-minutes: 110
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - uses: ./.github/actions/setup-toolchain
+        with:
+          arch: m68k
+
+      - name: Install the disk image tools
+        uses: ./.github/actions/apt-install
+        with:
+          packages: --no-install-recommends dosfstools mtools
+
+      - name: Build the Atari configurations
+        id: atari_build
+        run: tools/ci-group.sh m68k-atari tools/ci-build.sh
+
+      - name: Keep the Atari build products
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ptos-m68k-atari
+          path: products/
+          retention-days: 14
 
       # the Hatari of tools/hatari-pin.sh, built once and cached (#807)
       - uses: ./.github/actions/setup-hatari
+        id: hatari_setup
+        if: ${{ !cancelled() && github.event_name != 'push' && steps.atari_build.outcome != 'skipped' }}
 
       - name: Report the Hatari version
+        if: ${{ !cancelled() && steps.hatari_setup.outcome == 'success' }}
         run: hatari --version || true     # (it exits with 1)
 
-      # All managed Falcon and TT runs collect the guest's FAT log.
-      - uses: ./.github/actions/apt-install
-        with:
-          packages: mtools
-
-      - name: Collect the systems and test disks
-        uses: actions/download-artifact@v4
-        with:
-          name: ptos-m68k-atari
-          path: products
-
       - name: Run the tests under Hatari
+        if: ${{ !cancelled() && steps.hatari_setup.outcome == 'success' }}
         run: tools/ci-hatari.sh
 
       - name: Keep the logs
-        if: always()
+        if: always() && github.event_name != 'push'
         uses: actions/upload-artifact@v4
         with:
           name: hatari-regression-logs
@@ -940,7 +914,7 @@ jobs:
           retention-days: 14
 
   # One check for the branch protection, under the name the single job had,
-  # whatever the groups are.  Not part of "All builds".
+  # whatever the groups are.
   hatari-tests:
     name: Hatari tests
     needs: [hatari, hatari-preemption]
@@ -966,7 +940,7 @@ jobs:
   # does not have to be edited every time a configuration is added.
   all-builds:
     name: All builds
-    needs: [build, build-atari, x86_64, native-preemption]
+    needs: [build, hatari, x86_64, native-preemption]
     # Runs even when a configuration failed, which is the whole point, but not
     # when the run was cancelled: superseding a pull request run is normal, and
     # reporting the leftover as a failed build is just misleading.
@@ -995,13 +969,13 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           echo "m68k and arm builds (including release archives and Pi regressions): ${{ needs.build.result }}"
-          echo "Atari builds:          ${{ needs.build-atari.result }}"
+          echo "Atari builds and applicable Hatari regressions: ${{ needs.hatari.result }}"
           echo "x86_64 configurations: ${{ needs.x86_64.result }}"
           echo "native QEMU coverage and virt builds: ${{ needs.native-preemption.result }}"
 
           ok=true
           [ '${{ needs.build.result }}' = success ] || ok=false
-          [ '${{ needs.build-atari.result }}' = success ] || ok=false
+          [ '${{ needs.hatari.result }}' = success ] || ok=false
           [ '${{ needs.x86_64.result }}' = success ] || ok=false
           [ '${{ needs.native-preemption.result }}' = success ] || ok=false
 
