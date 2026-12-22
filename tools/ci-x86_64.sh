@@ -51,11 +51,17 @@ fi
 # A build that links is not a build that boots: without this, a regression in
 # the boot path, the trap-dispatch/machine-hook layer, or the exception/panic
 # path would still be a green job, since nothing above actually runs the
-# image.  Only pc-x86_64 and pc-x86_64-eager boot this way (EFI/OVMF); a future non-EFI x86-64
-# config would need its own check instead of this one.
+# image. The standard, callback and eager profiles boot under QEMU/OVMF.
 case $config in
     pc-x86_64|pc-x86_64-callbacks|pc-x86_64-eager)
-        tools/ci-x86_64-boot.sh
+        serial="products/$config/boot.log"
+        rm -f "$serial"
+        rc=0
+        tools/ci-x86_64-boot.sh || rc=$?
+        if [ -f boot.log ]; then
+            cp boot.log "$serial"
+        fi
+        exit "$rc"
         ;;
 esac
 

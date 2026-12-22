@@ -103,13 +103,6 @@ verdicts and ROM halt, and the callback verdict when enabled. The timer
 groups run the full suite in each of their six configurations on nightly,
 manual and push runs.
 
-The ordinary Hatari regression job runs the full suites in parallel on Falcon and TT
-for both CPUs. It downloads the two ROMs and their test disks from
-build m68k-atari once and keeps a separate verdict, log and duration per
-boot. Missing inputs fail the affected cases and the Hatari tests gate.
-Sharing setup and downloads for the four boots brings ordinary Build to
-18 jobs.
-
 The arm-rpi build group packages its four kernels and the Pi 2 EmuCON
 with the pinned Raspberry Pi firmware and DejaVu fonts. It uploads
 both the file ZIP and flashable image ZIP as ptos-raspi-sdcard, alongside
@@ -123,6 +116,21 @@ made in that checkout, away from the build products. Amiga build and
 archive steps report separately, and All builds checks the overall
 result through the build matrix. The archive step uploads
 ptos-release-archives. This brings ordinary Build to 19 jobs.
+
+The ordinary Hatari regression job runs the full suites in parallel on
+Falcon and TT for both CPUs. It downloads the two ROMs and their test disks
+from build m68k-atari once and keeps a separate verdict, log and duration
+per boot. Missing inputs fail the affected cases and the Hatari tests gate.
+Sharing setup and downloads for the four boots brings ordinary Build to
+18 jobs.
+
+The x86-boot build group shares SDK and emulator setup across the standard,
+callback, eager and login configurations. The first three run the existing
+QEMU/OVMF checks, and all four have separate build verdicts. The
+ptos-x86-boot artifact keeps the files under each configuration, with the
+serial log for every boot that produced one. The x86-desktop group runs
+its own desktop and executable-handler checks. This brings ordinary Build
+to 17 jobs.
 
 When the Amiberry path filter matches a PR, the workflow uses five
 runner jobs: emulator setup, Amiga ROM boot and regression, and one
