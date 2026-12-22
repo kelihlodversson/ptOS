@@ -1,5 +1,6 @@
 #!/bin/sh
 # Run production timer preemption with the full native ROM fixtures.
+# Usage: tools/ci-hatari-preemption.sh [CPU [ABI-FPU]]
 set -eu
 mkdir -p logs
 cpu=${1:-68040}
@@ -8,6 +9,28 @@ case $cpu in
     68040) config=falcon-aspace040; modes="f040a tt040a" ;;
     *) echo "unsupported Hatari timer CPU: $cpu" >&2; exit 2 ;;
 esac
+
+profile=${2:-}
+log_prefix=logs/hatari-preemption
+if [ -n "$profile" ]; then
+    case "$cpu:$profile" in
+        68030:stack-none|68030:stack-68881|68030:stack-68882|68030:fastcall-68882|\
+        68040:stack-internal|68040:fastcall-internal) ;;
+        *) echo "unsupported Hatari timer profile: $cpu/$profile" >&2; exit 2 ;;
+    esac
+    HATARI_TIMER_FASTCALL=0
+    [ "${profile%%-*}" != fastcall ] || HATARI_TIMER_FASTCALL=1
+    HATARI_TIMER_FPU=${profile#*-}
+    [ "$cpu" != 68040 ] || HATARI_TIMER_FPU=
+    export HATARI_TIMER_FASTCALL HATARI_TIMER_FPU
+    log_prefix=$log_prefix-$cpu-$profile
+
+    # Make reads dependency files even for distclean. Remove any partial
+    # files left behind by a timed-out profile before it parses them.
+    git clean -qfdx -- obj/
+    make distclean >/dev/null
+fi
+
 rom=ptos1024k.img
 if [ "$cpu" = 68040 ] && [ "${HATARI_TIMER_FASTCALL:-0}" = 1 ]; then
     rom=ptos512k.img
@@ -43,11 +66,13 @@ assert k.syms['CONF_WITH_MFASTCALL'].str_value == ('y' if fastcall else 'n')
 assert k.syms['CONF_WITH_IRQ_RESTART_TEST'].str_value == 'n'
 k.write_config()
 PYCONFIG
-make -j"$(getconf _NPROCESSORS_ONLN)" >logs/hatari-preemption.build 2>&1 || {
-    tail -35 logs/hatari-preemption.build
+cp "${KCONFIG_CONFIG:-.config}" "$log_prefix.config"
+make -j"$(getconf _NPROCESSORS_ONLN)" >"$log_prefix.build" 2>&1 || {
+    tail -35 "$log_prefix.build"
     exit 1
 }
-make test-hd-shell >logs/hatari-preemption.testdisk 2>&1
+cp obj/auto.conf "$log_prefix.auto.conf"
+make test-hd-shell >"$log_prefix.testdisk" 2>&1
 halt=$(awk '/^ +0x[0-9a-f]+ +halt$/ { print $1; exit }' emutos.map)
 panic=$(awk '/^ +0x[0-9a-f]+ +dopanic$/ { print $1; exit }' emutos.map)
 test -n "$halt"
@@ -56,9 +81,9 @@ for mode in $modes; do
     python3 tools/run-hatari-tests.py --tos "$rom" --disk test-hd-shell.img \
         --mode "$mode" ${HATARI_TIMER_FPU:+--timer-fpu "$HATARI_TIMER_FPU"} \
         --timeout 1200 --require-native-preemption --halt "$halt" --panic "$panic" \
-        >"logs/hatari-preemption-$mode.log" 2>&1 || {
-        tail -45 "logs/hatari-preemption-$mode.log"
+        >"$log_prefix-$mode.log" 2>&1 || {
+        tail -45 "$log_prefix-$mode.log"
         exit 1
     }
-    grep -E 'native timer|Summary' "logs/hatari-preemption-$mode.log"
+    grep -E 'native timer|Summary' "$log_prefix-$mode.log"
 done
