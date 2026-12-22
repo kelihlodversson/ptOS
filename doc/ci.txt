@@ -104,6 +104,13 @@ Hatari groups still run their full regressions on Falcon and TT. The timer
 groups run the full suite in each of their six configurations on nightly,
 manual and push runs.
 
+The arm-rpi build group packages its four kernels and the Pi 2 EmuCON
+with the pinned Raspberry Pi firmware and DejaVu fonts. It uploads
+both the file ZIP and flashable image ZIP as ptos-raspi-sdcard, alongside
+the per-configuration ptos-arm-rpi artifact. Packaging starts after
+the Pi build and its result is included in All builds through the
+build matrix. This saves one more runner, for 20 ordinary Build jobs.
+
 When the Amiberry path filter matches a PR, the workflow uses five
 runner jobs: emulator setup, Amiga ROM boot and regression, and one
 production timer job for each of 68030, 68040 and 68060. Each CPU job
