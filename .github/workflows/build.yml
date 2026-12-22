@@ -910,33 +910,14 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # The regression tests under Hatari (tests/, doc in tests/readme.md): the
-  # test disk on an emulated STE in the ST screen modes, a Falcon with a 68030
-  # and with a 68040, and a TT, the MMU ones with the MMU on.  The combinations
-  # are in groups, a job each (tools/ci-hatari.sh): a run takes from seconds
-  # to twenty minutes, and on the four CPUs of one runner they queued for half
-  # an hour.  A group of a pull request has at most four, which start at once.
-  # The systems and their test disks are the ones "build m68k-atari" built
-  # (tools/ci-build.sh, #987): nothing is built here.  The Hatari is the pinned
-  # build of tools/hatari-pin.sh: the 2.4.1 of the 24.04 package hangs the
-  # 68030 address-space runs (#727, #737), and the 2.6.1 of the 26.04 one lacks
-  # the 68030 MMU fixes of 2026 (#805).  The two blitter suites (text_blit and
-  # raster_copy) compare the blitter with the CPU path pixel by pixel, and have
-  # to run, not skip themselves, where there is a blitter; the Falcon is the
-  # one with a data cache.  A pull request runs some of the combinations,
-  # chosen from what depends on the mode and on the kernel (doc/ci.txt); the
-  # nightly and manual runs all of them; a push none.
+  # Run all four Falcon and TT regressions against the systems and test disks
+  # from build m68k-atari (#987). The runner limits parallel boots to its CPUs.
   hatari:
-    name: Hatari ${{ matrix.group }}
+    name: Hatari regression
     needs: [build-atari]
     if: ${{ !cancelled() && github.event_name != 'push' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        # the groups of tools/ci-hatari.sh (its --check compares them)
-        group: ${{ fromJSON(github.event_name == 'pull_request' && '["030","040"]' || '["030","040"]') }}
     steps:
       - uses: actions/checkout@v4
 
@@ -957,19 +938,14 @@ jobs:
           name: ptos-m68k-atari
           path: products
 
-      # A run takes three to eleven minutes on a quiet runner (the 68040 ones
-      # are the longest), twice that on a busy one; forty is for one that hangs
-      # (#820), well below the job's time.
       - name: Run the tests under Hatari
-        env:
-          EVENT: ${{ github.event_name }}
-        run: tools/ci-hatari.sh --group "${{ matrix.group }}"
+        run: tools/ci-hatari.sh
 
       - name: Keep the logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: hatari-logs-${{ matrix.group }}
+          name: hatari-regression-logs
           path: logs/
           if-no-files-found: ignore
           retention-days: 14
@@ -984,12 +960,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Check that the groups run every combination once
+      - name: Check the Hatari regression inventory
         run: tools/ci-hatari.sh --check
 
       - name: Check the results
         run: |
-          echo "Hatari groups: ${{ needs.hatari.result }}"
+          echo "Hatari regression: ${{ needs.hatari.result }}"
           echo "Hatari timer groups: ${{ needs.hatari-preemption.result }}"
           if [ '${{ needs.hatari.result }}' != success ] ||
              [ '${{ needs.hatari-preemption.result }}' != success ]; then

@@ -27,16 +27,10 @@
 # Hatari and python3 have to be installed (CI: the pinned Hatari of
 # tools/hatari-pin.sh), and the m68k toolchain for a --group that has to build.
 #
-# The combinations are in groups, one CI job each (the matrix of the hatari job
-# of .github/workflows/build.yml), so that they run on several runners at once:
-# a run takes from seconds to twenty minutes, and the job was a queue of them on
-# the four CPUs of one runner.  A group of a pull request has at most four, so
-# that they all start at once.  In CI the systems and their test disks come from
-# the "build m68k-atari" job (tools/ci-build.sh runs --prepare, #987), so a
-# group builds nothing; run locally, it builds what it needs.  What a pull request runs is chosen from what depends on the mode and on
-# the kernel (doc/ci.txt).  --check fails when the groups of a pull request are
-# not exactly PR_COMBOS, or the others not exactly ALL_COMBOS, or the groups
-# are not those of the workflow's matrix.
+# CI runs the event's full set on one runner using the systems and test disks
+# from "build m68k-atari" (tools/ci-build.sh runs --prepare, #987). The manual
+# CPU groups can build missing inputs locally. --check compares those groups
+# with the event's full set and checks that the workflow selects the full set.
 #
 
 set -e -o pipefail
@@ -109,22 +103,13 @@ check() {
       status=1
     fi
   done
-  # The matrix of the hatari job is these groups: it has to be exactly this
-  # group: line (a list in a comment, or elsewhere, does not count).
-  json() { j=$(printf '"%s",' $*); echo "[${j%,}]"; }
-  want="group: \${{ fromJSON(github.event_name == 'pull_request' && '$(json $PR_GROUPS)' || '$(json $ALL_GROUPS)') }}"
-  # (in the hatari: job, the first line under matrix: that is not a comment)
-  lines=$(awk '/^  [a-z0-9_-]+:$/ { job = $1 } job == "hatari:" { print }' .github/workflows/build.yml |
-          sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' |
-          awk '/^matrix:$/ { m = 1; next } m && /^(#|$)/ { next } m { print; m = 0 }')
-  if [ "$lines" != "$want" ]; then
-    echo "error: the matrix of the hatari job of .github/workflows/build.yml is not the groups of this script; its group: line has to be" >&2
-    echo "  $want" >&2
-    echo "and is" >&2
-    printf '  %s\n' "${lines:-(none)}" >&2
+  lines=$(awk '/^  [a-z0-9_-]+:$/ { job = $1 }
+               job == "hatari:" && ($1 == "matrix:" || ($1 == "run:" && $2 == "tools/ci-hatari.sh")) { $1 = $1; print }' .github/workflows/build.yml)
+  if [ "$lines" != 'run: tools/ci-hatari.sh' ]; then
+    echo 'error: the hatari job must run tools/ci-hatari.sh once without arguments' >&2
     status=1
   fi
-  [ $status -eq 0 ] && echo "The Hatari groups run every combination once."
+  [ $status -eq 0 ] && echo "The Hatari regression job selects every combination once."
   return $status
 }
 
@@ -171,23 +156,29 @@ mkdir -p logs
 run_one() {
   config=${1%%:*}
   mode=${1#*:}
+  local product="products/$config"
+  local rom="$product/system.img" disk="$product/test-hd.img" map=
+  local log="logs/$config-$mode.log" result=FAILED
   local evidence=()
   if [[ $mode == f030a || $mode == tta || $mode == f040a || $mode == tt040a ]]; then
-    # Hatari's console interception reads the BIOS stack as a physical
-    # address. Collect the test log when the higher-half ROM halts instead.
-    local map="products/$config/emutos.map"
-    evidence=(--halt "$(awk '$2 == "halt" {print $1; exit}' "$map")"
-              --panic "$(awk '$2 == "dopanic" {print $1; exit}' "$map")")
+    map="$product/emutos.map"
   fi
   start=$(date +%s)
-  if timeout 2700 python3 tools/run-hatari-tests.py \
-       --tos "products/$config/system.img" \
-       --disk "products/$config/test-hd.img" \
-       --mode "$mode" "${evidence[@]}" --timeout 2400 >"logs/$config-$mode.log" 2>&1; then
-    echo ok >"logs/$config-$mode.result"
+  if [[ ! -s "$rom" || ! -s "$disk" || ( -n "$map" && ! -s "$map" ) ]]; then
+    echo "$product: missing ROM, test disk or required ROM map from build m68k-atari" >"$log"
   else
-    echo FAILED >"logs/$config-$mode.result"
+    if [ -n "$map" ]; then
+      # Collect the test log when the higher-half ROM halts. Console
+      # interception reads the BIOS stack as a physical address.
+      evidence=(--halt "$(awk '$2 == "halt" {print $1; exit}' "$map")"
+                --panic "$(awk '$2 == "dopanic" {print $1; exit}' "$map")")
+    fi
+    if timeout 2700 python3 tools/run-hatari-tests.py --tos "$rom" --disk "$disk" \
+         --mode "$mode" "${evidence[@]}" --timeout 2400 >"$log" 2>&1; then
+      result=ok
+    fi
   fi
+  echo "$result" >"logs/$config-$mode.result"
   echo $(($(date +%s) - start)) >"logs/$config-$mode.seconds"
 }
 export -f run_one
