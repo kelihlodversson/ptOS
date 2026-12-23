@@ -30,13 +30,23 @@ static int surface_checks(void)
     CHECK(read_region(window,0) == 1 && copied[1] == 19 && copied[3] == 81);
     CHECK(cuis_window_service(CUIS_WINDOW_POLICY,window,1,0,0,0) == E_OK);
     CHECK(cuis_window_service(CUIS_WINDOW_RAISE,window,0,0,0,0) == E_OK);
+    CHECK(focus_window == window_front && focus == *find_owner(&first));
     run = &second;
+    CHECK(cuis_display_lock(b,1,0) == E_OK);
+    CHECK(cuis_surface_service(CUIS_SURFACE_BEGIN,b,20,0) > 0);
+    CHECK(cuis_surface_service(CUIS_SURFACE_END,b,surface_ticket,0) == E_OK);
+    CHECK(cuis_display_lock(b,0,0) == E_OK);
+    CHECK(focus_window == window_front && surface_owner == *find_owner(&first));
     CHECK(test_surface_install(b,20) == E_OK);
+    CHECK(!focus_window && window_front->handle == (ULONG)window);
+    CHECK(test_peer(b,0,CUIS_PEER_ACTIVE,0) == b && focus == *find_owner(&second));
+    CHECK(cuis_display_lock(b,1,0) == E_OK && cuis_background(b,1) == E_OK);
+    CHECK(cuis_display_lock(b,0,0) == E_OK);
+    CHECK(surface_owner == *find_owner(&second) && tap_key(0x3c));
     run = &first;
     CHECK(cuis_window_service(CUIS_WINDOW_POLICY,window,1,0,0,0) == E_OK);
     CHECK(cuis_window_service(CUIS_WINDOW_RAISE,window,0,0,0,0) == E_OK);
-    /* Raising an already focused window retains the explicit current
-     * surface; an actual focus transition hands it back. */
+    CHECK(focus_window == window_front && surface_owner == *find_owner(&first));
     CHECK(cuis_window_service(CUIS_WINDOW_HIDE,window,0,0,0,0) == E_OK);
     CHECK(cuis_window_service(CUIS_WINDOW_SHOW,window,0,0,0,0) == E_OK);
     CHECK(cuis_window_service(CUIS_WINDOW_POLICY,window,1,0,0,0) == E_OK);
