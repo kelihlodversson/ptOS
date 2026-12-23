@@ -82,11 +82,12 @@ PRs, and the QEMU B2 matrix retains its existing triggers. To qualify
 changes to m68k IRQ return, FPU state or the Hatari harness, dispatch
 Build on the candidate branch.
 
-The six production Hatari timer profiles share two runners on pull
-requests. One runs the four 68030 cases and the other runs the two
-68040 cases. On nightly, manual and push runs, the 68030 no-FPU and
-68881 stack cases have their own runner, the two 68882 cases share a
-second, and the two 68040 cases share a third.
+The six production Hatari timer profiles now share one PR runner and its
+SDK and emulator setup. It runs the four 68030 cases followed by the two
+68040 cases. The 68040 group can run after a 68030 failure when setup
+succeeded. Each CPU keeps its own log artifact. On nightly, manual and
+push runs, the 68030 no-FPU and 68881 stack cases have their own runner,
+the two 68882 cases share a second, and the two 68040 cases share a third.
 Every profile runs Falcon and TT concurrently against separate copies
 of its test disk. Each starts from a clean build, publishes its own
 effective configuration and logs, and reports an independent result with
@@ -167,7 +168,7 @@ preemption and x32 ELF metadata and runtime checks. It runs the Hatari
 inventory check on the same events as the former Hatari tests job, and
 requires each dependency to succeed. Cancelling an obsolete workflow also
 cancels its gate. The extended B2 and pBench jobs still report separate
-verdicts. Ordinary Build uses 11 runners.
+verdicts. Ordinary Build uses 10 runners.
 
 When the Amiberry path filter matches a PR, three more runner jobs run:
 Amiga ROM boot and regression, a production timer job for 68030 and a
@@ -175,7 +176,7 @@ shared production timer job for 68040 and 68060. Each job restores the
 pinned emulator cache directly. A cold cache can cause multiple jobs to
 build the pinned emulator independently, for example after a pin change. Push, weekly
 and manual runs share the separate cache setup job before starting
-their larger matrix. The two workflows use 14 jobs on matching PRs.
+their larger matrix. The two workflows use 13 jobs on matching PRs.
 
 Each timer runner shares setup across its stack and fastcall cases.
 The shared PR runner also reuses setup across the 68040 and 68060 CPUs.
