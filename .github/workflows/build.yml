@@ -929,34 +929,10 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # One check for the branch protection, under the name the single job had,
-  # whatever the groups are.
-  hatari-tests:
-    name: Hatari tests
-    needs: [hatari, hatari-preemption]
-    if: ${{ !cancelled() && github.event_name != 'push' }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Check the Hatari regression inventory
-        run: tools/ci-hatari.sh --check
-
-      - name: Check the results
-        run: |
-          echo "Hatari regression: ${{ needs.hatari.result }}"
-          echo "Hatari timer groups: ${{ needs.hatari-preemption.result }}"
-          if [ '${{ needs.hatari.result }}' != success ] ||
-             [ '${{ needs.hatari-preemption.result }}' != success ]; then
-            echo '::error::at least one required Hatari regression or timer group did not succeed'
-            exit 1
-          fi
-
-  # A single job to require in the branch protection rules, so that the list
-  # does not have to be edited every time a configuration is added.
+  # Aggregate every ordinary Build job under one check.
   all-builds:
     name: All builds
-    needs: [build, hatari, x86_64, native-preemption]
+    needs: [build, hatari, hatari-preemption, x86_64, native-preemption, elf-shared-core]
     # Runs even when a configuration failed, which is the whole point, but not
     # when the run was cancelled: superseding a pull request run is normal, and
     # reporting the leftover as a failed build is just misleading.
@@ -971,12 +947,14 @@ jobs:
           python3 -m venv /tmp/kconfig-venv
           /tmp/kconfig-venv/bin/pip install --disable-pip-version-check kconfiglib==14.1.0
 
-      # The matrices are not worked out from configs/ (a job of its own for
-      # a list that rarely changes): this fails when a configuration is not
-      # in .github/ci-configs or the x86_64 matrix, so that none is left out,
-      # or when two configurations make the same .config (#989).
+      # Require every preset in a group selected by Build and detect two
+      # presets that make the same .config (#989).
       - name: Check that every configuration is built
         run: PATH=/tmp/kconfig-venv/bin:$PATH tools/check-ci-configs.sh
+
+      - name: Check the Hatari regression inventory
+        if: github.event_name != 'push'
+        run: tools/ci-hatari.sh --check
 
       - name: Check default native process policies
         run: /tmp/kconfig-venv/bin/python tools/test-native-process-config.py
@@ -986,14 +964,18 @@ jobs:
         run: |
           echo "m68k and arm builds (including release archives and Pi regressions): ${{ needs.build.result }}"
           echo "Atari builds and applicable Hatari regressions: ${{ needs.hatari.result }}"
+          echo "Hatari timer groups: ${{ needs.hatari-preemption.result }}"
           echo "x86_64 configurations: ${{ needs.x86_64.result }}"
           echo "native QEMU coverage and virt builds: ${{ needs.native-preemption.result }}"
+          echo "x32 ELF shared-library metadata and runtime checks: ${{ needs.elf-shared-core.result }}"
 
           ok=true
           [ '${{ needs.build.result }}' = success ] || ok=false
           [ '${{ needs.hatari.result }}' = success ] || ok=false
+          [ '${{ needs.hatari-preemption.result }}' = success ] || ok=false
           [ '${{ needs.x86_64.result }}' = success ] || ok=false
           [ '${{ needs.native-preemption.result }}' = success ] || ok=false
+          [ '${{ needs.elf-shared-core.result }}' = success ] || ok=false
 
           if ! $ok; then
             echo "::error::at least one required job did not succeed: see the results above"

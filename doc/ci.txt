@@ -91,7 +91,7 @@ Every profile runs Falcon and TT concurrently against separate copies
 of its test disk. Each starts from a clean build, publishes its own
 effective configuration and logs, and reports an independent result with
 a 50-minute deadline. A profile failure still allows the next profile
-to run. The Hatari tests gate requires success from the regular
+to run. At this stage the Hatari tests gate covered the regular
 regressions and the production timer groups. The combined 68030 group
 shares toolchain and Hatari setup across all four PR cases and saves one
 more runner job, bringing the ordinary Build workflow to 21 jobs.
@@ -120,7 +120,7 @@ ptos-release-archives. This brings ordinary Build to 19 jobs.
 Combining the ordinary Hatari regression cases brought Build to 18 jobs.
 The full suites run in parallel on Falcon and TT for both CPUs, with a
 separate verdict, log and duration per boot. Missing inputs fail the
-affected cases and the Hatari tests gate.
+affected cases and the aggregate check.
 
 The x86-boot build group shares SDK and emulator setup across the standard,
 callback, eager and login configurations. The first three run the existing
@@ -151,16 +151,24 @@ The Hatari regression runner builds the m68k-atari group and uses the
 resulting ROMs and test disks directly for the four parallel Falcon and
 TT boots. It still uploads ptos-m68k-atari and hatari-regression-logs
 separately. Pushes build the Atari presets without booting Hatari.
-The combined job contributes to All builds, and Hatari tests still
-checks the regression and timer jobs. Ordinary Build uses 13 jobs.
+This brought ordinary Build to 13 jobs. The combined job contributes to
+All builds.
 
 The x86 boot and desktop groups share one checkout, SDK, and QEMU/OVMF
 setup. Their configurations retain individual verdicts and the groups
 keep separate ptos-x86-boot and ptos-x86-desktop artifacts. The x32
 executable-handler tests still run separately and upload binfmt-x32.
 The desktop and executable-handler steps can run after a boot group
-failure when setup and object cleanup succeed. Ordinary Build uses
-12 jobs.
+failure when setup and object cleanup succeed. This brought ordinary
+Build to 12 jobs.
+
+All builds aggregates every ordinary Build job, including Hatari timer
+preemption and x32 ELF metadata and runtime checks. It runs the Hatari
+inventory check on the same events as the former Hatari tests job, and
+requires each dependency to succeed. Cancelling an obsolete workflow also
+cancels its gate. The extended B2 and pBench jobs still report separate
+verdicts. Ordinary Build uses 11 runners, or 16 across both workflows when
+Amiberry runs.
 
 When the Amiberry path filter matches a PR, the workflow uses five
 runner jobs: emulator setup, Amiga ROM boot and regression, and one
