@@ -87,21 +87,27 @@ jobs:
       - uses: ./.github/actions/setup-amiberry
 
   amiga-preemption:
-    name: Native ${{ matrix.cpu }} timer preemption (stack and fastcall, FPU ${{ matrix.fpu }})
+    name: ${{ matrix.name || format('Native {0} timer preemption (stack and fastcall, FPU {1})', matrix.cpu, matrix.fpu) }}
     needs: amiberry
     if: ${{ !cancelled() && (needs.amiberry.result == 'success' || (github.event_name == 'pull_request' && needs.amiberry.result == 'skipped')) }}
     runs-on: ubuntu-26.04
-    # Two independent 45-minute cases plus shared setup and artifact upload.
-    timeout-minutes: 110
+    # Two or four 45-minute cases plus shared setup and artifact upload.
+    timeout-minutes: ${{ matrix.additional_cpu && 200 || 110 }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {cpu: '68030', config: amiga-aspace, fpu: '68882'}
-          - {cpu: '68040', config: amiga-aspace040, fpu: '68040'}
-          - {cpu: '68060', config: amiga-aspace040, fpu: '68060'}
+        include: >-
+          ${{ fromJSON(github.event_name == 'pull_request' && '[
+            {"cpu":"68030","config":"amiga-aspace","fpu":"68882"},
+            {"cpu":"68040","config":"amiga-aspace040","fpu":"68040","additional_cpu":"68060","name":"Native 68040 and 68060 timer preemption (stack and fastcall)"}
+          ]' || '[
+            {"cpu":"68030","config":"amiga-aspace","fpu":"68882"},
+            {"cpu":"68040","config":"amiga-aspace040","fpu":"68040"},
+            {"cpu":"68060","config":"amiga-aspace040","fpu":"68060"}
+          ]') }}
     env: &amiga-preemption-env
       NATIVE_THREADS: '1'
+      AMIBERRY_CPU: ${{ matrix.cpu }}
       AMIBERRY_FPU: ${{ matrix.fpu }}
       REQUIRE_FPIAR: ${{ matrix.fpu != '0' && '1' || '0' }}
       IRQ_COPY_PROOF: '1'
@@ -128,19 +134,40 @@ jobs:
           # Remove dependency files before Make reads them after an interrupted build.
           git clean -qfdx -- obj/
           make distclean >/dev/null
-          sh tools/ci-amiberry.sh "${{ matrix.config }}:${{ matrix.cpu }}"
+          sh tools/ci-amiberry.sh "${{ matrix.config }}:$AMIBERRY_CPU"
       - name: Run fastcall ABI timer preemption with both cache settings
         if: ${{ !cancelled() && steps.disk_tools.outcome == 'success' && matrix.abi != 'stack' }}
         timeout-minutes: 45
         env:
           TIMER_STACK_ABI: '0'
         run: *run-amiga-preemption
+      - name: Run 68060 stack ABI timer preemption with both cache settings
+        if: ${{ !cancelled() && steps.disk_tools.outcome == 'success' && matrix.additional_cpu }}
+        timeout-minutes: 45
+        env:
+          AMIBERRY_CPU: ${{ matrix.additional_cpu }}
+          AMIBERRY_FPU: ${{ matrix.additional_cpu }}
+          TIMER_STACK_ABI: '1'
+        run: *run-amiga-preemption
+      - name: Run 68060 fastcall ABI timer preemption with both cache settings
+        if: ${{ !cancelled() && steps.disk_tools.outcome == 'success' && matrix.additional_cpu }}
+        timeout-minutes: 45
+        env:
+          AMIBERRY_CPU: ${{ matrix.additional_cpu }}
+          AMIBERRY_FPU: ${{ matrix.additional_cpu }}
+          TIMER_STACK_ABI: '0'
+        run: *run-amiga-preemption
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: amiga-preemption-${{ matrix.cpu }}-${{ matrix.abi || 'stack-fastcall' }}-${{ matrix.fpu }}-logs
-          path: |
-            logs/*-preempt-*
+          path: logs/${{ matrix.config }}-${{ matrix.cpu }}-native-preempt-*
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && matrix.additional_cpu }}
+        with:
+          name: amiga-preemption-${{ matrix.additional_cpu }}-stack-fastcall-${{ matrix.additional_cpu }}-logs
+          path: logs/${{ matrix.config }}-${{ matrix.additional_cpu }}-native-preempt-*
           retention-days: 14
 
   amiga-preemption-extended:
