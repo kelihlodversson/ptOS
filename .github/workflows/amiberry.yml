@@ -3,14 +3,12 @@
 # (#737): Amiberry is the WinUAE core on Linux, the emulator for the 68030,
 # 68040 and 68060 MMU tests of the Amiga port.
 #
-# The emulator is built from source once and cached (.github/actions/
-# setup-amiberry): the build job here only builds it when the cache is missing
-# or stale, that is when the pin or the build script changed.  The runs on
-# master and the epic branches, and the weekly one, keep the cache that pull
-# requests restore (a pull request cannot see the caches of another one, and an
-# unused cache is evicted after seven days).
+# Push, weekly and manual runs prepare the pinned emulator cache before
+# starting the tests. On pull requests each test job restores the cache
+# directly, and builds the pinned source if the cache is missing. Caches
+# from a pull request are scoped to that pull request.
 #
-# The boot job then builds the Amiga ROMs and checks that each boots on the CPU
+# The boot job builds the Amiga ROMs and checks that each boots on the CPU
 # it is for, that the MMU images run in the upper half, and that the Zorro II
 # fast RAM has been configured; then it runs the regression tests of tests/ on
 # each, from a disk on the IDE of the emulated Amiga (tools/ci-amiberry.sh,
@@ -80,6 +78,7 @@ jobs:
   # SDL3 is in the Ubuntu of 25.04 and later (26.04 is the runner Hatari uses)
   amiberry:
     name: Amiberry (pinned build)
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     steps:
@@ -90,6 +89,7 @@ jobs:
   amiga-preemption:
     name: Native ${{ matrix.cpu }} timer preemption (stack and fastcall, FPU ${{ matrix.fpu }})
     needs: amiberry
+    if: ${{ !cancelled() && (needs.amiberry.result == 'success' || (github.event_name == 'pull_request' && needs.amiberry.result == 'skipped')) }}
     runs-on: ubuntu-26.04
     # Two independent 45-minute cases plus shared setup and artifact upload.
     timeout-minutes: 110
@@ -211,6 +211,7 @@ jobs:
   amiga-boot:
     name: Amiga ROMs and tests on Amiberry
     needs: amiberry
+    if: ${{ !cancelled() && (needs.amiberry.result == 'success' || (github.event_name == 'pull_request' && needs.amiberry.result == 'skipped')) }}
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     steps:
@@ -222,7 +223,6 @@ jobs:
         with:
           arch: m68k
 
-      # (after the build job, so that the cache is there)
       - uses: ./.github/actions/setup-amiberry
 
       # mkfs.fat and mtools make the test disk (tools/mkhdisk.sh) and read the
