@@ -167,13 +167,18 @@ preemption and x32 ELF metadata and runtime checks. It runs the Hatari
 inventory check on the same events as the former Hatari tests job, and
 requires each dependency to succeed. Cancelling an obsolete workflow also
 cancels its gate. The extended B2 and pBench jobs still report separate
-verdicts. Ordinary Build uses 11 runners, or 16 across both workflows when
-Amiberry runs.
+verdicts. Ordinary Build uses 11 runners.
 
-When the Amiberry path filter matches a PR, the workflow uses five
-runner jobs: emulator setup, Amiga ROM boot and regression, and one
-production timer job for each of 68030, 68040 and 68060. Each CPU job
-shares setup across its stack and fastcall cases. Each case starts clean,
+When the Amiberry path filter matches a PR, four more runner jobs run:
+Amiga ROM boot and regression, and one production timer job for each
+of 68030, 68040 and 68060. Each job restores the pinned emulator cache
+directly. A cold cache can cause multiple jobs to build the pinned
+emulator independently, for example after a pin change. Push, weekly
+and manual runs share the separate cache setup job before starting
+their larger matrix. This saves one PR runner and eliminates the wait
+for cache setup on ordinary PRs, bringing the two workflows to 15 jobs.
+
+Each CPU job shares setup across its stack and fastcall cases. Each case starts clean,
 reports its own result, and keeps its effective config, build, disk, and
 cache-mode logs. Both cases run even if an earlier case fails. These
 profiles exercise the 68882 on 68030 and the CPU's
