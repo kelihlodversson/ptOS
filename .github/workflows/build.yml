@@ -590,21 +590,18 @@ jobs:
           retention-days: 14
 
   hatari-preemption:
-    name: ${{ github.event_name == 'pull_request' && 'Native 68030 and 68040 timer preemption on Hatari' || format('Native {0} timer preemption on Hatari ({1})', matrix.cpu, matrix.fpus) }}
+    name: Native ${{ matrix.cpu }} timer preemption on Hatari (${{ matrix.fpus }})
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-26.04
-    # Six PR or two extended 50-minute case deadlines plus setup and artifact upload.
-    timeout-minutes: ${{ github.event_name == 'pull_request' && 320 || 120 }}
+    # Two 50-minute case deadlines plus setup and artifact upload.
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        include: >-
-          ${{ fromJSON(github.event_name == 'pull_request' && '[
-            {"cpu":"68030", "group":"68030", "profiles":"stack-none stack-68881 stack-68882 fastcall-68882"}
-          ]' || '[
-            {"cpu":"68030", "fpus":"no FPU and 68881", "group":"68030-none-68881", "profiles":"stack-none stack-68881"},
-            {"cpu":"68030", "fpus":"68882", "group":"68030-68882", "profiles":"stack-68882 fastcall-68882"},
-            {"cpu":"68040", "fpus":"internal", "group":"68040-internal", "profiles":"stack-internal fastcall-internal"}
-          ]') }}
+        include:
+          - {cpu: '68030', fpus: 'no FPU and 68881', group: 68030-none-68881, profiles: 'stack-none stack-68881'}
+          - {cpu: '68030', fpus: '68882', group: 68030-68882, profiles: 'stack-68882 fastcall-68882'}
+          - {cpu: '68040', fpus: internal, group: 68040-internal, profiles: 'stack-internal fastcall-internal'}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -614,36 +611,21 @@ jobs:
           arch: m68k
       - uses: ./.github/actions/setup-hatari
       - uses: ./.github/actions/apt-install
-        id: timer_tools
         with:
           packages: dosfstools mtools
       - name: Run production timer policy on Falcon and TT
         env:
           HATARI_TIMER_PROFILES: ${{ matrix.profiles }}
-          HATARI_TIMER_SUITE: ${{ github.event_name == 'pull_request' && 'focused' || 'full' }}
+          HATARI_TIMER_SUITE: full
         run: |
           git show -s --format='source %H%nparents %P' HEAD
           tools/ci-group.sh --names "$HATARI_TIMER_PROFILES" \
             timeout --signal=KILL 50m tools/ci-hatari-preemption.sh '${{ matrix.cpu }}'
-      - name: Run 68040 timer policy on Falcon and TT
-        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.timer_tools.outcome == 'success' }}
-        env:
-          HATARI_TIMER_SUITE: focused
-        run: |
-          git show -s --format='source %H%nparents %P' HEAD
-          tools/ci-group.sh --names "stack-internal fastcall-internal" \
-            timeout --signal=KILL 50m tools/ci-hatari-preemption.sh 68040
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: hatari-preemption-${{ matrix.group }}-logs
           path: logs/hatari-preemption-${{ matrix.cpu }}-*
-          retention-days: 14
-      - uses: actions/upload-artifact@v4
-        if: ${{ always() && github.event_name == 'pull_request' }}
-        with:
-          name: hatari-preemption-68040-internal-logs
-          path: logs/hatari-preemption-68040-*
           retention-days: 14
 
   native-preemption:
@@ -896,11 +878,12 @@ jobs:
           retention-days: 14
 
   # Build the Atari systems and boot the four Falcon and TT cases locally.
-  # Pushes still build the Atari presets, but only non-push events boot them.
+  # PRs also run focused timer profiles here. Pushes build the presets only.
   hatari:
     name: Hatari regression
     runs-on: ubuntu-26.04
-    timeout-minutes: 110
+    # On a PR allow for six 50-minute timer cases, parallel regression boots and setup.
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 360 || 110 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -949,6 +932,38 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+      - name: Run 68030 timer policy on Falcon and TT
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.hatari_setup.outcome == 'success' }}
+        env:
+          HATARI_TIMER_SUITE: focused
+        run: |
+          git show -s --format='source %H%nparents %P' HEAD
+          tools/ci-group.sh --names "stack-none stack-68881 stack-68882 fastcall-68882" \
+            timeout --signal=KILL 50m tools/ci-hatari-preemption.sh 68030
+
+      - name: Run 68040 timer policy on Falcon and TT
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.hatari_setup.outcome == 'success' }}
+        env:
+          HATARI_TIMER_SUITE: focused
+        run: |
+          git show -s --format='source %H%nparents %P' HEAD
+          tools/ci-group.sh --names "stack-internal fastcall-internal" \
+            timeout --signal=KILL 50m tools/ci-hatari-preemption.sh 68040
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && github.event_name == 'pull_request' }}
+        with:
+          name: hatari-preemption-68030-logs
+          path: logs/hatari-preemption-68030-*
+          retention-days: 14
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && github.event_name == 'pull_request' }}
+        with:
+          name: hatari-preemption-68040-internal-logs
+          path: logs/hatari-preemption-68040-*
+          retention-days: 14
+
   # Aggregate every ordinary Build job under one check.
   all-builds:
     name: All builds
@@ -983,8 +998,8 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           echo "m68k and arm builds (including release archives and Pi regressions): ${{ needs.build.result }}"
-          echo "Atari builds and applicable Hatari regressions: ${{ needs.hatari.result }}"
-          echo "Hatari timer groups: ${{ needs.hatari-preemption.result }}"
+          echo "Atari builds and applicable Hatari regressions and PR timers: ${{ needs.hatari.result }}"
+          echo "Separate Hatari timer groups: ${{ needs.hatari-preemption.result }}"
           echo "x86_64 configurations: ${{ needs.x86_64.result }}"
           echo "native QEMU coverage and virt builds: ${{ needs.native-preemption.result }}"
           echo "x32 ELF shared-library metadata and runtime checks: ${{ needs.elf-shared-core.result }}"
@@ -992,7 +1007,11 @@ jobs:
           ok=true
           [ '${{ needs.build.result }}' = success ] || ok=false
           [ '${{ needs.hatari.result }}' = success ] || ok=false
-          [ '${{ needs.hatari-preemption.result }}' = success ] || ok=false
+          if [ '${{ github.event_name }}' = pull_request ]; then
+            [ '${{ needs.hatari-preemption.result }}' = skipped ] || ok=false
+          else
+            [ '${{ needs.hatari-preemption.result }}' = success ] || ok=false
+          fi
           [ '${{ needs.x86_64.result }}' = success ] || ok=false
           [ '${{ needs.native-preemption.result }}' = success ] || ok=false
           [ '${{ needs.elf-shared-core.result }}' = success ] || ok=false
