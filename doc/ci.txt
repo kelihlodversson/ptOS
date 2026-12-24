@@ -170,6 +170,15 @@ requires each dependency to succeed. Cancelling an obsolete workflow also
 cancels its gate. The extended B2 and pBench jobs still report separate
 verdicts. Ordinary Build uses 10 runners.
 
+The x32 ELF job runs its host and ABI checks, public fork builds, and
+freestanding loader build on PRs and pushes. The enabled mmap boot and
+standard GEM shared library, VDI, callback and CUIS boot also run on
+these events. Observer leases, descriptor receipt recovery, private
+clone with independent CUIS observation, and the eager ownership and
+disabled-mapping boots run on nightly and manual Build. Those extended
+cases use the same runner and configuration sequence. Dispatch Build
+on the candidate branch to qualify those paths before integration.
+
 When the Amiberry path filter matches a PR, three more runner jobs run:
 Amiga ROM boot and regression, a production timer job for 68030 and a
 shared production timer job for 68040 and 68060. Each job restores the

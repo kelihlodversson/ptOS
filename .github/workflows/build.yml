@@ -226,7 +226,10 @@ jobs:
           make libaes-elf-check
           MMAP_BOOT_TIMEOUT=90 MMAP_BOOT_FORM_INPUT=1 sh tools/test-mmap-boot.sh
 
+      # Extended profiles build on the standard GEM configuration. Keep
+      # the observer, receipt and private-clone switches cumulative.
       - name: Boot-test gated PROCESS observer leases in CUIS waits
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: |
           export PATH=/tmp/elf-shared-venv/bin:$PATH
           CONFIG_= python - <<'PY'
@@ -242,6 +245,7 @@ jobs:
           MMAP_BOOT_TIMEOUT=90 MMAP_BOOT_FORM_INPUT=1 sh tools/test-mmap-boot.sh
 
       - name: Boot-test descriptor-backed receipt recovery after a publisher fault
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: |
           export PATH=/tmp/elf-shared-venv/bin:$PATH
           CONFIG_= python - <<'PY'
@@ -256,6 +260,7 @@ jobs:
           MMAP_BOOT_TIMEOUT=90 MMAP_BOOT_FORM_INPUT=1 sh tools/test-mmap-boot.sh
 
       - name: Boot-test private clone and independent CUIS observation
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: |
           export PATH=/tmp/elf-shared-venv/bin:$PATH
           CONFIG_= python - <<'PY'
@@ -271,6 +276,7 @@ jobs:
           MMAP_BOOT_TIMEOUT=300 MMAP_BOOT_FORM_INPUT=1 sh tools/test-mmap-boot.sh
 
       - name: Boot-test ownership with eager managed scheduling
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: |
           export PATH=/tmp/elf-shared-venv/bin:$PATH
           make pc-x86_64-eager_defconfig
