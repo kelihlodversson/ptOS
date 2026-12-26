@@ -8,16 +8,13 @@
 #define EXEC200_CHECK_H
 #include "exec200_probe.h"
 #include "../entry_args.h"
+#include "../launch.h"
 #include <mint/mintbind.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#if defined(__mc68000__) && !defined(TEST_WITH_ELF_LOADER)
-#define EXEC200_TARGET "EXEC200P.TOS"
-#else
 #define EXEC200_TARGET "EXEC200B.TOS"
-#endif
 
 /* The test transport writes only resident, writable memory. A private fork
  * can put any page of the output on COW, independently of adjacent globals. */
@@ -64,15 +61,9 @@ static void exec200_verify_startup(const char *who)
     unsigned long low = (unsigned long)_base->p_lowtpa;
     unsigned long high = (unsigned long)_base->p_hitpa;
     unsigned long text = (unsigned long)_base->p_tbase;
-    /* EXEC200B is linked as ELF even when the default tests are PRGs. */
-#if defined(TEST_IS_PRG) && defined(EXEC200_PRG)
-    if (low != (unsigned long)_base || text != low + 256 || stack < text || stack >= high)
-        exec200_fail(who, "classic PRG TPA/text/stack", (long)stack);
-#else
     if (low != (unsigned long)_base || (text >= low && text < high) ||
         (stack >= low && stack < high))
         exec200_fail(who, "ELF text and private stack", (long)stack);
-#endif
 #endif
     if ((void *)Fgetdta() != (void *)_base->p_cmdlin) exec200_fail(who, "default DTA", (long)Fgetdta());
 }
@@ -109,7 +100,7 @@ static __attribute__((unused)) void exec200_verify(const char *who, const char *
     if (state.generation[0] != t->generation || state.generation[1])
         exec200_fail(who, "generation", (long)state.generation[0]);
     if (state.root[0] == t->root0 && state.root[1] == t->root1) exec200_fail(who, "root replaced", (long)t->root0);
-    /* OrthoTOS can place successive basepages at the same virtual address. */
+    /* Successive basepages can have the same virtual address. */
     if ((unsigned long)_base == t->base && _base->p_cmdlin[127] == 0x5a)
         exec200_fail(who, "stale basepage contents", (long)t->base);
     /* The parent link the new basepage took must be readable in the new
@@ -121,29 +112,27 @@ static __attribute__((unused)) void exec200_verify(const char *who, const char *
     t->root0 = state.root[0]; t->root1 = state.root[1];
 }
 
+static long exec200_call(const char *path, const char *argument, const char *environment)
+{
+    if (environment) {
+        /* The replacement fixtures supply exactly two environment entries. */
+        char *envp[] = { (char *)environment, (char *)environment + strlen(environment) + 1, NULL };
+        return test_launch_env(200, path, argument, envp);
+    }
+    return test_launch(200, path, argument);
+}
+
 /* Replace this program, telling the next one what to verify. */
 static __attribute__((unused)) long exec200_next(const char *path, char mode, const EXEC200_TAIL *t,
                                                  const char *environment)
 {
-    char tail[128] = {0};
-#ifdef TEST_NATIVE_ELF_ENTRY
-    char *const argv[] = { (char *)path, tail + 1, NULL };
-    char *explicit_env[] = { (char *)environment, NULL, NULL };
-    extern char **environ;
-#endif
-    int length=snprintf(tail + 1, sizeof(tail) - 1, "%s%lu,%ld,%lu,%lu,%lu,%lu,%ld,%d,%ld,%lu,%lu,%lu",
+    char argument[127];
+    int length=snprintf(argument, sizeof(argument), "%s%lu,%ld,%lu,%lu,%lu,%lu,%ld,%d,%ld,%lu,%lu,%lu",
             mode == 'F' ? "F" : "", t->generation + 1, t->descriptor, t->pid, t->tid, t->root0, t->root1,
             t->parent, t->nested, Fseek(0L, (short)t->descriptor, 1), (unsigned long)_base,
             t->process0, t->process1);
     if (length <= 0 || length > 125) exec200_fail("image", "encode command tail", length);
     _base->p_cmdlin[127] = 0x5a;  /* outside the transmitted command tail */
-#ifdef TEST_NATIVE_ELF_ENTRY
-    if (environment)
-        explicit_env[1] = (char *)environment + strlen(environment) + 1;
-    return Pexecve(200, path, argv, environment ? explicit_env : environ);
-#else
-    tail[0] = (char)length;
-    return Pexec(200, path, tail, environment);
-#endif
+    return exec200_call(path, argument, environment);
 }
 #endif

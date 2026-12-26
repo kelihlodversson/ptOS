@@ -281,9 +281,9 @@ The regular native regression also runs CUIS endpoint retirement, stream
 ownership, observed child completion and cancellation of admitted waits on
 both virtual machines through their normal syscall bindings.
 
-`make orthotos-boot-test` checks the virt-m68k kernel symbol table for
+`tools/check-kernel-apps.sh` checks the virt-m68k kernel symbol table for
 the retired entry points, workstation and blitters and for FreeType.
-With CDIS enabled it runs the native OrthoTOS VDI, GDOS and Line-A
+ParaTOS CI runs the native OrthoTOS VDI, GDOS and Line-A
 fixtures through libvdi. A classic PRG registers a timer vector through
 TRAP #2 and receives it on a process-owned callback stack while running
 on its TPA stack. The same fixture then exercises staged launch and

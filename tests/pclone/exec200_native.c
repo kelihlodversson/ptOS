@@ -3,14 +3,10 @@
  * #1015), and as a synchronously nested child on the nested carrier with
  * Pexec(0) and the tail "N", which takes the launcher relaunch path.
  * Every injected or genuine preparation failure must leave this program
- * running unchanged, with every counter conserved; the genuine call replaces
- * it with the ELF image EXEC200B.TOS or the PRG image EXEC200P.TOS in the
- * same PROCESS and never returns. That image finally replaces itself with
- * this program again (tail "F"), which is a PRG in MiNT-toolchain builds.
+ * running unchanged, with every counter conserved. The genuine call replaces
+ * it with the native ELF image EXEC200B.TOS in the same PROCESS. That image
+ * finally replaces itself with this program again (argument "F").
  * The final program completes the PROCESS with status 70. */
-#ifdef __mc68000__
-#define EXEC200_PRG
-#endif
 #include "exec200_check.h"
 #include "exec200_vfork.h"
 #include "../../include/mapping_lifetime_test.h"
@@ -83,29 +79,21 @@ static void conserved(const MAPPING_LIFETIME_SNAPSHOT *reference, const char *wh
     if (bad) Pterm(82);
 }
 #endif
-static void injected_target(const char *path, unsigned kind, unsigned stage, long expected)
+static void injected(unsigned kind, unsigned stage, long expected)
 {
     long result;
     char message[48];
     exec200_probe(0, EXEC_REPLACE_ARM + (kind << 8) + stage);
-    result = exec200_call(path, "\0", environment);
+    result = exec200_call(EXEC200_TARGET, NULL, environment);
     exec200_probe(0, EXEC_REPLACE_ARM);
-    sprintf(message, "injected failure %u.%u %s", kind, stage, path);
+    sprintf(message, "injected failure %u.%u", kind, stage);
     if (result != expected) fail(message, result);
     unchanged(message);
 }
-static void injected(unsigned kind, unsigned stage, long expected)
-{
-    injected_target(EXEC200_TARGET, kind, stage, expected);
-}
-/* Both loaders can materialize tables for temporary supervisor borrows in
- * the caller's address space. Warm each path before the exact baseline. */
+/* Warm the loader's temporary supervisor mappings before the exact baseline. */
 static void warm_replacement(void)
 {
     injected(2, 10, -39L);
-#ifdef TEST_IS_PRG
-    injected_target("EXEC200.TOS", 2, 10, -39L);
-#endif
 }
 
 /* The last program of the chain, after the companion execs the subject. */
@@ -116,13 +104,6 @@ static void final_program(const char *argument)
     if (t.generation != 3) exec200_fail("final", "generation", (long)t.generation);
     if (gemdos_fsnext() == 0) exec200_fail("final", "search survived the exec", 0);
     if (Fclose((short)t.descriptor)) exec200_fail("final", "descriptor close", t.descriptor);
-#if defined(TEST_IS_PRG) && defined(TEST_WITH_ELF_LOADER)
-    if (t.nested != 4)
-        (void)Cconws("native Pexec(200) ELF to PRG: PASS\r\n");
-#endif
-    if (t.nested == 4) {
-        Pterm(70);
-    }
     (void)Cconws(t.nested == 3 ? "native Pexec(200) from an anchored Pexec(0) child: PASS\r\n" :
            t.nested == 2 ? "native Pexec(200) from a private-VM clone: PASS\r\n" :
            t.nested ? "native nested Pexec(200) launcher relaunch: PASS\r\n"
@@ -135,26 +116,22 @@ static void failures(void)
 {
     unsigned stage;
     long result;
-    if ((result = exec200_call("NO970.TOS", "\0", environment)) != -33L) fail("missing file", result);
+    if ((result = exec200_call("NO970.TOS", NULL, environment)) != -33L) fail("missing file", result);
     unchanged("missing file");
-    if ((result = exec200_call("LOADFAIL.TOS", "\0", environment)) >= 0) fail("load failure", result);
+    if ((result = exec200_call("LOADFAIL.TOS", NULL, environment)) >= 0) fail("load failure", result);
     unchanged("load failure");
     for (stage = 1; stage <= 4; stage++) injected(3, stage, -39L);
     for (stage = 1; stage <= 8; stage++) injected(1, stage, -39L);
-#ifdef TEST_IS_PRG
-    /* The same bundle stages with a classic PRG target. */
-    for (stage = 1; stage <= 8; stage++) injected_target("EXEC200.TOS", 1, stage, -39L);
-#endif
     for (stage = 1; stage <= 10; stage++)
         injected(2, stage, stage == 6 || stage == 7 ? -36L : stage == 9 ? -326L : -39L);
 }
-static void replace(int nested, const char *target)
+static void replace(int nested)
 {
     EXEC200_TAIL t;
     long result;
 
     exec200_set_credentials("subject");
-    result = exec200_call("NO970.TOS", "\0", environment);
+    result = exec200_call("NO970.TOS", NULL, environment);
     if (result != -33L) fail("missing target after changing credentials", result);
     exec200_saved_credentials("subject");
     /* The genuine commit: same PROCESS, different executable, basepage and
@@ -165,7 +142,7 @@ static void replace(int nested, const char *target)
     t.process0 = original.process[0]; t.process1 = original.process[1];
     t.root0 = original.root[0]; t.root1 = original.root[1];
     t.parent = Pgetppid(); t.nested = nested;
-    result = exec200_next(target, 0, &t, environment);
+    result = exec200_next(EXEC200_TARGET, 0, &t, environment);
     fail("successful Pexec(200) returned to the old program", result);
 }
 #if defined(TEST_WITH_PRIVATE_CLONE_TEST)
@@ -195,7 +172,7 @@ static void clone_entry(void *argument)
     snapshot(&before);
     baseline = 1;
     failures();
-    replace(2, EXEC200_TARGET);
+    replace(2);
 }
 static void clone_run(int exec)
 {
@@ -251,20 +228,16 @@ int main(int argc, char **argv)
     /* 'N': a nested carrier execution; 'A': an anchored Pexec(0) child (#1015). */
     const char *argument = test_entry_argument(argc, argv);
     int nested = argument[0] == 'N' ? 1 : argument[0] == 'A' ? 3 : 0;
-    int prg = 0;
 #if defined(TEST_WITH_SIGNALS)
     if (!strcmp(argument, "S")) {
         Psigblock(1UL << MINT_SIGALRM);
         if (Tmalarm(25) != 0) fail("arm alarm before replacement", 0);
-        fail("alarm replacement returned", exec200_call("EXEC200B.TOS", "\001S", 0));
+        fail("alarm replacement returned", exec200_call(EXEC200_TARGET, "S", NULL));
     }
-#endif
-#ifdef TEST_IS_PRG
-    prg = argument[0] == 'P';
 #endif
 #ifdef EXEC200_VFORK_CASE
     if (!strcmp(argument, "V")) {
-        exec200_vfork_source("EXEC200B.TOS");
+        exec200_vfork_source(EXEC200_TARGET);
         return 0;
     }
 #endif
@@ -287,8 +260,8 @@ int main(int argc, char **argv)
 #endif
     failures();
 #if defined(TEST_WITH_PRIVATE_CLONE_TEST)
-    if (!nested && !prg) clone_case();
+    if (!nested) clone_case();
 #endif
-    replace(prg ? 4 : nested, prg ? "EXEC200P.TOS" : EXEC200_TARGET);
+    replace(nested);
     return 84;
 }

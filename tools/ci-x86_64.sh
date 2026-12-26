@@ -2,7 +2,8 @@
 #
 # ci-x86_64.sh - build and test one pc-x86_64 configuration the way CI does
 #
-# Usage: tools/ci-x86_64.sh CONFIG       (products/CONFIG/ gets the image)
+# Usage: tools/ci-x86_64.sh CONFIG       (CI_PRODUCTS_DIR/CONFIG/ gets the image)
+# CI_PRODUCTS_DIR defaults to products.
 #
 # Builds with the packaged pTOS cross compiler, checks the x32 VDI
 # parameter contract and, for the configurations that boot or run something,
@@ -12,6 +13,7 @@
 
 set -e -o pipefail
 config=$1
+product_dir="${CI_PRODUCTS_DIR:-products}/$config"
 
 make distclean >/dev/null 2>&1
 make "${config}_defconfig" 2>&1 | tee build.log
@@ -28,15 +30,15 @@ fi
 make vdi-contract-test
 
 # The PE32+ EFI application, plus the map file with its symbols.
-mkdir -p "products/$config"
+mkdir -p "$product_dir"
 for product in *.efi emutos.map cli/emucon.tos emudesk.prg; do
     if [ -e "$product" ]; then
-        cp "$product" "products/$config/"
+        cp "$product" "$product_dir/"
     fi
 done
 
 if grep -qx 'CONF_WITH_PT_LOGIN=y' .config; then
-    cp pt/login.app "products/$config/LOGIN.APP"
+    cp pt/login.app "$product_dir/LOGIN.APP"
 fi
 
 # Shared desktop and console executables need the loader and libraries on
@@ -44,18 +46,24 @@ fi
 if grep -q '^CONF_WITH_ELF_SHARED=y$' .config; then
     runtime=obj/ldso/runtime/GEMSYS
     test -d "$runtime"
-    rm -rf "products/$config/GEMSYS"
-    cp -R "$runtime" "products/$config/"
+    rm -rf "$product_dir/GEMSYS"
+    cp -R "$runtime" "$product_dir/"
 fi
 
 # A build that links is not a build that boots: without this, a regression in
 # the boot path, the trap-dispatch/machine-hook layer, or the exception/panic
 # path would still be a green job, since nothing above actually runs the
-# image.  Only pc-x86_64 and pc-x86_64-eager boot this way (EFI/OVMF); a future non-EFI x86-64
-# config would need its own check instead of this one.
+# image. The standard, callback and eager profiles boot under QEMU/OVMF.
 case $config in
     pc-x86_64|pc-x86_64-callbacks|pc-x86_64-eager)
-        tools/ci-x86_64-boot.sh
+        serial="$product_dir/boot.log"
+        rm -f "$serial"
+        rc=0
+        tools/ci-x86_64-boot.sh || rc=$?
+        if [ -f boot.log ]; then
+            cp boot.log "$serial"
+        fi
+        exit "$rc"
         ;;
 esac
 
@@ -92,10 +100,10 @@ case $config in
         fi
         # what they left, for the artifact, whether they passed or not
         if [ -d obj/x32-desktop-runtime ]; then
-            cp -r obj/x32-desktop-runtime "products/$config/desktop-runtime"
+            cp -r obj/x32-desktop-runtime "$product_dir/desktop-runtime"
         fi
         if [ -d obj/x32-desktop-shutdown ]; then
-            cp -r obj/x32-desktop-shutdown "products/$config/desktop-shutdown"
+            cp -r obj/x32-desktop-shutdown "$product_dir/desktop-shutdown"
         fi
         exit $rc
         ;;

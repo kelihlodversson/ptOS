@@ -6,8 +6,8 @@
 #
 # The build workflow does not work out what to build from configs/ (that
 # would take a job of its own): the configurations are listed, with the job
-# (group) that builds each, in .github/ci-configs, and the groups are the
-# matrices of the build and x86_64 jobs of .github/workflows/build.yml.  So
+# (group) that builds each, in .github/ci-configs. The Build workflow selects
+# groups from its job matrices or passes them directly to ci-group.sh. So
 # that a new configuration is not left out without anyone noticing, this
 # fails when
 #   - a configuration is not listed, or listed twice, or the list has a name
@@ -66,10 +66,10 @@ for name in $(sed -e 's/#.*//' "$skip" | awk 'NF { print $1 }'); do
     esac
 done
 
-# the groups of the list are the groups of the jobs
+# Each listed group is selected by the Build workflow.
 for group in $(sed -e 's/#.*//' "$list" | awk 'NF { print $2 }' | sort -u); do
-    grep -qE "group: $group[,}]" "$workflow" ||
-        fail "group $group of $list is not in the matrix of a job of $workflow"
+    grep -qE "group: $group[,}]|^[[:space:]]+run: tools/ci-group\.sh $group tools/ci-(build|x86_64)\.sh$" "$workflow" ||
+        fail "group $group of $list is not selected in $workflow"
 done
 
 # no two configurations build the same thing (#989)

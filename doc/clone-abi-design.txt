@@ -135,12 +135,12 @@ With the project's existing toolchains on PATH:
   sh tools/check-clone-layout.sh x32
   sh tools/check-clone-layout.sh arm
   sh tools/check-clone-layout.sh m68k
-CI runs x32 in the host clone suite, ARM in arm-virt and m68k in m68k-other,
-reusing each build job's installed compiler. These compile-only assertions
-check exact field offsets, size, pointer widths and target alignment. They do
-not establish runtime coverage. Production handler mocks and x32 QEMU cover
-runtime failure behavior. The pclone regression suite invokes the real ARM
-svc and m68k packed trap interfaces. Run it with the existing regression flow:
+CI runs x32 in the host clone suite and runs ARM and m68k in their native
+virt jobs, reusing each job's installed compiler. These compile-only
+assertions check exact field offsets, size, pointer widths and target alignment.
+Production handler mocks and x32 QEMU cover runtime failure behavior.
+The pclone regression suite invokes the real ARM svc and m68k packed trap
+interfaces. Run it with the existing regression flow:
   bash tools/ci-regression.sh virt-arm-aspace
   bash tools/ci-regression.sh virt-m68k-aspace
 Both regression configurations exercise the scheduler required by address-space

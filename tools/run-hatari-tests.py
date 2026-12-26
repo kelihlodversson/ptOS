@@ -147,6 +147,10 @@ def main():
                     help='require native timer/register/wake/cancellation verdicts')
     ap.add_argument('--timer-fpu', choices=('none', '68881', '68882'),
                     help='68030 timer lane FPU override (default: 68882)')
+    ap.add_argument('--timer-suite', choices=('focused', 'full'),
+                    help='require the selected timer test shell')
+    ap.add_argument('--require-callback-fpu', action='store_true',
+                    help='require the typed m68k callback FPU verdict')
     ap.add_argument('--require-irq-restart', choices=('deferred', 'refused'),
                     help='require gated B2 delayed restart or observable ordinary-return refusal')
     ap.add_argument('--timeout', type=int, default=600)
@@ -160,6 +164,8 @@ def main():
         ap.error('--require-native-preemption requires a 68030 or 68040 MMU mode')
     if a.timer_fpu and not (a.require_native_preemption and is_68030):
         ap.error('--timer-fpu requires a 68030 native timer run')
+    if (a.timer_suite or a.require_callback_fpu) and not a.require_native_preemption:
+        ap.error('--timer-suite and --require-callback-fpu require a native timer run')
 
     if a.require_irq_restart and (a.require_native_preemption or a.mode not in
                                   ('f030a', 'tta', 'f040a', 'tt040a')):
@@ -314,6 +320,13 @@ def main():
               file=sys.stderr)
         return 1
     if a.require_native_preemption:
+        focused = 'Hatari timer suite complete' in text.splitlines()
+        if a.timer_suite and focused != (a.timer_suite == 'focused'):
+            print(f'run-hatari-tests: wrong or missing {a.timer_suite} timer suite', file=sys.stderr)
+            return 1
+        if a.require_callback_fpu and 'm68k typed callback FPU preservation... PASS' not in text:
+            print('run-hatari-tests: missing typed callback FPU verdict', file=sys.stderr)
+            return 1
         expected_fpu = {'none': 0, '68881': 0x40000, '68882': 0x60000, 'internal': 0x80000}[fpu]
         if f'native m68k timer FPU cookie: 0x{expected_fpu:08x}' not in text:
             print('run-hatari-tests: wrong or missing native timer FPU profile', file=sys.stderr)

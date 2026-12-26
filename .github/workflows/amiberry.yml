@@ -3,14 +3,12 @@
 # (#737): Amiberry is the WinUAE core on Linux, the emulator for the 68030,
 # 68040 and 68060 MMU tests of the Amiga port.
 #
-# The emulator is built from source once and cached (.github/actions/
-# setup-amiberry): the build job here only builds it when the cache is missing
-# or stale, that is when the pin or the build script changed.  The runs on
-# master and the epic branches, and the weekly one, keep the cache that pull
-# requests restore (a pull request cannot see the caches of another one, and an
-# unused cache is evicted after seven days).
+# Push, weekly and manual runs prepare the pinned emulator cache before
+# starting the tests. On pull requests each test job restores the cache
+# directly, and builds the pinned source if the cache is missing. Caches
+# from a pull request are scoped to that pull request.
 #
-# The boot job then builds the Amiga ROMs and checks that each boots on the CPU
+# The boot job builds the Amiga ROMs and checks that each boots on the CPU
 # it is for, that the MMU images run in the upper half, and that the Zorro II
 # fast RAM has been configured; then it runs the regression tests of tests/ on
 # each, from a disk on the IDE of the emulated Amiga (tools/ci-amiberry.sh,
@@ -80,6 +78,7 @@ jobs:
   # SDL3 is in the Ubuntu of 25.04 and later (26.04 is the runner Hatari uses)
   amiberry:
     name: Amiberry (pinned build)
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     steps:
@@ -88,26 +87,33 @@ jobs:
       - uses: ./.github/actions/setup-amiberry
 
   amiga-preemption:
-    name: Native ${{ matrix.cpu }} timer preemption (${{ matrix.abi }}, FPU ${{ matrix.fpu }})
+    name: ${{ matrix.name || format('Native {0} timer preemption (stack and fastcall, FPU {1})', matrix.cpu, matrix.fpu) }}
     needs: amiberry
+    if: ${{ !cancelled() && (needs.amiberry.result == 'success' || (github.event_name == 'pull_request' && needs.amiberry.result == 'skipped')) }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 45
+    # Two or four 45-minute cases plus shared setup and artifact upload.
+    timeout-minutes: ${{ matrix.additional_cpu && 200 || 110 }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {cpu: '68040', config: amiga-aspace040, fpu: '68040', abi: stack}
-          - {cpu: '68040', config: amiga-aspace040, fpu: '68040', abi: fastcall}
-          - {cpu: '68040', config: amiga-aspace040, fpu: '0', abi: fastcall}
-          - {cpu: '68060', config: amiga-aspace040, fpu: '68060', abi: fastcall}
-          - {cpu: '68060', config: amiga-aspace040, fpu: '0', abi: fastcall}
-          - {cpu: '68060', config: amiga-aspace040, fpu: '68060', abi: stack}
-          - {cpu: '68060', config: amiga-aspace040, fpu: '0', abi: stack}
-          - {cpu: '68030', config: amiga-aspace, fpu: '0', abi: fastcall}
-          - {cpu: '68030', config: amiga-aspace, fpu: '68881', abi: fastcall}
-          - {cpu: '68030', config: amiga-aspace, fpu: '68882', abi: fastcall}
-          - {cpu: '68030', config: amiga-aspace, fpu: '68882', abi: stack}
-    steps:
+        include: >-
+          ${{ fromJSON(github.event_name == 'pull_request' && '[
+            {"cpu":"68030","config":"amiga-aspace","fpu":"68882"},
+            {"cpu":"68040","config":"amiga-aspace040","fpu":"68040","additional_cpu":"68060","name":"Native 68040 and 68060 timer preemption (stack and fastcall)"}
+          ]' || '[
+            {"cpu":"68030","config":"amiga-aspace","fpu":"68882"},
+            {"cpu":"68040","config":"amiga-aspace040","fpu":"68040"},
+            {"cpu":"68060","config":"amiga-aspace040","fpu":"68060"}
+          ]') }}
+    env: &amiga-preemption-env
+      NATIVE_THREADS: '1'
+      AMIBERRY_CPU: ${{ matrix.cpu }}
+      AMIBERRY_FPU: ${{ matrix.fpu }}
+      REQUIRE_FPIAR: ${{ matrix.fpu != '0' && '1' || '0' }}
+      IRQ_COPY_PROOF: '1'
+      NATIVE_PREEMPT: '1'
+      AMIBERRY_SOFTFLOAT: '1'
+    steps: &amiga-preemption-steps
       - uses: actions/checkout@v4
         with:
           submodules: true
@@ -116,30 +122,75 @@ jobs:
           arch: m68k
       - uses: ./.github/actions/setup-amiberry
       - name: Install disk image tools
+        id: disk_tools
         run: sudo apt-get install -y --no-install-recommends dosfstools mtools
-      - name: Run production timer policy on authentic m68k IRQ returns
+      - name: Run stack ABI timer preemption with both cache settings
+        if: ${{ !cancelled() && steps.disk_tools.outcome == 'success' && matrix.abi != 'fastcall' }}
+        timeout-minutes: 45
         env:
-          NATIVE_THREADS: '1'
-          AMIBERRY_FPU: ${{ matrix.fpu }}
-          REQUIRE_FPIAR: ${{ matrix.fpu != '0' && '1' || '0' }}
-          TIMER_STACK_ABI: ${{ matrix.abi == 'stack' && '1' || '0' }}
-          IRQ_COPY_PROOF: '1'
-          NATIVE_PREEMPT: '1'
-          AMIBERRY_SOFTFLOAT: '1'
-        run: |
+          TIMER_STACK_ABI: '1'
+        run: &run-amiga-preemption |
           git show -s --format='source %H%nparents %P' HEAD
-          sh tools/ci-amiberry.sh "${{ matrix.config }}:${{ matrix.cpu }}"
+          # Remove dependency files before Make reads them after an interrupted build.
+          git clean -qfdx -- obj/
+          make distclean >/dev/null
+          sh tools/ci-amiberry.sh "${{ matrix.config }}:$AMIBERRY_CPU"
+      - name: Run fastcall ABI timer preemption with both cache settings
+        if: ${{ !cancelled() && steps.disk_tools.outcome == 'success' && matrix.abi != 'stack' }}
+        timeout-minutes: 45
+        env:
+          TIMER_STACK_ABI: '0'
+        run: *run-amiga-preemption
+      - name: Run 68060 stack ABI timer preemption with both cache settings
+        if: ${{ !cancelled() && steps.disk_tools.outcome == 'success' && matrix.additional_cpu }}
+        timeout-minutes: 45
+        env:
+          AMIBERRY_CPU: ${{ matrix.additional_cpu }}
+          AMIBERRY_FPU: ${{ matrix.additional_cpu }}
+          TIMER_STACK_ABI: '1'
+        run: *run-amiga-preemption
+      - name: Run 68060 fastcall ABI timer preemption with both cache settings
+        if: ${{ !cancelled() && steps.disk_tools.outcome == 'success' && matrix.additional_cpu }}
+        timeout-minutes: 45
+        env:
+          AMIBERRY_CPU: ${{ matrix.additional_cpu }}
+          AMIBERRY_FPU: ${{ matrix.additional_cpu }}
+          TIMER_STACK_ABI: '0'
+        run: *run-amiga-preemption
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: amiga-preemption-${{ matrix.cpu }}-${{ matrix.abi }}-${{ matrix.fpu }}-logs
-          path: |
-            logs/*
-            obj/auto.conf
+          name: amiga-preemption-${{ matrix.cpu }}-${{ matrix.abi || 'stack-fastcall' }}-${{ matrix.fpu }}-logs
+          path: logs/${{ matrix.config }}-${{ matrix.cpu }}-native-preempt-*
           retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && matrix.additional_cpu }}
+        with:
+          name: amiga-preemption-${{ matrix.additional_cpu }}-stack-fastcall-${{ matrix.additional_cpu }}-logs
+          path: logs/${{ matrix.config }}-${{ matrix.additional_cpu }}-native-preempt-*
+          retention-days: 14
+
+  amiga-preemption-extended:
+    name: Native ${{ matrix.cpu }} timer preemption (${{ matrix.abi }}, FPU ${{ matrix.fpu }})
+    if: github.event_name != 'pull_request'
+    needs: amiberry
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {cpu: '68040', config: amiga-aspace040, fpu: '0', abi: fastcall}
+          - {cpu: '68060', config: amiga-aspace040, fpu: '0', abi: fastcall}
+          - {cpu: '68060', config: amiga-aspace040, fpu: '0', abi: stack}
+          - {cpu: '68030', config: amiga-aspace, fpu: '0', abi: fastcall}
+          - {cpu: '68030', config: amiga-aspace, fpu: '68881', abi: fastcall}
+    env: *amiga-preemption-env
+    steps: *amiga-preemption-steps
 
   amiga-irq-restart:
     name: B2 IRQ ${{ matrix.cpu }} ${{ matrix.abi }} with FPU and caches
+    if: github.event_name != 'pull_request'
     needs: amiberry
     runs-on: ubuntu-26.04
     timeout-minutes: 45
@@ -187,6 +238,7 @@ jobs:
   amiga-boot:
     name: Amiga ROMs and tests on Amiberry
     needs: amiberry
+    if: ${{ !cancelled() && (needs.amiberry.result == 'success' || (github.event_name == 'pull_request' && needs.amiberry.result == 'skipped')) }}
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     steps:
@@ -198,7 +250,6 @@ jobs:
         with:
           arch: m68k
 
-      # (after the build job, so that the cache is there)
       - uses: ./.github/actions/setup-amiberry
 
       # mkfs.fat and mtools make the test disk (tools/mkhdisk.sh) and read the

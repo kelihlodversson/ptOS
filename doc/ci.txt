@@ -8,8 +8,212 @@ the Falcon and TT ROMs, and Amiberry covers the 030 and 040/060 Amiga ROMs.
 The x32 jobs exercise UEFI boot and the userspace desktop. In the FAT
 interoperability job only, FreeMiNT boots with an older ST ROM built from
 pinned source. The ptOS peer uses the MMU kernel built from the change.
-On pull requests and manual runs, Hatari's 68030 and 68040 Falcon profiles
-run pBench's native libvdi drawing workloads and publish their timings.
+The extended tier runs the full native libvdi pBench workloads on Hatari
+68030 and 68040 Falcon profiles nightly and on manual dispatch. The two
+timing jobs publish their workload counts and timings. Ordinary PRs retain
+the ARM, m68k stack and m68k fastcall CDIS/VDI scene tests for routed input,
+scanout pixels, direct surface writes and console restoration. These smoke
+tests exercise correctness, while the extended tier retains the complete
+benchmark workload and its verdict.
+
+Ordinary PR CI targets 6–8 expanded runner jobs across all workflows,
+including aggregation (#1245). Extend an existing check first. Additional
+runner jobs require review of the distinct coverage, expanded job count,
+and expected time cost. This first tier change removes two ordinary PR
+runner jobs. The overall target requires further consolidation.
+
+The native QEMU timer lane also runs executable replacement and PROCESS
+descriptor tests. On ARM virt and x32, it enables the same Fpoll provider
+fixture as the former descriptor jobs and runs the shared suite once per
+architecture. The eager x32 sub-run restores its previous test settings.
+On virt m68k, the standard timer run uses the staging configuration with
+image-policy, private-snapshot and Fpoll provider probes. A separately
+logged descriptor run retains the base configuration without those
+additions. Combining the m68k staging and
+standard timer profiles saves a full-suite boot.
+ARM and x32 each retain a clean Pexec staging build with separate logs and
+effective configurations for the image-policy and private-snapshot probes.
+Moving the three staging profiles into the timer jobs removed three runner
+jobs. The All builds gate requires success from the combined QEMU jobs.
+The same three native QEMU jobs include a separate clean B2 IRQ
+build and boot. Each keeps its own log and effective configuration on
+x32, ARM and m68k. The B2 profile enables mmap and retained IRQ probes
+while the standard timer profile keeps its normal CUIS wait coverage.
+This removes three more runner jobs without removing a boot. A B2
+failure now also fails the All builds gate through the native QEMU job.
+The m68k standard profile runs image-policy rollback, private snapshots
+and the shutdown checks from the former shared-Pexec job. It publishes the source revision, full
+log and both the generated and Kconfig configurations before starting
+the B2 build. This removes one runner job and a regression boot. All
+builds requires the combined lane.
+
+The native QEMU profiles also replace the separate pc-x86_64, virt ARM
+and stack-ABI virt m68k runs of the main regression suite. The retained
+profiles add test instrumentation to the baseline configurations. The
+m68k job still boots the stock defconfig and checks PMMU admission,
+boots the fastcall profile, and runs the m68k executable-handler cases.
+These cases keep individual logs and verdicts. The ARM regression job
+keeps the Pi 0/1 and Pi 2 boots and the ARM fork and executable-handler
+checks. The x32 build groups retain the desktop and executable-handler
+checks. This saves one more job and three full regression runs.
+
+The native runners also execute the XFS BIO and ext2 cases on x32,
+ARM and m68k, with a separate m68k fastcall profile for the
+FreeMiNT FAT media exchange and ext2. Each case starts from a clean
+build and records its BIO and ext2 configs and log. The FreeMiNT peer
+still uses the pinned ST ROM and independent FAT driver, while the
+ptOS peer runs the candidate kernel. This saves four runner jobs and
+keeps all four profiles under the All builds gate.
+
+The ARM and m68k native QEMU jobs also run the external AES desktop
+and VDI/CDIS scanout profiles. The m68k lane retains both the stack
+and fastcall CDIS kernel configurations. ParaTOS CI covers the
+classic EmuDesk accessory with both userspace ABIs. Each profile starts
+from a clean config, publishes its own log and config, and reports a separate
+verdict. This saves five more runner jobs and puts the five profiles
+under the All builds gate.
+
+The extended Build tier runs the Hatari B2 IRQ matrix nightly and on
+manual dispatch. It retains the explicit IRQ refusal probe on Falcon
+68030, and the retained IRQ, register/FPU and exact-child probes on
+Falcon and TT 68040. This removes three runner jobs from ordinary PRs.
+The production timer-preemption matrix still runs on Falcon and TT for
+PRs, and the QEMU B2 matrix retains its existing triggers. To qualify
+changes to m68k IRQ return, FPU state or the Hatari harness, dispatch
+Build on the candidate branch.
+
+The six production Hatari timer profiles share the runner that builds
+the Atari presets and runs the four Hatari regressions on PRs. The
+timer steps run the four 68030 cases followed by the two 68040 cases.
+Both steps can run after a regression failure when Hatari setup
+succeeded. Each CPU keeps its own log artifact. On nightly, manual and
+push runs, the 68030 no-FPU and 68881 stack cases have their own runner,
+the two 68882 cases share a second, and the two 68040 cases share a third.
+Every profile runs Falcon and TT concurrently against separate copies
+of its test disk. Each starts from a clean build, publishes its own
+effective configuration and logs, and reports an independent result with
+a 50-minute deadline. A profile failure still allows the next profile
+to run. At this stage the Hatari tests gate covered the regular
+regressions and the production timer groups. The combined 68030 group
+shares toolchain and Hatari setup across all four PR cases and saves one
+more runner job, bringing the ordinary Build workflow to 21 jobs.
+
+On pull requests the production timer groups use a focused shell with
+the existing Pclone suite and the typed FPU callback suite where enabled.
+Each boot requires a fresh focused-shell receipt, the same native timer
+verdicts and ROM halt, and the callback verdict when enabled. The timer
+groups run the full suite in each of their six configurations on nightly,
+manual and push runs.
+
+The arm-rpi build group packages its four kernels and the Pi 2 EmuCON
+with the pinned Raspberry Pi firmware and DejaVu fonts. It uploads
+both the file ZIP and flashable image ZIP as ptos-raspi-sdcard, alongside
+the per-configuration ptos-arm-rpi artifact. Packaging starts after
+the Pi build and its result is included in All builds through the
+build matrix. This saves one more runner, for 20 ordinary Build jobs.
+
+The m68k-amiga build group also runs make release with its installed
+SDK in a clean checkout of the workflow revision. The source tarball is
+made in that checkout, away from the build products. Amiga build and
+archive steps report separately, and All builds checks the overall
+result through the build matrix. The archive step uploads
+ptos-release-archives. This brings ordinary Build to 19 jobs.
+
+Combining the ordinary Hatari regression cases brought Build to 18 jobs.
+The full suites run in parallel on Falcon and TT for both CPUs, with a
+separate verdict, log and duration per boot. Missing inputs fail the
+affected cases and the aggregate check.
+
+The x86-boot build group shares SDK and emulator setup across the standard,
+callback, eager and login configurations. The first three run the existing
+QEMU/OVMF checks, and all four have separate build verdicts. The
+ptos-x86-boot artifact keeps the files under each configuration, with the
+serial log for every boot that produced one. The x86-desktop group runs
+its own desktop and executable-handler checks. This brought ordinary Build
+to 17 jobs.
+
+The arm-rpi build group also runs the Pi 0/1, Pi 2 and Pi 2 ASPACE QEMU
+regressions, the ARM saved-return check and the native executable-handler
+tests. It uploads the original kernel and SD artifacts before the test
+profiles rebuild the kernels. The regressions can run after a build or
+packaging failure when their tools are available. The per-profile verdicts
+reach All builds through the arm-rpi group. The group uploads binfmt-arm
+with the executable-handler results. Sharing the runner and tool setup
+brings ordinary Build to 16 jobs.
+
+The arm-virt and m68k-other build groups share their respective native
+virt runners and SDKs. The clone ABI layout checks and preset builds
+follow the native tests and their artifact uploads, with a clean object
+directory for the builds. The builds can run after a native test failure
+when the SDK and ABI layout check succeed. The groups upload ptos-arm-virt
+and ptos-m68k-other separately, and All builds requires the combined
+results. These changes brought ordinary Build to 14 jobs.
+
+The Hatari regression runner builds the m68k-atari group and uses the
+resulting ROMs and test disks directly for the four parallel Falcon and
+TT boots. It still uploads ptos-m68k-atari and hatari-regression-logs
+separately. Pushes build the Atari presets without booting Hatari.
+This brought ordinary Build to 13 jobs. The combined job contributes to
+All builds.
+
+The x86 boot and desktop groups share one checkout, SDK, and QEMU/OVMF
+setup. Their configurations retain individual verdicts and the groups
+keep separate ptos-x86-boot and ptos-x86-desktop artifacts. The x32
+executable-handler tests still run separately and upload binfmt-x32.
+The desktop and executable-handler steps can run after a boot group
+failure when setup and object cleanup succeed. This brought ordinary
+Build to 12 jobs.
+
+All builds aggregates every ordinary Build job, including Hatari timer
+preemption and x32 ELF metadata and runtime checks. It runs the Hatari
+inventory check on the same events as the former Hatari tests job, and
+requires each dependency to succeed. Cancelling an obsolete workflow also
+cancels its gate. The extended B2 and pBench jobs still report separate
+verdicts. PRs require the combined Atari and Hatari job and expect the
+separate timer job to skip. Push, nightly and manual runs require the
+separate timer groups to pass. Ordinary Build uses 9 runners.
+
+The x32 ELF job runs its host and ABI checks, public fork builds, and
+freestanding loader build on PRs and pushes. The enabled mmap boot and
+standard GEM shared library, VDI, callback and CUIS boot also run on
+these events. Observer leases, descriptor receipt recovery, private
+clone with independent CUIS observation, and the eager ownership and
+disabled-mapping boots run on nightly and manual Build. Those extended
+cases use the same runner and configuration sequence. Dispatch Build
+on the candidate branch to qualify those paths before integration.
+
+When the Amiberry path filter matches a PR, three more runner jobs run:
+Amiga ROM boot and regression, a production timer job for 68030 and a
+shared production timer job for 68040 and 68060. Each job restores the
+pinned emulator cache directly. A cold cache can cause multiple jobs to
+build the pinned emulator independently, for example after a pin change. Push, weekly
+and manual runs share the separate cache setup job before starting
+their larger matrix. The two workflows use 12 jobs on matching PRs.
+
+Each timer runner shares setup across its stack and fastcall cases.
+The shared PR runner also reuses setup across the 68040 and 68060 CPUs.
+Each case starts clean, reports its own result, and keeps its effective
+config, build, disk, and cache-mode logs in its CPU artifact. Later
+cases run even if an earlier case fails. These
+profiles exercise the 68882 on 68030 and the CPU's
+integrated FPU on 68040 and 68060, each with caches off and on. The four
+FPU-less timer profiles, the 68881 fastcall profile and the four explicit
+B2 IRQ profiles run on matching pushes, weekly, and on manual dispatch.
+The full workflow uses 14 runner jobs and retains the original assertions. Dispatch
+Amiberry on a candidate branch to qualify these extra FPU or B2 paths.
+
+ParaTOS's OrthoTOS boot check owns classic PRG command tails, ARGV,
+basepages, relocation, environment conversion and the staged load/GO
+matrix. The existing ptLibc Pexecve check owns C wrapper translation.
+ParaTOS also checks successful replacements involving a classic PRG and
+public Pvfork in both directions between ELF and PRG. The ptOS harness
+uses native ELF programs for executable replacement and checks same-PROCESS
+identity, root turnover, rollback, inherited descriptors, credentials,
+retained IRQ retirement and exact-child Pvfork release and reap. Its regression
+disk boots without OrthoTOS. The independently staged executable-handler
+probe verifies the original PRG launch vectors at the interpreter handoff,
+and injects each image construction failure before retrying the PRG-target
+replacement with its native interpreter fixture (#1261).
 
 The job counts, retired target names and timings below document past audits.
 

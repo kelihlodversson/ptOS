@@ -98,12 +98,6 @@ cleanup() {
 trap cleanup EXIT
 
 [ -d "$top/test-dir" ] || { echo "$0: no test-dir/: run 'make test-dir' first" >&2; exit 2; }
-if [ "${SHARED_VM_PEXEC:-0}" = 1 ] &&
-   [ ! -s "$top/obj/binfmt-root/BIN/para.tos" ]; then
-    echo "$0: requested shared-VM Pexec requires the packaged ParaTOS interpreter" >&2
-    exit 2
-fi
-
 if [ "${PROCESS_FILES_TEST:-0}" = 1 ] &&
    ! grep -q '^#define CONF_WITH_PROCESS_FILES_TEST 1$' "$top/obj/autoconf.h"; then
     echo "$0: requested PROCESS descriptor ownership but the effective gate is disabled" >&2
@@ -717,8 +711,7 @@ if [ "${machine#raspi}" = "$machine" ] && grep -aq 'All tests passed\.' "$suite_
     stop_vm
 fi
 
-# A positive shared-Pexec build must execute every configured consumer fixture.
-# The ordinary gate-off jobs remain independent compatibility evidence.
+# A configured image-policy probe must execute in the native kernel suite.
 if grep -q '^#define CONF_WITH_IMAGE_POLICY_TEST 1' "$top/obj/autoconf.h" &&
    grep -q '^#define CONF_WITH_PRIVATE_CLONE_TEST 1' "$top/obj/autoconf.h" &&
    grep -q '^#define CONF_WITH_PRIVATE_CLONE 1' "$top/obj/autoconf.h" &&
@@ -1138,28 +1131,12 @@ fi
 
 if grep -q '^#define CONF_WITH_EXEC_REPLACEMENT_TEST 1' "$top/obj/autoconf.h" &&
    grep -q '^#define ARCH_M68K 1' "$top/obj/autoconf.h"; then
-    if grep -qs '^BUILD_TOOLCHAIN_ELF=y' "$top/.config"; then
-        set -- 'ELF to ELF'
-    else
-        set -- 'PRG to PRG' 'PRG to ELF' 'ELF to ELF' 'ELF to PRG'
+    if ! grep -aqF 'native Pexec(200) ELF to ELF: PASS' "$suite_log"; then
+        record "native Pexec(200) ELF to ELF" FAIL "missing native replacement and startup ABI evidence"
     fi
-    for formats do
-        if ! grep -aqF "native Pexec(200) $formats: PASS" "$suite_log"; then
-            record "native Pexec(200) $formats" FAIL "missing native replacement and startup ABI evidence"
-        fi
-    done
-    if ! grep -qs '^BUILD_TOOLCHAIN_ELF=y' "$top/.config"; then
-        if grep -qx '#define CONF_WITH_FORK 1' "$top/obj/autoconf.h"; then
-            for formats in 'PRG to ELF' 'ELF to PRG'; do
-                if ! grep -aqF "native Pvfork Pexec(200) $formats: PASS" "$suite_log"; then
-                    record "native Pvfork Pexec(200) $formats" FAIL "missing exact-child release at committed replacement"
-                fi
-            done
-        fi
-        if grep -qx '#define CONF_WITH_SHARED_VM_PEXEC 1' "$top/obj/autoconf.h" &&
-           ! grep -aqF 'native ELF caller Pexec(5/7, 4/6/104/106) PRG startup and ownership: PASS' "$suite_log"; then
-            record "native ELF caller legacy Pexec" FAIL "missing staged PRG entry and ownership evidence"
-        fi
+    if grep -qx '#define CONF_WITH_FORK 1' "$top/obj/autoconf.h" &&
+       ! grep -aqF 'native Pvfork Pexec(200) ELF to ELF: PASS' "$suite_log"; then
+        record "native Pvfork Pexec(200) ELF to ELF" FAIL "missing exact-child release at committed replacement"
     fi
 fi
 

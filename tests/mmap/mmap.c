@@ -450,7 +450,7 @@ static void test_9p_backing(void)
 static void test_lazy_stack(void)
 {
 #if defined(__m68k__) && defined(TEST_IS_PRG)
-    /* a classic PRG keeps its stack in its TPA and manages it itself (legacy_tpa) */
+    /* A classic PRG keeps its stack in its TPA and manages it itself. */
 #else
     /* the stack grows as it is used: half a MiB, 16 KiB at a time (its limit is
      * this port's own Psetlimit() mode; the launcher may have set a lower one) */

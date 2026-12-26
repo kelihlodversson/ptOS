@@ -7,6 +7,10 @@
 #ifdef __m68k__
 #include <mint/mintbind.h>
 #include "../../../include/mman.h"
+#ifdef NATIVE_VECTOR_FIXTURE
+#include <sys/auxv.h>
+#include "../../../lib/ldso/launch.h"
+#endif
 #endif
 
 long _stksize = 16384;
@@ -125,7 +129,27 @@ int main(int argc, char **argv)
     }
     if (start) CHECK(!strcmp(argv[start], "two words") && !*argv[start + 1] && !strcmp(argv[start + 2], "quote'arg"));
 #ifdef __m68k__
-    if (!strcmp(kind, "PRG")) CHECK(check_low_file_mapping(argv[1]) == 0);
+    if (!strcmp(kind, "PRG")) {
+#ifdef NATIVE_VECTOR_FIXTURE
+        const DL_LAUNCH_VECTORS *original =
+            (const DL_LAUNCH_VECTORS *)(uintptr_t)getauxval(DL_AT_PTOS_LAUNCH_VECTORS);
+        const char *const *request_argv, *const *request_envp;
+
+        CHECK(original && original->path && original->argv && original->envp);
+        CHECK(!strcmp((const char *)(uintptr_t)original->path, argv[1]));
+        request_argv = (const char *const *)(uintptr_t)original->argv;
+        request_envp = (const char *const *)(uintptr_t)original->envp;
+        CHECK(!strcmp(request_argv[0], "original-name") &&
+              !strcmp(request_argv[1], argv[2]) && !*request_argv[2] &&
+              !strcmp(request_argv[3], argv[4]) && !request_argv[4]);
+        CHECK(!strcmp(request_envp[0], "DEMO=present") &&
+              !strcmp(request_envp[1], "CASE=PRG") &&
+              !strncmp(request_envp[2], "BOOT=", 5) && !strcmp(request_envp[2] + 5, boot) &&
+              !strncmp(request_envp[3], "FD=", 3) && !strcmp(request_envp[3] + 3, fd) &&
+              !request_envp[4]);
+#endif
+        CHECK(check_low_file_mapping(argv[1]) == 0);
+    }
 #endif
     CHECK(Fwrite((short)atoi(fd), 5, "child") == 5);
     return 37;
