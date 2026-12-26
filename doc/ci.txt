@@ -211,8 +211,8 @@ Ordinary PRs use eight runners across all workflows:
   - Amiga presets, archives, stock Amiberry boots and timer profiles
   - All builds, including configuration and workflow inventory checks
 
-The PR budget check counts include-only matrices in workflows with PR
-triggers. It includes a potentially running job unless its condition
+The PR budget check counts include-only matrices separately for each PR
+trigger. It includes a potentially running job unless its condition
 explicitly selects a non-PR tier. It rejects a matrix or reusable
 workflow whose PR runner count it cannot establish. Full CPU, ABI, FPU
 and cache qualification remains in the extended workflows. Build and

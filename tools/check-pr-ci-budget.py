@@ -8,10 +8,7 @@ import yaml
 
 
 PR_EVENTS = {"pull_request", "pull_request_target"}
-EXTENDED_CONDITIONS = {
-    "github.event_name != 'pull_request'",
-    "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'",
-}
+EXTENDED_CONDITION = "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"
 MAX_PR_RUNNERS = 8
 
 
@@ -21,32 +18,33 @@ def runner_jobs(path):
     events = workflow.get("on", {})
     if isinstance(events, str):
         events = [events]
-    if not PR_EVENTS.intersection(events):
-        return []
-
     counts = []
+    for event in sorted(PR_EVENTS.intersection(events)):
+        counts.extend((event, job, count) for job, count in event_runner_jobs(path, workflow, event))
+    return counts
+
+
+def event_runner_jobs(path, workflow, event):
     for name, job in workflow["jobs"].items():
         condition = job.get("if", "").removeprefix("${{").removesuffix("}}").strip()
-        # A pull_request_target run still consumes runners for the PR.
-        if "pull_request_target" not in events and condition in EXTENDED_CONDITIONS:
+        if condition in (EXTENDED_CONDITION, f"github.event_name != '{event}'"):
             continue
         if "runs-on" not in job:
             raise ValueError(f"{path}: cannot count the runners for {name}")
         matrix = job.get("strategy", {}).get("matrix")
         if matrix is None:
-            counts.append((name, 1))
+            yield name, 1
             continue
         if not isinstance(matrix, dict) or set(matrix) != {"include"} or not isinstance(matrix["include"], list):
             raise ValueError(f"{path}: {name} needs an expanded PR runner count")
-        counts.append((name, len(matrix["include"])))
-    return counts
+        yield name, len(matrix["include"])
 
 
 def main():
     total = 0
     for path in sorted(Path(".github/workflows").glob("*.y*ml")):
-        for job, count in runner_jobs(path):
-            print(f"{path.name} / {job}: {count}")
+        for event, job, count in runner_jobs(path):
+            print(f"{path.name} / {event} / {job}: {count}")
             total += count
     print(f"Ordinary PR runners: {total} (maximum {MAX_PR_RUNNERS})")
     return total > MAX_PR_RUNNERS
