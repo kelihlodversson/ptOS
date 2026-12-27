@@ -65,6 +65,10 @@ static int pointer_style_checks(void)
     CHECK(test_surface_install(a,40) == E_OK);
     pointer_suppressed = pointer_legacy_drag = FALSE;
     CHECK(point_at(200,5,0) && displayed_pen() == 1 && displayed_hidden());
+    /* A window with no menu can take focus while the installed strip stays. */
+    run = &second;
+    CHECK(cuis_window_service(CUIS_WINDOW_RAISE,wb,0,0,0,0) == E_OK);
+    run = &first;
     CHECK(point_at(200,60,0) && displayed_pen() == 2 && !displayed_hidden());
     CHECK(point_at(200,60,1) && point_at(200,5,1) && displayed_pen() == 2 && !displayed_hidden());
     CHECK(point_at(200,5,0) && displayed_pen() == 1 && displayed_hidden());

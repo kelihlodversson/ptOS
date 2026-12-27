@@ -317,6 +317,7 @@ static BOOL window_intersects(const CUIS_WINDOW *window, LONG x, LONG y, LONG wi
 
 static void damage_windows(void);
 static void cancel_controls(CUIS_WINDOW *window);
+static void activate_client(CUIS_CLIENT *client);
 static void surface_remove(CUIS_CLIENT *client)
 {
     CUIS_CLIENT **link;
@@ -429,6 +430,8 @@ static void surface_register(CUIS_CLIENT *client, UWORD height)
     client->surface_height = height;
     if (height) {
         client->surface_next = surface_front; surface_front = client;
+        if (focus_window ? focus_window->client != client : windowless_focus != client)
+            activate_client(client);
         surface_focus_pending = FALSE; surface_choose(client);
     } else if (surface_owner == client) surface_fallback(client);
 }
@@ -3307,9 +3310,28 @@ LONG cuis_endpoint_publish(UQUAD session, UQUAD address)
     return result;
 }
 
-static LONG peer_raise(CUIS_CLIENT *client, UQUAD handle)
+static void activate_client(CUIS_CLIENT *client)
 {
     CUIS_WINDOW **link, *window, *selected_windows = NULL, **tail = &selected_windows;
+
+    /* Extract one client's windows without reversing their order or
+     * changing the relative order of the other clients' windows. */
+    for (link = &window_front; (window = *link) != NULL; ) {
+        if (window->client != client) link = &window->znext;
+        else { *link = window->znext; *tail = window; tail = &window->znext; }
+    }
+    if (selected_windows) {
+        *tail = window_front; window_front = selected_windows;
+        set_focus(selected_windows);
+    } else {
+        set_input_focus(NULL, client);
+        surface_focus_pending = TRUE; surface_focus();
+    }
+    cancel_background_controls(); route_pointer(0); damage_windows();
+}
+
+static LONG peer_raise(CUIS_CLIENT *client, UQUAD handle)
+{
     CUIS_CLIENT *peer;
     LONG result;
 
@@ -3318,20 +3340,7 @@ static LONG peer_raise(CUIS_CLIENT *client, UQUAD handle)
     else if (console_owner || (display_owner && !owns_display(client)) || mouse_owner || keyboard_owner ||
              pointer_capture || background_capture || surface_capture) result = EAGAIN;
     else {
-        /* Extract one client's windows without reversing their order or
-         * changing the relative order of the other clients' windows. */
-        for (link = &window_front; (window = *link) != NULL; ) {
-            if (window->client != peer) link = &window->znext;
-            else { *link = window->znext; *tail = window; tail = &window->znext; }
-        }
-        if (selected_windows) {
-            *tail = window_front; window_front = selected_windows;
-            set_focus(selected_windows);
-        } else {
-            set_input_focus(NULL, peer);
-            surface_focus_pending = TRUE; surface_focus();
-        }
-        cancel_background_controls(); route_pointer(0); damage_windows();
+        activate_client(peer);
         result = E_OK;
     }
     return result;

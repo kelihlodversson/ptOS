@@ -1830,10 +1830,12 @@ caller edits fail without invoking USERDEF. The library owns only a temporary
 index, not the caller's resource. Removal and session cleanup discard index
 storage without dereferencing a possibly retired caller tree.
 
-Each process registers a generic top strip with CUIS. Focus changes choose
-the focused window's registered surface; explicit installation activates the
-caller's surface. When its owner exits/removes it, a focused registered client
-wins, otherwise the most recently registered surviving surface is restored.
+Each process registers a generic top strip with CUIS. Committing a non-empty
+strip activates the client and its surface. The client can receive keyboard
+focus directly when it has no visible windows. Subsequent focus changes choose
+the focused client's registered surface. When its owner exits or removes it,
+a focused registered client wins, otherwise the most recently registered
+surviving surface is restored.
 Focus-driven ownership changes defer while display/update or surface drag ownership is
 held. Native window regions exclude the strip. Other clients' full-screen
 writes are clipped below it, while screen reads/copies may still read the
