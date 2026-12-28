@@ -2400,6 +2400,9 @@ static void task_entry(void)
 #if CONF_WITH_EXEC_REPLACE
     exec_replace_retire(task);
 #endif
+#if CONF_WITH_LWIP_LOOPBACK_TEST
+    lwip_core_qualify();
+#endif
 #if CONF_WITH_X86_64_MEMTEST || CONF_WITH_EXIT_HANDOFF_TEST
     lifetime_probe_begin(task);
 #endif
@@ -3383,7 +3386,14 @@ static BOOL cancel_wait_ready(KERNEL_TASK *task)
 static void scheduler_root_entry(void) NORETURN;
 static void scheduler_root_entry(void)
 {
+#if CONF_WITH_LWIP_LOOPBACK_TEST
+    BOOL after_idle;
+#endif
+
     if (setjmp(execution_cpu.resume)) native_sched_restore(&execution_cpu.root);
+#if CONF_WITH_LWIP_LOOPBACK_TEST
+    after_idle = FALSE;
+#endif
     if (!execution_cpu.entered || execution_cpu.parked)
         panic("scheduler: root resumed without activation owner");
     check_root_stack();
@@ -3460,7 +3470,8 @@ static void scheduler_root_entry(void)
         /* Service clock IRQs outside the lwIP callback chain. A batch that
          * generates more packets still yields to the normal task scan. */
         native_sched_service_irq();
-        network_pending = lwip_core_run();
+        network_pending = lwip_core_run(after_idle);
+        after_idle = FALSE;
 #endif
         first = scheduler.next;
         task = first;
@@ -3505,7 +3516,7 @@ static void scheduler_root_entry(void)
         native_sched_idle(); /* pending IRQ + idle is indivisible in each backend */
         ksched_wake_disarm(&execution_cpu.wake);
 #if CONF_WITH_LWIP_LOOPBACK_TEST
-        lwip_core_note_idle();
+        after_idle = TRUE;
 #endif
     }
     ksched_wake_disarm(&execution_cpu.wake);

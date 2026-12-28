@@ -4,9 +4,9 @@
 
 #include "portab.h"
 
+/* The first native THREAD participates in the fixture before entering user mode. */
+void lwip_core_qualify(void);
 /* Root service runs one batch. TRUE means more packets can run this turn. */
-BOOL lwip_core_run(void);
-/* Called after returning from a real scheduler idle with all tasks blocked. */
-void lwip_core_note_idle(void);
+BOOL lwip_core_run(BOOL after_idle);
 
 #endif

@@ -25,10 +25,11 @@ Execution
 
 The qualification profile builds with NO_SYS=1, LWIP_SOCKET=0 and
 LWIP_NETCONN=0. The native scheduler invokes the sole lwIP executor on its
-supervisor root stack before looking for a runnable THREAD. The executor
-starts after the first actual scheduler idle and asserts its ownership
-in the lwIP core hooks. The IRQ safe point is outside the lwIP callback
-chain. Each batch resumes the ordinary runqueue scan before taking more
+supervisor root stack before looking for a runnable THREAD. The first
+native THREAD blocks before entering user mode to start the fixture. The
+executor asserts its ownership in the lwIP core hooks. The IRQ safe point
+is outside the lwIP callback chain. Each batch resumes the ordinary runqueue
+scan before taking more
 packet work, including during loopback traffic. If there is no runnable
 THREAD and more packet work is queued, root services another batch.
 Otherwise the normal interrupt-idle path handles the next timer tick.
@@ -37,9 +38,12 @@ Wait predicates continue to do readiness tests only.
 sys_now() derives milliseconds from the same 200 Hz monotonic counter as
 Fpoll. lwIP uses the low 32 bits and its modular timeout arithmetic. In
 this profile the initial clock offset makes the scheduled test timeout
-cross the wrap point on every boot. The fixture also observes a real
-idle after arming the timer. The worker drives packet input and
-sys_check_timeouts() with the kernel's existing scheduler.
+cross the wrap point on every boot. The THREAD stays blocked across
+the deadline. The callback must execute on the first worker pass after
+the scheduler returns from idle. The worker then fills the queue and
+processes one batch before making the THREAD runnable. On its own stack
+the THREAD checks that packets from the initial queue remain, then blocks
+again until the worker has drained and shut down.
 
 The one interface is private loopback at 127.0.0.1 and ::1. A fixed queue
 owns at most eight pool-backed packet copies of up to 1500 bytes each.
@@ -71,8 +75,9 @@ Validation
 
 Initialize the pinned submodule with git submodule update --init lib/lwip.
 Set LWIP_CORE_TEST=1 for tools/ci-regression.sh on virt-arm-aspace,
-virt-m68k-aspace or pc-x86_64. The standard native timer CI profiles use
-this switch and require the lwIP pass receipt in their existing run logs.
+virt-m68k-aspace, virt-m68k-aspace-fastcall or pc-x86_64. The standard
+native timer CI profiles use this switch and require the lwIP pass receipt
+in their existing run logs.
 
 The port and upstream objects in the qualification build contribute
 approximately 97 KiB of code and read-only sections on ARM, 95 KiB on

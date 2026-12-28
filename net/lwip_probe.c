@@ -24,7 +24,7 @@ typedef struct {
 static LOOP_PROBE v4, v6;
 static unsigned initial_packets;
 static u32_t start_time;
-static BOOL after_wrap, started_tcp;
+static BOOL after_wrap, started_tcp, interleaved;
 static const char payload[] = "ptOS lwIP loopback";
 
 static void check_payload(const struct pbuf *packet)
@@ -138,6 +138,23 @@ static void probe_deadline(void *arg)
     LWIP_ASSERT("loopback qualification did not finish", FALSE);
 }
 
+void lwip_probe_arm_timers(void)
+{
+    start_time = sys_now();
+    sys_timeout(WRAP_TIMEOUT_MS, probe_timeout, NULL);
+    sys_timeout(TEST_TIMEOUT_MS, probe_deadline, NULL);
+}
+
+BOOL lwip_probe_check_timeouts(BOOL after_idle)
+{
+    BOOL already_wrapped = after_wrap;
+
+    sys_check_timeouts();
+    if (!already_wrapped && after_wrap)
+        LWIP_ASSERT("wrap timeout must run on the first worker pass after scheduler idle", after_idle);
+    return after_wrap;
+}
+
 void lwip_probe_start(struct netif *loop, unsigned queue_limit)
 {
     struct pbuf *pool[PBUF_POOL_SIZE];
@@ -159,9 +176,15 @@ void lwip_probe_start(struct netif *loop, unsigned queue_limit)
     for (i = 0; i < initial_packets; i++)
         LWIP_ASSERT("fill loopback packet queue", udp_send_probe(&v4) == ERR_OK);
     LWIP_ASSERT("reject packet when queue is full", udp_send_probe(&v4) == ERR_MEM);
-    start_time = sys_now();
-    sys_timeout(WRAP_TIMEOUT_MS, probe_timeout, NULL);
-    sys_timeout(TEST_TIMEOUT_MS, probe_deadline, NULL);
+}
+
+void lwip_probe_observe_thread(unsigned queued)
+{
+    /* Run on the resumed THREAD's stack, outside the lwIP owner. Other
+     * protocol work cannot replenish the queue until these UDP packets drain. */
+    LWIP_ASSERT("runnable THREAD must run between packet batches", v4.received &&
+                v4.received < initial_packets && queued == initial_packets - v4.received);
+    interleaved = TRUE;
 }
 
 static void probe_close(LOOP_PROBE *probe)
@@ -174,7 +197,7 @@ static void probe_close(LOOP_PROBE *probe)
     udp_remove(probe->udp);
 }
 
-BOOL lwip_probe_step(BOOL idled)
+BOOL lwip_probe_step(void)
 {
     if (!started_tcp && v4.received == initial_packets) {
         LWIP_ASSERT("packet queue recovers after draining", udp_send_probe(&v6) == ERR_OK);
@@ -182,7 +205,7 @@ BOOL lwip_probe_step(BOOL idled)
         tcp_prepare(&v6);
         started_tcp = TRUE;
     }
-    if (!v4.delivered || !v6.delivered || v6.received != 1 || !after_wrap || !idled)
+    if (!v4.delivered || !v6.delivered || v6.received != 1 || !interleaved)
         return FALSE;
 
     probe_close(&v4);
