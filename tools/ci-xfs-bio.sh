@@ -25,6 +25,8 @@ esac
 out=logs/xfs-bio-$profile
 mkdir -p "$out"
 git show -s --format='source %H%nparents %P' HEAD
+# Make parses dependency files even for distclean. Clear interrupted objects first.
+git clean -qfdx -- obj/
 make distclean >/dev/null
 make "${defconfig}_defconfig"
 CONFIG_= FASTCALL="$fastcall" python3 - <<'PYCONFIG'
