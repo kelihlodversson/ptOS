@@ -58,7 +58,7 @@
 #include "job_control.h"
 #include "../../../lib/pt-libc/include/mint/dreadents.h"
 #include "fpoll_abi.h"
-#include "unix_socket_abi.h"
+#include "socket_abi.h"
 #include "arch/m68k/userentry.h"
 #include "syscall_return.h"
 #include "ksignal_return.h"

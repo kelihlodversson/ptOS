@@ -24,6 +24,37 @@ void local_sockets_run(void);
 #define MAP_SHARED 1L
 #define PROT_READ_WRITE 3L
 
+static void dispatch_errors(void)
+{
+    short file, pair[2] = {-1, -1};
+    PTOS_SOCKADDR_UN other_family = {AF_INET, "wrong family"};
+    LONG wide_pair[2] = {-1, -1};
+    LONG length = sizeof(other_family);
+
+    CHECK(Fsocket(AF_INET, SOCK_STREAM, 0) == -EAFNOSUPPORT);
+    CHECK(trap_1_wlll(GEMDOS_FSOCKET32, AF_INET, SOCK_STREAM, 0) == -EAFNOSUPPORT);
+    CHECK(Fsocketpair(AF_INET, SOCK_STREAM, 0, pair) == -EAFNOSUPPORT);
+    CHECK(pair[0] == -1 && pair[1] == -1);
+    CHECK(trap_1_wllll(GEMDOS_FSOCKETPAIR32, AF_INET, SOCK_STREAM, 0,
+                       (long)wide_pair) == -EAFNOSUPPORT);
+    CHECK(wide_pair[0] == -1 && wide_pair[1] == -1);
+
+    file = Fcreate("C:\\NOTSOCK.TMP", 0);
+    CHECK(file >= 0);
+    CHECK(Fgetsockname(file, &other_family, &length) == -ENOTSOCK);
+    CHECK(trap_1_wlll(GEMDOS_FGETSOCKNAME32, (long)file, (long)&other_family,
+                      (long)&length) == -ENOTSOCK);
+    CHECK(Fclose(file) == 0);
+    CHECK(Fdelete("C:\\NOTSOCK.TMP") == 0);
+
+    file = Fsocket(AF_UNIX, SOCK_STREAM, 0);
+    CHECK(file >= 0);
+    CHECK(Fbind(file, &other_family, sizeof(other_family)) == -EAFNOSUPPORT);
+    CHECK(trap_1_wlll(GEMDOS_FBIND32, (long)file, (long)&other_family,
+                      (long)sizeof(other_family)) == -EAFNOSUPPORT);
+    CHECK(Fclose(file) == 0);
+}
+
 static void stream(void)
 {
     short pair[2];
@@ -439,6 +470,7 @@ static void rights(void)
 void local_sockets_run(void)
 {
     ptest_begin("FreeMiNT local sockets");
+    dispatch_errors();
     stream();
     packets();
     complete_packets();
