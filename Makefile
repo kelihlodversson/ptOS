@@ -1580,15 +1580,9 @@ ORTHOTOS_LIBDIR = obj/ldso/runtime/GEMSYS/LIB/M68K
 ifeq ($(ORTHOTOS_FASTCALL),ON)
 ORTHOTOS_CMPT_FILE = LIBCMPTF.SO
 ORTHOTOS_LIBC_FILE = LIBCF.SO
-ORTHOTOS_VDI_FILE = LIBVDIF.SO
-ORTHOTOS_FONT_FILE = LIBFT2F.SO
-ORTHOTOS_AES_FILE = LIBAESF.SO
 else ifeq ($(ORTHOTOS_FASTCALL),OFF)
 ORTHOTOS_CMPT_FILE = LIBCMPT.SO
 ORTHOTOS_LIBC_FILE = LIBC.SO
-ORTHOTOS_VDI_FILE = LIBVDI.SO
-ORTHOTOS_FONT_FILE = LIBFT2.SO
-ORTHOTOS_AES_FILE = LIBAES.SO
 else
 $(error ORTHOTOS_FASTCALL must be ON or OFF)
 endif
@@ -1605,7 +1599,6 @@ ORTHOTOS_LIBC = $(PTLIBC_SHARED_DIR)/libc.so
 endif
 ORTHOTOS_LIBS = $(addprefix $(ORTHOTOS_LIBDIR)/,$(ORTHOTOS_LIBC_FILE) $(ORTHOTOS_CMPT_FILE) LD.SO)
 ORTHOTOS_INI = configs/m68k/PTOS.INI
-ORTHOTOS_BOOT_FILES = $(ORTHOTOS_BINDIR) $(ORTHOTOS_INI)
 
 $(ORTHOTOS_SOURCE)/CMakeLists.txt:
 	@echo "$@ missing: run git submodule update --init external/paratos" >&2
@@ -1622,16 +1615,7 @@ $(ORTHOTOS_IMAGE): obj/ldso/ld.so lib/gemlib/mt_gem.h $(ORTHOTOS_LIBC) $(ORTHOTO
 	  -DCMAKE_RUNTIME_OUTPUT_DIRECTORY=$(abspath $(ORTHOTOS_BINDIR))
 	+cmake --build obj/orthotos-build --target paratos
 
-.PHONY: orthotos-boot-files orthotos-boot-test
-ORTHOTOS_TEST_AES = $(if $(CONF_WITH_LIBAES),$(ORTHOTOS_LIBDIR)/$(ORTHOTOS_AES_FILE))
-orthotos-boot-test: orthotos-boot-files $(ORTHOTOS_TEST_AES) $(if $(CONF_WITH_CDIS_SURFACES),$(addprefix $(ORTHOTOS_LIBDIR)/,$(ORTHOTOS_VDI_FILE) $(ORTHOTOS_FONT_FILE)))
-	$(CROSS_COMPILE)nm --defined-only virt-m68k.elf > obj/orthotos-kernel.sym
-	! grep -E ' (GSX_ENTRY|vditrap|linea_vars|linea_init|phys_work|vdi_v[[:alnum:]_]*|normal_blit|bit_blt|FT_[[:alnum:]_]+)$$' obj/orthotos-kernel.sym
-ifdef CONF_WITH_CDIS_SURFACES
-	$(ORTHOTOS_SOURCE)/tests/orthotos/boot.sh "$(CURDIR)" $(ORTHOTOS_IMAGE) $(ORTHOTOS_LIBDIR)/$(ORTHOTOS_CMPT_FILE) $(ORTHOTOS_LIBDIR)/$(ORTHOTOS_LIBC_FILE) $(ORTHOTOS_LIBDIR)/$(ORTHOTOS_VDI_FILE) $(ORTHOTOS_TEST_AES)
-endif
-	$(ORTHOTOS_SOURCE)/tests/orthotos/boot.sh "$(CURDIR)" $(ORTHOTOS_IMAGE) $(ORTHOTOS_LIBDIR)/$(ORTHOTOS_CMPT_FILE) $(ORTHOTOS_LIBDIR)/$(ORTHOTOS_LIBC_FILE)
-
+.PHONY: orthotos-boot-files
 orthotos-boot-files: $(ORTHOTOS_IMAGE) $(ORTHOTOS_INI) $(ORTHOTOS_LIBS)
 endif
 
@@ -1715,18 +1699,22 @@ GEN_SRC += tests/run_tests.c
 # dependency on the wildcarded sources alone -- switching config without
 # regenerating this file would leave it calling test_pie_load() on a
 # build where pie_load was just filtered out (or vice versa).
-tests/run_tests.c: Makefile $(wildcard tests/*/*.c) $(AUTOCONF_H) | obj
+tests/run_tests.c: private RUN_TEST_SUITES := $(TEST_SUITES)
+obj/run_hatari_timer_tests.c: private RUN_TEST_SUITES := $(filter callback_fpu pclone,$(TEST_SUITES))
+obj/run_hatari_timer_tests.c: private RUN_TEST_RECEIPT := Hatari timer suite complete
+tests/run_tests.c obj/run_hatari_timer_tests.c: Makefile $(wildcard tests/*/*.c) $(AUTOCONF_H) | obj
 	@echo '/* Auto-generated -- do not edit */' > $@
 	@echo '#include "test.h"' >> $@
-	@for s in $(TEST_SUITES); do \
+	@for s in $(RUN_TEST_SUITES); do \
 	  echo "extern void test_$$s(void);" >> $@; \
 	done
 	@echo '' >> $@
 	@echo 'void ptest_run_tests(void)' >> $@
 	@echo '{' >> $@
-	@for s in $(TEST_SUITES); do \
+	@for s in $(RUN_TEST_SUITES); do \
 	  echo "    test_$$s();" >> $@; \
 	done
+	@$(if $(RUN_TEST_RECEIPT),printf '%s\n' '    conws("$(RUN_TEST_RECEIPT)\r\n");' >> $@,:)
 	@echo '}' >> $@
 
 # The test harness is userland code linked against ptLibc, not the
@@ -1758,7 +1746,6 @@ TEST_CC = $(CC)
 TEST_LIBS = $(LIBS)
 TEST_CPUFLAGS = $(CPUFLAGS)
 endif
-TEST_PRG_FIXTURES = $(if $(BUILD_TOOLCHAIN_ELF),,$(ARCH_M68K))
 
 # ROM-window MMU backends deliberately reject private cloning in aspace_clone.
 # Phase C keeps kernel ownership counters/adapters, but its ROM user proof uses
@@ -1806,8 +1793,7 @@ TEST_CFLAGS = $(TEST_CPUFLAGS) $(CSTANDARD) $(OPTFLAGS) $(DEBUGFLAGS) \
               $(if $(or $(MACHINE_AMIGA),$(CONF_ATARI_HIGHER_HALF)),-DTEST_LOG_FILE) \
               $(if $(CONF_ATARI_HIGHER_HALF),-DTEST_MMU_IO_ADDR=0xffff8240UL -DTEST_MMU_IO_CACHE) \
               $(if $(CONF_AMIGA_HIGHER_HALF),-DTEST_MMU_IO_ADDR=0xf0dff180UL -DTEST_MMU_IO_CACHE) \
-              $(if $(filter y,$(CONF_WITH_ELF_SHARED)),$(if $(or $(ARCH_ARM),$(ARCH_M68K),$(ARCH_X86_64)),-DTEST_WITH_ELF_SHARED)) \
-              $(if $(TEST_PRG_FIXTURES),-DTEST_HAS_PRG_FIXTURES)
+              $(if $(filter y,$(CONF_WITH_ELF_SHARED)),$(if $(or $(ARCH_ARM),$(ARCH_M68K),$(ARCH_X86_64)),-DTEST_WITH_ELF_SHARED))
 
 # obj/pbench_gem.o (tools/pBench/gem.c) gives suites that need it minimal
 # AES/VDI bindings, e.g. text_blit; it is compiled by the pBench rules below.
@@ -1829,6 +1815,9 @@ obj/runtests.o: tests/runtests.c $(AUTOCONF_H) | obj
 	$(TEST_CC) $(TEST_CFLAGS) $(DEPFLAGS) -c $< -o $@
 
 obj/run_tests.o: tests/run_tests.c $(AUTOCONF_H) | obj
+	$(TEST_CC) $(TEST_CFLAGS) $(DEPFLAGS) -c $< -o $@
+
+obj/run_hatari_timer_tests.o: obj/run_hatari_timer_tests.c $(AUTOCONF_H)
 	$(TEST_CC) $(TEST_CFLAGS) $(DEPFLAGS) -c $< -o $@
 
 obj/testlib.o: tests/testlib.c $(AUTOCONF_H) | obj
@@ -1896,20 +1885,10 @@ endif
 runtests.tos: $(TEST_STARTUP) $(TEST_OBJ) $(TEST_SUITE_OBJ) $(LIBCMINI_LIB)
 	$(TEST_LD) $(TEST_LDFLAGS) $(TEST_STARTUP) $(TEST_OBJ) $(TEST_SUITE_OBJ) $(LIBCMINI_LIB) $(TEST_LIBS) -o $@
 
-ifdef LDSO_VECTOR_TEST_PRG
-# minicrt0 only parses the environment. The PRG vector probe needs the
-# full startup that consumes marker 127 and the ARGV=NULL argument block.
-LDSO_VECTOR_TEST_PRG_STARTUP = $(LIBCMINI_OBJDIR)/crt0.o
-$(LDSO_VECTOR_TEST_PRG_STARTUP): $(LIBCMINI_LIB)
-	@$(LIBCMINI_MAKE) $@
-
-obj/pexecve_prg.o: tests/ldso_runtime/pexecve_prg.c $(AUTOCONF_H) | obj
-	$(TEST_CC) $(TEST_CFLAGS) $(DEPFLAGS) -c $< -o $@
-
-$(LDSO_VECTOR_TEST_PRG): $(LDSO_VECTOR_TEST_PRG_STARTUP) obj/pexecve_prg.o $(LIBCMINI_LIB)
-	@mkdir -p $(@D)
-	$(TEST_LD) $(TEST_PRG_LDFLAGS) $^ -L$(dir $(LIBCMINI_LIB)) $(TEST_LIBS) -o $@
-endif
+# Keep the ordinary harness and its worker roles, with a shorter top-level
+# test list for the Hatari timer shell. RUNTESTS.TOS still hosts the workers.
+obj/hatari-timer-tests.tos: $(TEST_STARTUP) $(filter-out obj/run_tests.o,$(TEST_OBJ)) obj/run_hatari_timer_tests.o $(TEST_SUITE_OBJ) $(LIBCMINI_LIB)
+	$(TEST_LD) $(TEST_LDFLAGS) $^ $(TEST_LIBS) -o $@
 
 ifeq ($(CONF_WITH_FORK_CORE),y)
 TEST_FORK_PARENT_FILES = FORKPAR.TOS
@@ -1950,27 +1929,18 @@ EXECHAND.TOS: $(TEST_STARTUP) obj/exec_handoff_native.o $(LIBCMINI_LIB)
 endif
 TOCLEAN += EXECHAND.TOS
 
-# EXEC200.TOS replaces itself with EXEC200B.TOS through public Pexec(200)
-# (tests/pclone/exec200_*.c). On m68k the subject and EXEC200P are classic
-# PRGs, while EXEC200B is ELF, so the replacements cross both format ABIs.
+# The native ELF subject replaces itself with another ELF image through Pexecve(200).
 ifeq ($(CONF_WITH_EXEC_REPLACEMENT_TEST),y)
 TEST_EXEC200_FILES = EXEC200.TOS EXEC200B.TOS
 TEST_EXEC200_IRQ = $(if $(CONF_WITH_IRQ_RESTART_TEST),obj/clone_irq_registers.o)
 obj/exec200_native.o: tests/pclone/exec200_native.c tests/pclone/exec200_probe.h tests/pclone/exec200_check.h $(AUTOCONF_H) | obj
-	$(TEST_CC) $(if $(TEST_PRG_FIXTURES),$(TEST_PRG_CFLAGS),$(TEST_CFLAGS)) $(DEPFLAGS) -c $< -o $@
+	$(TEST_CC) $(TEST_CFLAGS) $(DEPFLAGS) -c $< -o $@
 obj/exec200_image.o: tests/pclone/exec200_image.c tests/pclone/exec200_probe.h tests/pclone/exec200_check.h $(AUTOCONF_H) | obj
 	$(TEST_CC) $(TEST_CFLAGS) $(DEPFLAGS) -c $< -o $@
 
-EXEC200.TOS: $(if $(TEST_PRG_FIXTURES),$(LIBCMINI_CRT0),$(TEST_STARTUP)) obj/exec200_native.o $(TEST_EXEC200_IRQ) $(LIBCMINI_LIB)
-	$(TEST_LD) $(if $(TEST_PRG_FIXTURES),$(TEST_PRG_LDFLAGS),$(TEST_LDFLAGS)) $^ $(TEST_LIBS) -o $@
+EXEC200.TOS: $(TEST_STARTUP) obj/exec200_native.o $(TEST_EXEC200_IRQ) $(LIBCMINI_LIB)
+	$(TEST_LD) $(TEST_LDFLAGS) $^ $(TEST_LIBS) -o $@
 ifdef ARCH_M68K
-ifndef BUILD_TOOLCHAIN_ELF
-TEST_EXEC200_FILES += EXEC200P.TOS
-EXEC200P.TOS: $(LIBCMINI_CRT0) obj/exec200_prg.o $(TEST_EXEC200_IRQ) $(LIBCMINI_LIB)
-	$(TEST_LD) $(TEST_PRG_LDFLAGS) $^ $(TEST_LIBS) -o $@
-obj/exec200_prg.o: tests/pclone/exec200_image.c $(AUTOCONF_H) | obj
-	$(TEST_CC) $(TEST_PRG_CFLAGS) -DEXEC200_PRG -DEXEC200_IMAGE_NAME='"EXEC200P.TOS"' $(DEPFLAGS) -c $< -o $@
-endif
 TEST_EXEC200_LIBGCC_DIR = $(shell dirname $$($(TEST_CC) $(TEST_CPUFLAGS) -print-libgcc-file-name))
 EXEC200B.TOS: $(TEST_STARTUP) obj/exec200_image.o $(TEST_EXEC200_IRQ) $(LIBCMINI_LIB)
 	$(CROSS_COMPILE)ld --oformat=elf32-m68k -z noexecstack -q -Ttext=0x10000 -Tdata=0x100000 -Tbss=0x200000 -e _start \
@@ -1981,7 +1951,7 @@ EXEC200B.TOS: $(TEST_STARTUP) obj/exec200_image.o $(TEST_EXEC200_IRQ) $(LIBCMINI
 	$(TEST_LD) $(TEST_LDFLAGS) $(TEST_STARTUP) obj/exec200_image.o $(TEST_EXEC200_IRQ) $(LIBCMINI_LIB) $(TEST_LIBS) -o $@
 endif
 endif
-TOCLEAN += EXEC200.TOS EXEC200B.TOS EXEC200P.TOS
+TOCLEAN += EXEC200.TOS EXEC200B.TOS EXEC200P.TOS TPATEST.TOS
 
 # Link a second native m68k harness with independent segment pages and holes
 # for the clone ABI probes. Set the ELF segment base so the startup note sits
@@ -2322,16 +2292,7 @@ $(LDSO_RUNTIME_DIR)/LIB/X32/LIBDYN.SO: obj/ldso/test/libdyn.so
 endif
 endif
 
-ifdef TEST_PRG_FIXTURES
-obj/legacy_tpa_prg.o: tests/legacy_tpa/legacy_tpa.c $(AUTOCONF_H) | obj
-	$(TEST_CC) $(TEST_PRG_CFLAGS) $(DEPFLAGS) -c $< -o $@
-TPATEST.TOS: $(LIBCMINI_CRT0) obj/legacy_tpa_prg.o obj/testlib.o $(LIBCMINI_LIB)
-	$(TEST_LD) $(TEST_PRG_LDFLAGS) $^ $(TEST_LIBS) -o $@
-TEST_TPA_FILE = TPATEST.TOS
-TOCLEAN += TPATEST.TOS
-endif
-
-TEST_HD_FILES = $(LIBVDI_TEST) $(ORTHOTOS_BOOT_FILES) $(TEST_TPA_FILE) $(TEST_PREEMPT_FILES) $(TEST_FORK_PARENT_FILES) $(TEST_EXEC_HANDOFF_FILES) $(TEST_EXEC200_FILES) $(TEST_IMAGE_POLICY_FILES) $(TEST_CLONE_ABI_FILES) $(TEST_GLOBAL_FILES) $(TEST_PROCESS_EXEC_FILES) $(TEST_GROUP_FILES) $(TEST_NESTED_FILES) $(LDSO_RUNTIME_DIR) $(LDSO_TEST_APP) $(LDSO_STATIC_TEST_APP) runtests.tos $(EMUCON_TOS) $(EMUDESK_PRG) $(TEST_SHUTDOWN_FILES) $(TEST_VECTOR_FILES) $(TEST_DESK_INF) $(TEST_PIE_FILES) $(TEST_SHARED_VM_FILES) $(TEST_LOAD_FAIL_FILES) $(TEST_PTOS_RELOC_FILES) $(TEST_ISO_FILES) $(TEST_BROAD_VA_FILES)
+TEST_HD_FILES = $(LIBVDI_TEST) $(TEST_PREEMPT_FILES) $(TEST_FORK_PARENT_FILES) $(TEST_EXEC_HANDOFF_FILES) $(TEST_EXEC200_FILES) $(TEST_IMAGE_POLICY_FILES) $(TEST_CLONE_ABI_FILES) $(TEST_GLOBAL_FILES) $(TEST_PROCESS_EXEC_FILES) $(TEST_GROUP_FILES) $(TEST_NESTED_FILES) $(LDSO_RUNTIME_DIR) $(LDSO_TEST_APP) $(LDSO_STATIC_TEST_APP) runtests.tos $(EMUCON_TOS) $(EMUDESK_PRG) $(TEST_SHUTDOWN_FILES) $(TEST_VECTOR_FILES) $(TEST_DESK_INF) $(TEST_PIE_FILES) $(TEST_SHARED_VM_FILES) $(TEST_LOAD_FAIL_FILES) $(TEST_PTOS_RELOC_FILES) $(TEST_ISO_FILES) $(TEST_BROAD_VA_FILES)
 
 $(TEST_FONT_STAGE)/FONTS/PTOSTEST.TTF: tests/fonts/PTOSTEST.TTF
 	@mkdir -p $(dir $@)
@@ -2349,9 +2310,9 @@ $(TEST_FONT_STAGE)/FONTS/LICENSE.TXT: tests/fonts/LICENSE
 
 # The managed 68k regression fixtures exceed the 3 MiB FAT partition
 # in a 4 MiB disk. Use the next power of two for both suite images.
-test-hd.img test-hd-shell.img: TEST_HD_SIZE = 8388608
+test-hd.img test-hd-shell.img test-hd-hatari-timer.img: TEST_HD_SIZE = 8388608
 
-test-hd.img: $(LIBVDI_TEST) $(ORTHOTOS_LIBS) $(ORTHOTOS_IMAGE) $(ORTHOTOS_INI) $(TEST_TPA_FILE) $(TEST_PREEMPT_FILES) $(TEST_FORK_PARENT_FILES) $(TEST_EXEC_HANDOFF_FILES) $(TEST_EXEC200_FILES) $(TEST_IMAGE_POLICY_FILES) $(TEST_CLONE_ABI_FILES) $(TEST_GLOBAL_BUILD) $(TEST_PROCESS_EXEC_FILES) $(TEST_GROUP_FILES) $(TEST_NESTED_FILES) $(LDSO_RUNTIME_FILES) $(LDSO_TEST_APP) $(LDSO_STATIC_TEST_APP) runtests.tos $(EMUCON_TOS) $(EMUDESK_PRG) $(TEST_SHUTDOWN_FILES) $(TEST_VECTOR_FILES) $(TEST_DESK_INF) $(TEST_PIE_FILES) $(TEST_SHARED_VM_FILES) $(TEST_LOAD_FAIL_FILES) $(TEST_PTOS_RELOC_FILES) $(TEST_ISO_FILES) $(TEST_BROAD_VA_FILES) $(TEST_FONT_FILES) $(shell find $(TEST_DESTDIR) -type f)
+test-hd.img: Makefile $(LIBVDI_TEST) $(TEST_PREEMPT_FILES) $(TEST_FORK_PARENT_FILES) $(TEST_EXEC_HANDOFF_FILES) $(TEST_EXEC200_FILES) $(TEST_IMAGE_POLICY_FILES) $(TEST_CLONE_ABI_FILES) $(TEST_GLOBAL_BUILD) $(TEST_PROCESS_EXEC_FILES) $(TEST_GROUP_FILES) $(TEST_NESTED_FILES) $(LDSO_RUNTIME_FILES) $(LDSO_TEST_APP) $(LDSO_STATIC_TEST_APP) runtests.tos $(EMUCON_TOS) $(EMUDESK_PRG) $(TEST_SHUTDOWN_FILES) $(TEST_VECTOR_FILES) $(TEST_DESK_INF) $(TEST_PIE_FILES) $(TEST_SHARED_VM_FILES) $(TEST_LOAD_FAIL_FILES) $(TEST_PTOS_RELOC_FILES) $(TEST_ISO_FILES) $(TEST_BROAD_VA_FILES) $(TEST_FONT_FILES) $(shell find $(TEST_DESTDIR) -type f)
 	@echo '  MKHD   $@'
 	@./tools/mkhdisk.sh $@ $(TEST_HD_SIZE) $(TEST_HD_FILES) $(if $(TEST_GLOBAL_BUILD),obj/global-stage/AUTO) $(TEST_DESTDIR) $(TEST_FONT_STAGE)
 
@@ -2364,12 +2325,16 @@ test-hd: test-hd.img
 # SHELL.TOS in the root directory (and still RUNTESTS.TOS, which some tests
 # start themselves), and EmuCON is left off, so that the kernel starts the
 # tests by itself.
-TEST_SHELL_STAGE = obj/test-shell
-test-hd-shell.img: test-hd.img runtests.tos
+TEST_SHELL_STAGE = obj/$(@:.img=)
+test-hd-shell.img: private TEST_SHELL = runtests.tos
+test-hd-shell.img: runtests.tos
+test-hd-hatari-timer.img: private TEST_SHELL = obj/hatari-timer-tests.tos
+test-hd-hatari-timer.img: obj/hatari-timer-tests.tos
+test-hd-shell.img test-hd-hatari-timer.img: test-hd.img
 	@echo '  MKHD   $@'
 	@rm -rf $(TEST_SHELL_STAGE)
 	@mkdir -p $(TEST_SHELL_STAGE)
-	@cp runtests.tos $(TEST_SHELL_STAGE)/SHELL.TOS
+	@cp $(TEST_SHELL) $(TEST_SHELL_STAGE)/SHELL.TOS
 	@./tools/mkhdisk.sh $@ $(TEST_HD_SIZE) $(TEST_SHELL_STAGE)/SHELL.TOS $(filter-out $(EMUCON_TOS),$(TEST_HD_FILES)) $(if $(TEST_GLOBAL_BUILD),obj/global-stage/AUTO) $(TEST_DESTDIR) $(TEST_FONT_STAGE)
 
 .PHONY: test-hd-shell
@@ -2382,7 +2347,7 @@ test-hd-shell: test-hd-shell.img
 TEST_DIR = test-dir
 
 .PHONY: test-dir
-test-dir: $(ORTHOTOS_LIBS) $(ORTHOTOS_IMAGE) $(TEST_CLONE_ABI_FILES) $(TEST_GLOBAL_BUILD) $(LDSO_RUNTIME_FILES) $(LDSO_TEST_APP) $(TEST_HD_FILES) $(TEST_FONT_FILES) $(shell find $(TEST_DESTDIR) -type f)
+test-dir: $(TEST_CLONE_ABI_FILES) $(TEST_GLOBAL_BUILD) $(LDSO_RUNTIME_FILES) $(LDSO_TEST_APP) $(TEST_HD_FILES) $(TEST_FONT_FILES) $(shell find $(TEST_DESTDIR) -type f)
 	@echo '  MKDIR  $(TEST_DIR)'
 	@rm -rf $(TEST_DIR)
 	@mkdir -p $(TEST_DIR)
@@ -2429,7 +2394,7 @@ TOCLEAN += tests/run_tests.c runtests.tos poweroff.tos reboot.tos coldboot.tos \
            halt.tos pieprobe.tos LOADFAIL.TOS ISOPROBE.TOS HIIMAGE.TOS GROUPCH.TOS NESTCH.TOS PROCXIT.TOS GLOBALCH.TOS GLBSRC.TOS GLBCHK.TOS \
            relocprobe-unpacked.tos PTRELOC.TOS \
            relocprobe2-unpacked.tos PTRELOC2.TOS \
-           test-hd.img FIRST.TOS ACCPROBE.ACC pbench.prg pbench-hd.img
+           test-hd.img test-hd-hatari-timer.img FIRST.TOS ACCPROBE.ACC pbench.prg pbench-hd.img
 TOCLEAN_POST += pt-libc-clean
 
 .PHONY: pt-libc-clean

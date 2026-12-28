@@ -15,6 +15,8 @@ needs lives in `util/` and `include/`.
 
 ## Workflow
 
+Follow the CI and regression-test rules in [AGENTS.md](AGENTS.md).
+
 Every change starts from a GitHub issue. If none exists for the work, create
 it first.
 

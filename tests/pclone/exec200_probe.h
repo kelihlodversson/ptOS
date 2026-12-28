@@ -26,9 +26,4 @@ static __attribute__((unused)) long exec200_probe(const void *args, unsigned lon
     return trap_1_wll(GEMDOS_PCLONE, (long)args, (long)tag);
 #endif
 }
-/* Pexec(200, path, tail, env), whatever the library's own mode checks. */
-static __attribute__((unused)) long exec200_call(const char *path, const char *tail, const char *env)
-{
-    return Pexec(200, path, tail, env);
-}
 #endif

@@ -35,7 +35,7 @@ with tempfile.TemporaryDirectory(prefix='ptos-tt-evidence-') as directory:
                  '--require-native-preemption', '--halt', '0x80001000',
                  '--panic', '0x80002000']
 
-    def check(payload, code, expected, raw='', stale=False):
+    def check(payload, code, expected, raw='', stale=False, extra=()):
         state = {'log': passed, 'cleared': False}
 
         def clear(_):
@@ -61,7 +61,7 @@ with tempfile.TemporaryDirectory(prefix='ptos-tt-evidence-') as directory:
             def kill(self):
                 self.returncode = -9
 
-        with patch.object(sys, 'argv', arguments), \
+        with patch.object(sys, 'argv', arguments + list(extra)), \
              patch.object(runner, 'clear_test_log', clear), \
              patch.object(runner, 'read_test_log', lambda _: state['log']), \
              patch.object(runner.subprocess, 'Popen', Child), \
@@ -80,5 +80,17 @@ with tempfile.TemporaryDirectory(prefix='ptos-tt-evidence-') as directory:
     check(passed, runner.HALT_EXIT, 1, raw='Panic: final retirement failed\n')
     check(passed.replace(summary, ''), runner.HALT_EXIT, 1)
     check(passed.replace('0 failed', '1 failed'), runner.HALT_EXIT, 1)
+
+    focused = ('--timer-suite', 'focused', '--require-callback-fpu')
+    focused_receipt = 'Hatari timer suite complete\n'
+    callback = '  m68k typed callback FPU preservation... PASS\n'
+    focused_log = callback + focused_receipt + passed
+    check(focused_log, runner.HALT_EXIT, 0, extra=focused)
+    check(callback + passed, runner.HALT_EXIT, 1, raw=focused_receipt, extra=focused)
+    check(focused_receipt + passed, runner.HALT_EXIT, 1, extra=focused)
+    check(focused_log.replace('preservation... PASS', 'preservation... SKIP'),
+          runner.HALT_EXIT, 1, extra=focused)
+    check(focused_log, runner.HALT_EXIT, 1, extra=('--timer-suite', 'full'))
+    check(passed, runner.HALT_EXIT, 0, extra=('--timer-suite', 'full'))
 
 print('TT timer evidence: fresh log, exact halt ACK, missing verdicts, crashes and final panics: PASS (host I/O model)')

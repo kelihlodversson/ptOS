@@ -1,6 +1,6 @@
 # The configurations of configs/ and the build.yml job each is built in
-# (name, then group).  A group is one job that builds its configurations one
-# after the other (tools/ci-group.sh), shown as "build GROUP" in the checks;
+# (name, then group).  A group builds its configurations one after the other
+# (tools/ci-group.sh). A runner job can build more than one group;
 # the x86-* ones also boot or run what they built under QEMU.
 #
 # Every configuration has to be listed once: the "All builds" job fails
@@ -24,9 +24,9 @@ falcon-login                             m68k-atari
 virt-m68k-aspace                         m68k-other
 virt-m68k-desktop                        m68k-other
 virt-m68k-login                          m68k-other
-pc-x86_64                                x86-boot-a
-pc-x86_64-callbacks                      x86-boot-b
+pc-x86_64                                x86-boot
+pc-x86_64-callbacks                      x86-boot
 pc-x86_64-desktop                        x86-desktop
-pc-x86_64-eager                          x86-boot-b
-pc-x86_64-login                          x86-boot-b
+pc-x86_64-eager                          x86-boot
+pc-x86_64-login                          x86-boot
 pc-x86_64-desktop-tests                  x86-desktop

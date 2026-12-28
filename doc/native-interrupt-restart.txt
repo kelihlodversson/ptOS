@@ -251,11 +251,12 @@ normally. Arbitrary kernel/callback/nested frames never gain restart authority.
 
 Dedicated B2 qualification (#1025)
 ----------------------------------
-Build runs a distinct hardware IRQ restart matrix with IRQ_RESTART_TEST=1 and
-automatic timer preemption active. The QEMU lanes cover x32 FAT, Cortex-A7
-virt-arm FAT/PFS and 68040 virt-m68k FAT/PFS. Each checks that the B2 probe
-is built, records checkout and parent SHAs, and publishes the run log and
-configuration. Ordinary timer coverage also runs independently.
+The native QEMU timer jobs run a distinct hardware IRQ restart build and
+boot with IRQ_RESTART_TEST=1 and automatic timer preemption active. They
+cover pc-x86_64, Cortex-A7 virt-arm-aspace and 68040 virt-m68k-aspace,
+each using the XFS regression profile. Each checks that the B2 probe is
+built, records checkout and parent SHAs, and publishes the B2 run log
+and effective configuration separately from the other timer profiles.
 
 The start/end symbols delimit only the assembly loop where the register
 patterns are live. A return during setup or comparison cannot earn credit.
@@ -294,7 +295,13 @@ Synthetic frames and these owner/CPU models are kept distinct from the
 native register and scheduler evidence.
 
 The pinned Hatari and Amiberry lanes run these IRQ proofs in ELF loader
-roots with ordinary shared PROCESS/THREAD peers. The 040 stack ABI uses full format-0 RTE and requires
+roots with ordinary shared PROCESS/THREAD peers. The Hatari matrix runs
+in scheduled and manually dispatched Build qualification. The Amiberry
+B2 matrix runs on matching pushes, weekly, and on manual dispatch.
+PRs exercise production timer preemption on Falcon and TT and retain
+the native QEMU B2 matrix. Amiberry PRs selected by the path filter also
+exercise production timer preemption for each supported CPU and ABI pair.
+The 040 stack ABI uses full format-0 RTE and requires
 nonzero FPIAR in the actual B2 pattern. The 030/68882, 060/FPU060 and 040
 fastcall profiles require capture and ordinary return in the same refused
 attempt. Hatari requires a fresh disk log and the matching ROM's halt and

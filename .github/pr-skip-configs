@@ -5,7 +5,7 @@
 # One name per line, then why it is not needed on a pull request.  A name is
 # a file configs/NAME_defconfig.  Lines starting with # are comments.
 
-virt-m68k-aspace         the regression job (virt-m68k-aspace) builds it, with the warning check
-virt-arm-aspace          the regression job (virt-arm-aspace) builds it, with the warning check
+virt-m68k-aspace         the native virt-m68k job builds it, with the warning check
+virt-arm-aspace          the native virt-arm job builds it, with the warning check
 rpi2-aspace              the regression job (raspi2b-aspace) builds it, with the warning check
-pc-x86_64-desktop        the regression job (pc-x86_64) builds it, with the warning check
+pc-x86_64-desktop        the native pc-x86_64 job builds it, with the warning check

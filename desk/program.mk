@@ -60,8 +60,3 @@ $(DESK_PRG): $(PTLIBC_CRT) obj/libaes/string_helpers.o $(DESK_OBJ) $(DESK_VDI_DE
 obj/desk/NATIVES.ACC: $(PTLIBC_CRT) tests/native_desktop/accessory.c tests/x32_desktop/window_paint.h include/libaes_fnts.h $(LIBAES_BINDINGS) obj/libaes/libaes.so $(PTLIBC_SHARED_DIR)/libc.so $(AUTOCONF_H) | $(DESK_OBJDIR)
 	$(LDSO_CC) $(LDSO_APP_LDFLAGS) $(LDSO_CLIENT_CFLAGS) -Ilib/gemlib/ptos -Iinclude -Iobj \
 	  -o $@ $(filter %.c %.o %.a,$^) -Lobj/libaes -laes $(PTLIBC_LINK)
-
-ifeq ($(ARCH_M68K),y)
-obj/desk/CLASSIC.ACC: tests/native_desktop/legacy_accessory.S | $(DESK_OBJDIR)
-	$(LDSO_CC) -m68000 -nostdlib -no-pie -Wl,-m,m68kmintelf,-e,_start,--build-id=none -o $@ $<
-endif

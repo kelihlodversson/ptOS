@@ -297,7 +297,7 @@ x32 with libaes | Shared GEM applications over CUIS | `tests/cuis/gem.c`, combin
 x32 external desktop | Resident desktop, accessories and applications | `tests/x32_desktop/run.py`
 ARM/m68k console-first | External ELF EmuCON | Architecture boot and regression CI
 ARM/m68k external desktop | Resident desktop, native accessory and keyboard routing | `tools/test-native-desktop.py`
-Classic m68k PRG | OrthoTOS AES and VDI fallback | `make orthotos-boot-test` with standard and fastcall runtime
+Classic m68k PRG | OrthoTOS AES and VDI fallback | ParaTOS CI with standard and fastcall runtime
 
 RCS integration is merged in kelihlodversson/rcs#40, with libcmini#24 fixing
 x32 cookie lookup. Its GUI test uses normal GEMlib headers and the shared CRT,
