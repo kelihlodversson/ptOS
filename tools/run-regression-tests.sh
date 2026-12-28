@@ -723,6 +723,11 @@ if grep -q '^#define CONF_WITH_LWIP_LOOPBACK_TEST 1' "$top/obj/autoconf.h"; then
     else
         record 'native lwIP loopback' FAIL 'configured root-worker probe did not complete'
     fi
+    if grep -aqF 'native lwIP bounded command queue: PASS' "$suite_log"; then
+        record 'native lwIP command queue' PASS
+    else
+        record 'native lwIP command queue' FAIL 'configured command probe did not complete'
+    fi
 fi
 
 # A configured image-policy probe must execute in the native kernel suite.

@@ -61,16 +61,43 @@ closes its PCBs, drains packets, removes its interface and checks that
 the transport and packet storage was released. lwIP's static pools live
 in the kernel image for the lifetime of the test boot.
 
+Commands
+--------
+
+Native kernel tasks submit commands with copied scalar arguments and
+receive single-owner 64-bit tickets. Eight slots bound pending work and
+uncollected results together. A ninth submission returns EAGAIN. Each
+admission receives a new ticket, even when reusing a slot. No user address is retained by the
+queue. Allocation, checked user copies and any later socket-description
+pins belong to the calling kernel service.
+
+The root worker executes up to two pending commands in FIFO order before
+servicing its packet batch and scanning the runqueue. Command callbacks
+run in the existing lwIP owner context. The caller collects a result or
+waits with the scheduler's observed wake sequence. A wait predicate
+only checks whether its ticket has completed. Task-side calls use local
+IRQ exclusion and the worker runs masked. This design assumes the current
+single-CPU scheduler.
+
+Discarding a pending ticket removes its work. A discarded completed
+ticket releases its result. On close, the worker stops admitting commands
+and completes any remaining queued tickets with EACCDN. It drains packet
+work before removing the interface. The fixture checks the queue limit,
+argument copies, FIFO order, ticket reuse, progress after two commands,
+and completion on close. It submits its IPv6 UDP send through the queue
+and publishes a separate command test receipt in the same boot.
+
 Admission and follow-up
 -----------------------
 
 CONF_WITH_LWIP_LOOPBACK_TEST defaults off and is selectable for virt ARM,
 virt m68k and the x86-64 kernel. The fixed random seed is part of this
 isolated test fixture. It has no hardware interface, route to an external
-network or user socket registration. The production command queue and
-driver start/stop integration require real socket and XIF consumers.
-The production protocol RNG and external admission depend on the trusted
-kernel CSPRNG (#1226) and entropy provider. #1221 owns BSD socket and
+network or user socket registration. The command queue is exercised in
+this profile. Socket and XIF consumers will connect it to the production
+startup and shutdown path. The production protocol RNG and external
+admission depend on the trusted kernel CSPRNG (#1226) and entropy provider.
+#1221 owns BSD socket and
 XFS integration. #1224 owns external-traffic qualification and security
 policy.
 
