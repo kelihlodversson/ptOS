@@ -3,7 +3,6 @@
 
 #include "unix_socket_abi.h"
 
-LONG unix_socket_call(WORD fn, const ULONG args[6], LONG max_fd);
 typedef void (*UNIX_MAILBOX_CONSUMED)(ULONG endpoint, UWORD provenance, ULONG tag,
                                       ULONG part, ULONG bytes);
 LONG unix_socket_mailbox_open(ULONG endpoint, UWORD sender, LONG (*prepare)(ULONG endpoint),
