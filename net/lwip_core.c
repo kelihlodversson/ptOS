@@ -22,10 +22,27 @@ static struct pbuf *packets[LOOP_QUEUE_LIMIT];
 static unsigned head, queued;
 static u32_t clock_offset, random_state = LOOP_TEST_SEED;
 static enum {
-    CORE_WAIT_THREAD, CORE_STARTING, CORE_TEST_TIMER, CORE_TEST_PACKETS,
+    CORE_UNARMED, CORE_ARMED, CORE_STARTING, CORE_TEST_TIMER, CORE_TEST_PACKETS,
     CORE_DRAINING, CORE_STOPPED
 } core_state;
 static BOOL in_worker, first_batch_done;
+
+void lwip_core_arm(void)
+{
+    if (core_state != CORE_UNARMED || ksched_active() || ksched_dispatching())
+        panic("lwIP: qualification requires a fresh synchronous launch");
+    core_state = CORE_ARMED;
+}
+
+BOOL lwip_core_armed(void)
+{
+    return core_state == CORE_ARMED;
+}
+
+BOOL lwip_core_qualified(void)
+{
+    return core_state == CORE_STOPPED;
+}
 
 void ptos_lwip_assert_core(void)
 {
@@ -129,7 +146,7 @@ static void core_start(void)
 
 BOOL lwip_core_active(void)
 {
-    return core_state != CORE_WAIT_THREAD && core_state != CORE_STOPPED;
+    return core_state >= CORE_STARTING && core_state < CORE_STOPPED;
 }
 
 BOOL lwip_core_run(BOOL after_idle)
@@ -184,13 +201,13 @@ static BOOL probe_batch_ready(void *unused)
 static BOOL probe_stopped(void *unused)
 {
     UNUSED(unused);
-    return core_state == CORE_STOPPED;
+    return lwip_core_qualified();
 }
 
 void lwip_core_qualify(void)
 {
-    if (core_state != CORE_WAIT_THREAD)
-        return;
+    if (!lwip_core_armed())
+        panic("lwIP: qualification launch was not armed");
 
     /* Block a real native THREAD across the deadline. The timer's worker
      * pass fills the queue and processes one batch before waking it. */

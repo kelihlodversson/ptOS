@@ -43,6 +43,9 @@
 #include "volumefs.h"
 #endif
 #include "ksched.h"
+#if CONF_WITH_LWIP_LOOPBACK_TEST
+#include "lwip_core.h"
+#endif
 #if CONF_WITH_PT_LOGIN
 #include "../bdos/kproc.h"
 #include "../fs/xfs.h"
@@ -1015,6 +1018,14 @@ static void run_auto_program(const char *path, const char *filename)
     if(!strcmp(filename,"GLBTEST.PRG")) {
         LONG pid, result;
         test_first_anchor();
+#if CONF_WITH_LWIP_LOOPBACK_TEST
+        /* Reuse the anchor image in its own synchronous launch before any
+         * of the background regression programs are admitted. */
+        lwip_core_arm();
+        result = boot_exec(PE_LOADGO, FIRST_ANCHOR_PATH, 0);
+        if (result != FIRST_ANCHOR_STATUS || !lwip_core_qualified() || ksched_active())
+            panic("lwIP: dedicated boot launch failed (%ld)", (long)result);
+#endif
         pid=boot_exec(PE_ASYNC_LOADGO, path, 0);
         if(pid<=0) panic("native global async admission failed");
         result=ksched_wait((WORD)pid,0,0);

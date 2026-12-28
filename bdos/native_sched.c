@@ -2401,11 +2401,19 @@ static void task_entry(void)
     exec_replace_retire(task);
 #endif
 #if CONF_WITH_LWIP_LOOPBACK_TEST
-    /* A bounded pump can return before idle. The synchronous launch's
-     * own completion keeps this root attached while the THREAD waits. */
-    if (execution_cpu.waiter_attached && !execution_cpu.pump &&
-        task->completion.identity && task->completion.identity == execution_cpu.waiter.identity)
+    if (lwip_core_armed()) {
+        KERNEL_TASK *peer;
+
+        if (!execution_cpu.waiter_attached || execution_cpu.pump ||
+            !task->completion.identity || task->completion.identity != execution_cpu.waiter.identity)
+            panic("lwIP: qualification requires its synchronous launch");
+        /* Idle and the first packet batch must alternate with this THREAD
+         * alone. Reject groups and background work before starting lwIP. */
+        for (peer = scheduler.tasks; peer; peer = peer->next_task)
+            if (peer != task && peer->state != TASK_UNUSED)
+                panic("lwIP: qualification launch has a peer task");
         lwip_core_qualify();
+    }
 #endif
 #if CONF_WITH_X86_64_MEMTEST || CONF_WITH_EXIT_HANDOFF_TEST
     lifetime_probe_begin(task);
