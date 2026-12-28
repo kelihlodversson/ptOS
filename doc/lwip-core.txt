@@ -30,8 +30,8 @@ regression launches FIRST.TOS synchronously for this fixture before
 admitting background test programs. The scheduler checks that its THREAD
 owns the root attachment and has no peer task. The THREAD blocks before
 entering user mode and its pending completion keeps the root attached
-through idle. The executor asserts its ownership in the lwIP core hooks. The IRQ
-safe point runs only during the fixture, outside the lwIP callback chain.
+through idle. The executor asserts its ownership in the lwIP core hooks.
+The IRQ safe point runs outside the lwIP callback chain.
 Each batch resumes the ordinary runqueue scan before taking more packet
 work. If there is no runnable
 THREAD and more packet work is queued, root services another batch.
@@ -47,7 +47,7 @@ the scheduler returns from idle. The worker then fills the queue and
 processes one batch before making the THREAD runnable. On its own stack
 the THREAD checks that exactly four packets arrived and that packets
 from the initial queue remain, then blocks
-again until the worker has drained and shut down.
+again until the worker has drained the qualification traffic.
 
 The one interface is private loopback at 127.0.0.1 and ::1. A fixed queue
 owns at most eight pool-backed packet copies of up to 1500 bytes each.
@@ -57,9 +57,10 @@ only packets present at the start of that batch. The core configures a
 active TCP PCBs, two listening TCP PCBs and twelve TCP segments. The
 fixtures verify pool and queue exhaustion and recovery, UDP payloads and
 TCP payloads on both IP versions, timer wrap and idle progress. The test
-closes its PCBs, drains packets, removes its interface and checks that
-the transport and packet storage was released. lwIP's static pools live
-in the kernel image for the lifetime of the test boot.
+closes its PCBs, drains packets and checks that the transport and packet
+storage was released. The private interface then stays online for the
+socket regression suite. lwIP's static pools live in the kernel image
+for the lifetime of the test boot.
 
 Commands
 --------
@@ -82,20 +83,42 @@ single-CPU scheduler.
 Discarding a pending ticket removes its work. A discarded completed
 ticket releases its result. On close, the worker stops admitting commands
 and completes any remaining queued tickets with EACCDN. It drains packet
-work before removing the interface. The fixture checks the queue limit,
+work before reopening the empty queue. The fixture checks the queue limit,
 argument copies, FIFO order, ticket reuse, progress after two commands,
 and completion on close. It submits its IPv6 UDP send through the queue
 and publishes a separate command test receipt in the same boot.
+
+UDP sockets
+-----------
+
+The test profile provides AF_INET and AF_INET6 datagram sockets through
+the XFS socket dispatcher and both GEMDOS descriptor widths. The native
+address layouts use 16 bytes for IPv4 and 28 for IPv6. Family and IPv6
+scope use native byte order, while port and address use network byte
+order. A bind may use a wildcard or the loopback address. Destinations
+must use 127.0.0.1 or ::1. IPv6 scope and flow information must be zero.
+
+The scheduler root owns every raw UDP PCB. Socket operations use the
+bounded command queue with synchronous kernel staging for arguments and
+payloads. A command finishes before its staging is released. Receive
+records are copies, and Fpoll observes their availability without
+calling lwIP. There are four sockets and four pending datagrams per
+socket, with a 1200-byte payload limit. A full receive queue drops
+additional datagrams. The last close marks the PCB for retirement by
+the worker.
+
+The XFS adapter covers bind, connect, local and peer names, scalar
+datagram send and receive, read and write, and Fpoll. Connected stream
+sockets and vectored socket I/O remain part of #1221.
 
 Admission and follow-up
 -----------------------
 
 CONF_WITH_LWIP_LOOPBACK_TEST defaults off and is selectable for virt ARM,
 virt m68k and the x86-64 kernel. The fixed random seed is part of this
-isolated test fixture. It has no hardware interface, route to an external
-network or user socket registration. The command queue is exercised in
-this profile. Socket and XIF consumers will connect it to the production
-startup and shutdown path. The production protocol RNG and external
+isolated test fixture. Its only interface and route are private loopback.
+Socket and XIF consumers will connect lwIP to the production startup and
+shutdown path. The production protocol RNG and external
 admission depend on the trusted kernel CSPRNG (#1226) and entropy provider.
 #1221 owns BSD socket and
 XFS integration. #1224 owns external-traffic qualification and security
@@ -107,13 +130,15 @@ Validation
 Initialize the pinned submodule with git submodule update --init lib/lwip.
 Set LWIP_CORE_TEST=1 for tools/ci-regression.sh on virt-arm-aspace,
 virt-m68k-aspace, virt-m68k-aspace-fastcall or pc-x86_64. The standard
-native timer CI profiles use this switch and require the lwIP pass receipt
-in their existing run logs.
+native timer CI profiles use this switch and require the lwIP pass receipts
+in their existing run logs. Their main regression suite also exercises
+UDP through both GEMDOS descriptor widths for IPv4 and IPv6.
 
 The port and upstream objects in the qualification build contribute
 approximately 97 KiB of code and read-only sections on ARM, 95 KiB on
 m68k and 117 KiB in the x86-64 kernel before linking. Their static writable
-storage is approximately 27 KiB, 27 KiB and 29 KiB respectively, including
-the packet pools and lwIP heap. These figures are sums of the object
-sections. The Falcon 68030 production preset still builds a 512 KiB ROM
+storage before the XFS UDP adapter is approximately 27 KiB, 27 KiB and
+29 KiB respectively, including the packet pools and lwIP heap. The UDP
+adapter adds approximately 19 KiB of receive records. These figures
+are sums of the object sections. The Falcon 68030 production preset still builds a 512 KiB ROM
 with the test profile disabled.

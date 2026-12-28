@@ -53,6 +53,9 @@ receipt for TCP and UDP over both IP versions, bounded packet allocation,
 THREAD progress before the packet queue drains, and timeout delivery on
 the first worker pass after scheduler idle. A separate receipt covers
 command admission, interleaving, cancellation and closed-queue handling.
+The main regression suite exercises IPv4 and IPv6 UDP through XFS,
+including the legacy socket trap, a descriptor above 32767, address and
+datagram boundaries, polling, and zero-length datagrams.
 Release presets leave the fixture disabled.
 
 The native QEMU profiles also replace the separate pc-x86_64, virt ARM

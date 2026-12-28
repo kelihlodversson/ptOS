@@ -1,0 +1,101 @@
+/* Exercise UDP loopback through the native and legacy descriptor ABIs. */
+#include "test.h"
+#include <errno.h>
+#include <mint/osbind.h>
+#include <mint/poll.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#include "../../include/socket_abi.h"
+
+typedef union {
+    struct sockaddr sa;
+    PTOS_SOCKADDR_IN v4;
+    PTOS_SOCKADDR_IN6 v6;
+} LOOPBACK_ADDRESS;
+
+void test_udp_loopback(void);
+
+#define CHECK(expr) ptest_assert_msg((expr), #expr)
+
+static void roundtrip(int family, LOOPBACK_ADDRESS loopback, socklen_t address_size)
+{
+    const int32_t high_fd = 0x8000;
+    const char message[] = "udp";
+    LOOPBACK_ADDRESS target = loopback, source = {0}, name = {0};
+    socklen_t size;
+    long sender, original;
+    POLLFD ready = { .fd = high_fd, .events = POLLIN };
+    long type = 0;
+    char buffer[sizeof(message)] = {0};
+
+    sender = socket(family, SOCK_DGRAM, PTOS_IPPROTO_UDP);
+    original = trap_1_wlll(GEMDOS_FSOCKET, family, SOCK_DGRAM, 0);
+    CHECK(sender >= 0 && original >= 0);
+    if (sender < 0 || original < 0)
+        goto close_original;
+    if (Fforce(high_fd, original) != 0) {
+        CHECK(0 && "duplicate the socket above the signed 16-bit range");
+        goto close_original;
+    }
+    CHECK(close(original) == 0);
+    original = -1;
+
+    size = sizeof(type);
+    CHECK(getsockopt(high_fd, SOL_SOCKET, SO_TYPE, &type, &size) == 0 &&
+          size == sizeof(type) && type == SOCK_DGRAM);
+    CHECK(Fpoll_time64(&ready, 1, 0) == 0);
+    CHECK(recv(high_fd, buffer, sizeof(buffer), MSG_DONTWAIT) == -1 && errno == EAGAIN);
+    CHECK(bind(high_fd, &target.sa, address_size) == 0);
+    size = sizeof(target);
+    CHECK(getsockname(high_fd, &target.sa, &size) == 0 && size == address_size);
+    CHECK(target.v4.port[0] || target.v4.port[1]);
+    CHECK(bind(high_fd, &target.sa, address_size) == -1 && errno == EINVAL);
+
+    CHECK(sendto(sender, message, sizeof(message), 0, &target.sa, address_size) == sizeof(message));
+    CHECK(Fpoll_time64(&ready, 1, 1000) == 1 && ready.revents == POLLIN);
+    size = sizeof(source);
+    CHECK(recvfrom(high_fd, buffer, sizeof(buffer), MSG_PEEK | MSG_DONTWAIT,
+                   &source.sa, &size) == sizeof(message) && !memcmp(buffer, message, sizeof(message)));
+    CHECK(size == address_size && (source.v4.port[0] || source.v4.port[1]));
+    size = sizeof(name);
+    CHECK(getsockname(sender, &name.sa, &size) == 0 && size == address_size);
+    memcpy(loopback.v4.port, name.v4.port, sizeof(loopback.v4.port));
+    CHECK(!memcmp(&source, &loopback, address_size));
+    CHECK(recv(high_fd, buffer, 1, MSG_TRUNC | MSG_DONTWAIT) == sizeof(message) && buffer[0] == 'u');
+    CHECK(Fpoll_time64(&ready, 1, 0) == 0);
+
+    CHECK(connect(sender, &target.sa, address_size) == 0);
+    size = sizeof(name);
+    CHECK(getpeername(sender, &name.sa, &size) == 0 && size == address_size &&
+          !memcmp(&name, &target, address_size));
+    CHECK(send(sender, message, 0, 0) == 0);
+    CHECK(Fpoll_time64(&ready, 1, 1000) == 1 && ready.revents == POLLIN);
+    CHECK(recv(high_fd, buffer, sizeof(buffer), MSG_DONTWAIT) == 0);
+    CHECK(Fpoll_time64(&ready, 1, 0) == 0);
+    CHECK(write(sender, message, sizeof(message)) == sizeof(message));
+    CHECK(Fpoll_time64(&ready, 1, 1000) == 1 && ready.revents == POLLIN);
+    if (ready.revents == POLLIN)
+        CHECK(read(high_fd, buffer, sizeof(buffer)) == sizeof(message) &&
+              !memcmp(buffer, message, sizeof(message)));
+    CHECK(close(high_fd) == 0);
+
+close_original:
+    if (original >= 0)
+        CHECK(close(original) == 0);
+    if (sender >= 0)
+        CHECK(close(sender) == 0);
+}
+
+void test_udp_loopback(void)
+{
+    LOOPBACK_ADDRESS ip4 = {.v4 = {.family = PTOS_AF_INET, .address = {127, 0, 0, 1}}};
+    LOOPBACK_ADDRESS ip6 = {.v6 = {.family = PTOS_AF_INET6, .address = {[15] = 1}}};
+
+    ptest_begin("IPv4 UDP loopback sockets");
+    roundtrip(PTOS_AF_INET, ip4, sizeof(ip4.v4));
+    ptest_pass();
+    ptest_begin("IPv6 UDP loopback sockets");
+    roundtrip(PTOS_AF_INET6, ip6, sizeof(ip6.v6));
+    ptest_pass();
+}

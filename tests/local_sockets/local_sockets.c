@@ -26,16 +26,17 @@ void local_sockets_run(void);
 
 static void dispatch_errors(void)
 {
+    const short unsupported_family = 0x7fff;
     short file, pair[2] = {-1, -1};
     PTOS_SOCKADDR_UN other_family = {AF_INET, "wrong family"};
     LONG wide_pair[2] = {-1, -1};
     LONG length = sizeof(other_family);
 
-    CHECK(Fsocket(AF_INET, SOCK_STREAM, 0) == -EAFNOSUPPORT);
-    CHECK(trap_1_wlll(GEMDOS_FSOCKET32, AF_INET, SOCK_STREAM, 0) == -EAFNOSUPPORT);
-    CHECK(Fsocketpair(AF_INET, SOCK_STREAM, 0, pair) == -EAFNOSUPPORT);
+    CHECK(Fsocket(unsupported_family, SOCK_STREAM, 0) == -EAFNOSUPPORT);
+    CHECK(trap_1_wlll(GEMDOS_FSOCKET32, unsupported_family, SOCK_STREAM, 0) == -EAFNOSUPPORT);
+    CHECK(Fsocketpair(unsupported_family, SOCK_STREAM, 0, pair) == -EAFNOSUPPORT);
     CHECK(pair[0] == -1 && pair[1] == -1);
-    CHECK(trap_1_wllll(GEMDOS_FSOCKETPAIR32, AF_INET, SOCK_STREAM, 0,
+    CHECK(trap_1_wllll(GEMDOS_FSOCKETPAIR32, unsupported_family, SOCK_STREAM, 0,
                        (long)wide_pair) == -EAFNOSUPPORT);
     CHECK(wide_pair[0] == -1 && wide_pair[1] == -1);
 

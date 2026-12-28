@@ -8,6 +8,7 @@ typedef UQUAD LWIP_COMMAND_ID;
 
 typedef struct {
     ULONG words[4];
+    void *context; /* Kernel staging borrowed by lwip_command_call(). */
 } LWIP_COMMAND_ARGS;
 
 /* Worker callbacks must be bounded and must not wait or access user memory. */
@@ -23,6 +24,9 @@ LONG lwip_command_wait(LWIP_COMMAND_ID *id, LONG *result);
 /* Discard prevents pending execution and releases a completed result. It
  * does not roll back an operation which already ran. */
 LONG lwip_command_discard(LWIP_COMMAND_ID *id);
+/* Bounded synchronous handoff. The callback may use staging until it
+ * returns. It must not retain the pointer or access user memory. */
+LONG lwip_command_call(LWIP_COMMAND_RUN run, void *staging);
 
 /* Worker context only. Closing completes pending commands with EACCDN.
  * The owner can still collect any completion after admission closes. */
