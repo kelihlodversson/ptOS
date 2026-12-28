@@ -1,6 +1,7 @@
 /* Exercise UDP loopback through the native and legacy descriptor ABIs. */
 #include "test.h"
 #include <errno.h>
+#include <mint/mintbind.h>
 #include <mint/osbind.h>
 #include <mint/poll.h>
 #include <string.h>
@@ -25,6 +26,8 @@ static void roundtrip(int family, LOOPBACK_ADDRESS loopback, socklen_t address_s
     LOOPBACK_ADDRESS target = loopback, source = {0}, name = {0};
     socklen_t size;
     long sender, original;
+    long result;
+    unsigned i;
     POLLFD ready = { .fd = high_fd, .events = POLLIN };
     long type = 0;
     char buffer[sizeof(message)] = {0};
@@ -34,10 +37,10 @@ static void roundtrip(int family, LOOPBACK_ADDRESS loopback, socklen_t address_s
     CHECK(sender >= 0 && original >= 0);
     if (sender < 0 || original < 0)
         goto close_original;
-    if (Fforce(high_fd, original) != 0) {
-        CHECK(0 && "duplicate the socket above the signed 16-bit range");
+    result = Fforce(high_fd, original);
+    CHECK(result == 0);
+    if (result != 0)
         goto close_original;
-    }
     CHECK(close(original) == 0);
     original = -1;
 
@@ -45,12 +48,15 @@ static void roundtrip(int family, LOOPBACK_ADDRESS loopback, socklen_t address_s
     CHECK(getsockopt(high_fd, SOL_SOCKET, SO_TYPE, &type, &size) == 0 &&
           size == sizeof(type) && type == SOCK_DGRAM);
     CHECK(Fpoll_time64(&ready, 1, 0) == 0);
+    CHECK(Frecvfrom(high_fd, buffer, -1, MSG_DONTWAIT, 0, 0) == -EINVAL);
     CHECK(recv(high_fd, buffer, sizeof(buffer), MSG_DONTWAIT) == -1 && errno == EAGAIN);
     CHECK(bind(high_fd, &target.sa, address_size) == 0);
     size = sizeof(target);
     CHECK(getsockname(high_fd, &target.sa, &size) == 0 && size == address_size);
     CHECK(target.v4.port[0] || target.v4.port[1]);
     CHECK(bind(high_fd, &target.sa, address_size) == -1 && errno == EINVAL);
+    size = sizeof(name);
+    CHECK(getpeername(sender, &name.sa, &size) == -1 && errno == ENOTCONN);
 
     CHECK(sendto(sender, message, sizeof(message), 0, &target.sa, address_size) == sizeof(message));
     CHECK(Fpoll_time64(&ready, 1, 1000) == 1 && ready.revents == POLLIN);
@@ -78,6 +84,16 @@ static void roundtrip(int family, LOOPBACK_ADDRESS loopback, socklen_t address_s
     if (ready.revents == POLLIN)
         CHECK(read(high_fd, buffer, sizeof(buffer)) == sizeof(message) &&
               !memcmp(buffer, message, sizeof(message)));
+    for (i = 0; i < 5; i++) {
+        char data = 'a' + i;
+
+        CHECK(send(sender, &data, 1, 0) == 1);
+    }
+    for (i = 0; i < 4; i++)
+        CHECK(recv(high_fd, buffer, 1, MSG_DONTWAIT) == 1 && buffer[0] == 'a' + i);
+    CHECK(recv(high_fd, buffer, 1, MSG_DONTWAIT) == -1 && errno == EAGAIN);
+    CHECK(send(sender, message, 1, 0) == 1);
+    CHECK(recv(high_fd, buffer, 1, MSG_DONTWAIT) == 1 && buffer[0] == 'u');
     CHECK(close(high_fd) == 0);
 
 close_original:

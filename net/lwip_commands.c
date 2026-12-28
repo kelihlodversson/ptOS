@@ -93,7 +93,8 @@ static LONG collect(LWIP_COMMAND_ID *id, LONG *result)
     uintptr_t flags;
     LONG error;
 
-    if (!ksched_spawn_allowed())
+    /* A task may still release its submitted command during shutdown. */
+    if (!ksched_context_id())
         return EACCDN;
     if (!id)
         return EINVAL;
@@ -200,6 +201,7 @@ BOOL lwip_commands_run(void)
     while (work-- && (command = oldest_pending())) {
         command->state = COMMAND_RUNNING;
         command->result = command->run(&command->args);
+        command->args.context = NULL;
         command->state = COMMAND_DONE;
         ksched_wake_sequence(&changes);
     }
@@ -217,6 +219,7 @@ void lwip_commands_close(void)
     for (i = 0; i < ARRAY_SIZE(commands); i++) {
         if (commands[i].state == COMMAND_PENDING) {
             commands[i].result = EACCDN;
+            commands[i].args.context = NULL;
             commands[i].state = COMMAND_DONE;
         }
     }

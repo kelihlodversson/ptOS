@@ -146,6 +146,8 @@ static LONG receive_datagram(UDP_FILE *file, const SOCKET_ENDPOINT *endpoint, vo
 
     if (flags & ~(PTOS_MSG_PEEK | PTOS_MSG_DONTWAIT | PTOS_MSG_TRUNC))
         return EOPNOTSUPP;
+    if ((LONG)length < 0)
+        return EINVAL;
     if (length > LWIP_UDP_PAYLOAD)
         length = LWIP_UDP_PAYLOAD;
     rc = socket_prepare_address(&output, name, namelen, address_size(file));
@@ -184,6 +186,8 @@ static LONG send_datagram(UDP_FILE *file, const SOCKET_ENDPOINT *endpoint, const
 
     if (flags & ~(PTOS_MSG_DONTWAIT | PTOS_MSG_NOSIGNAL))
         return EOPNOTSUPP;
+    if ((LONG)length < 0 || (!name && namelen))
+        return EINVAL;
     if (!command_allowed())
         return EAGAIN;
     if (length > sizeof(staging))
@@ -200,8 +204,6 @@ static LONG send_datagram(UDP_FILE *file, const SOCKET_ENDPOINT *endpoint, const
     }
     if (fd_invalid(endpoint))
         return EIHNDL;
-    if (!name && namelen)
-        return EINVAL;
     if (ksched_cancellation_pending())
         return EACCDN;
     return lwip_udp_send(file->udp, name ? &dest : NULL, kernel ? kernel : staging, length);
@@ -327,6 +329,7 @@ static const struct ptos_xfs_extensions udp_extensions = {
 
 static LONG udp_create(ULONG family, ULONG type, ULONG protocol, BOOL pair, ULONG output, PROCESS_FD max_fd)
 {
+    KSCHED_CLEANUP_SCOPE cleanup = {0};
     UDP_FILE *file;
     LONG rc;
 
@@ -339,6 +342,8 @@ static LONG udp_create(ULONG family, ULONG type, ULONG protocol, BOOL pair, ULON
         return EPROTONOSUPPORT;
     if (!command_allowed())
         return EAGAIN;
+    if (ksched_cancellation_pending())
+        return EACCDN;
     file = ptos_xfs_alloc(sizeof(*file));
     if (!file)
         return ENSMEM;
@@ -348,11 +353,13 @@ static LONG udp_create(ULONG family, ULONG type, ULONG protocol, BOOL pair, ULON
     file->file.fp.dev = (DEVDRV *)&udp_device;
     file->file.extensions = &udp_extensions;
     file->family = family;
+    ksched_cleanup_begin(&cleanup);
     rc = lwip_udp_open(family, &file->udp);
     if (rc == E_OK)
         rc = xfs_publish_file(&file->file, FALSE, GEMDOS_FD_CLOEXEC, max_fd);
     if (rc < 0)
         xfs_close_file(&file->file);
+    ksched_cleanup_end(&cleanup);
     return rc;
 }
 
