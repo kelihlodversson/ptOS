@@ -1,0 +1,8 @@
+config CONF_WITH_LWIP_LOOPBACK_TEST
+    bool "lwIP dual-stack loopback qualification"
+    depends on MACHINE_VIRT_ARM || MACHINE_VIRT_M68K || MACHINE_PC_X86_64
+    depends on CONF_WITH_REGRESSION_TESTS
+    help
+      Build the raw lwIP core and exercise TCP, UDP and timers on a private
+      loopback interface. This is a kernel regression fixture using test
+      randomness. It registers no external interface or user socket family.

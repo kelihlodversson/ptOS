@@ -1,0 +1,92 @@
+lwIP raw core qualification
+==========================
+
+Upstream
+--------
+
+lib/lwip pins lwip-tcpip/lwip at af676ca4fc19cdd4f2950a0ec3c8c2828ee7ef75.
+The initial design used STABLE-2_2_1_RELEASE (77dcd25a). The newer revision
+includes upstream IPv4 and IPv6 input-length fixes, Ethernet ARP validation
+and TCP input fixes. The maintained dual-stack implementation also includes
+NDP and IPv6 multicast alongside IPv4 ARP and IGMP. Using the FreeMiNT IP
+engine would require adding equivalent IPv6 protocol support. FreeMiNT
+remains the driver source contract for the later XIF adapter (#1219).
+
+The upstream three-clause BSD notice is in lib/lwip/COPYING. The submodule
+contains the upstream sources and their notices. The build selects the
+raw protocol sources. The port uses freestanding compiler types, ptOS
+string routines and kernel diagnostics.
+The build applies net/lwip/ip6-format-bounds.patch to a generated copy
+of the IPv6 formatter to bound its lookahead. The pinned checkout remains
+clean.
+
+Execution
+---------
+
+The qualification profile builds with NO_SYS=1, LWIP_SOCKET=0 and
+LWIP_NETCONN=0. The native scheduler invokes the sole lwIP executor on its
+supervisor root stack before looking for a runnable THREAD. The boot
+regression launches FIRST.TOS synchronously for this fixture before
+admitting background test programs. The scheduler checks that its THREAD
+owns the root attachment and has no peer task. The THREAD blocks before
+entering user mode and its pending completion keeps the root attached
+through idle. The executor asserts its ownership in the lwIP core hooks. The IRQ
+safe point runs only during the fixture, outside the lwIP callback chain.
+Each batch resumes the ordinary runqueue scan before taking more packet
+work. If there is no runnable
+THREAD and more packet work is queued, root services another batch.
+Otherwise the normal interrupt-idle path handles the next timer tick.
+Wait predicates continue to do readiness tests only.
+
+sys_now() derives milliseconds from the same 200 Hz monotonic counter as
+Fpoll. lwIP uses the low 32 bits and its modular timeout arithmetic. In
+this profile the initial clock offset makes the scheduled test timeout
+cross the wrap point on every boot. The THREAD stays blocked across
+the deadline. The callback must execute on the first worker pass after
+the scheduler returns from idle. The worker then fills the queue and
+processes one batch before making the THREAD runnable. On its own stack
+the THREAD checks that exactly four packets arrived and that packets
+from the initial queue remain, then blocks
+again until the worker has drained and shut down.
+
+The one interface is private loopback at 127.0.0.1 and ::1. A fixed queue
+owns at most eight pool-backed packet copies of up to 1500 bytes each.
+The worker processes at most four queued packets in one batch, counting
+only packets present at the start of that batch. The core configures a
+12 KiB lwIP heap, 16 packet-pool entries of 640 bytes, four UDP PCBs, four
+active TCP PCBs, two listening TCP PCBs and twelve TCP segments. The
+fixtures verify pool and queue exhaustion and recovery, UDP payloads and
+TCP payloads on both IP versions, timer wrap and idle progress. The test
+closes its PCBs, drains packets, removes its interface and checks that
+the transport and packet storage was released. lwIP's static pools live
+in the kernel image for the lifetime of the test boot.
+
+Admission and follow-up
+-----------------------
+
+CONF_WITH_LWIP_LOOPBACK_TEST defaults off and is selectable for virt ARM,
+virt m68k and the x86-64 kernel. The fixed random seed is part of this
+isolated test fixture. It has no hardware interface, route to an external
+network or user socket registration. The production command queue and
+driver start/stop integration require real socket and XIF consumers.
+The production protocol RNG and external admission depend on the trusted
+kernel CSPRNG (#1226) and entropy provider. #1221 owns BSD socket and
+XFS integration. #1224 owns external-traffic qualification and security
+policy.
+
+Validation
+----------
+
+Initialize the pinned submodule with git submodule update --init lib/lwip.
+Set LWIP_CORE_TEST=1 for tools/ci-regression.sh on virt-arm-aspace,
+virt-m68k-aspace, virt-m68k-aspace-fastcall or pc-x86_64. The standard
+native timer CI profiles use this switch and require the lwIP pass receipt
+in their existing run logs.
+
+The port and upstream objects in the qualification build contribute
+approximately 97 KiB of code and read-only sections on ARM, 95 KiB on
+m68k and 117 KiB in the x86-64 kernel before linking. Their static writable
+storage is approximately 27 KiB, 27 KiB and 29 KiB respectively, including
+the packet pools and lwIP heap. These figures are sums of the object
+sections. The Falcon 68030 production preset still builds a 512 KiB ROM
+with the test profile disabled.

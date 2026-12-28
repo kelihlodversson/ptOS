@@ -46,6 +46,11 @@ machine=${1:-}
 limit=${2:-300}
 tools=$(cd "$(dirname "$0")" && pwd)
 top=$(dirname "$tools")
+if [ "${LWIP_CORE_TEST:-0}" = 1 ] &&
+   ! grep -qx '#define CONF_WITH_LWIP_LOOPBACK_TEST 1' "$top/obj/autoconf.h" 2>/dev/null; then
+    echo "$0: LWIP_CORE_TEST=1 requires CONF_WITH_LWIP_LOOPBACK_TEST in the built kernel." >&2
+    exit 1
+fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/ptos-regression.XXXXXX")
 qemu_pid=
 cuis_input_pid=
@@ -709,6 +714,15 @@ if [ "${machine#raspi}" = "$machine" ] && grep -aq 'All tests passed\.' "$suite_
     fi
     finish_cuis_input
     stop_vm
+fi
+
+# The kernel fixture must complete real protocol exchange and idle timers.
+if grep -q '^#define CONF_WITH_LWIP_LOOPBACK_TEST 1' "$top/obj/autoconf.h"; then
+    if grep -aqF 'native lwIP dual-stack loopback, bounded queues and idle timers: PASS' "$suite_log"; then
+        record 'native lwIP loopback' PASS
+    else
+        record 'native lwIP loopback' FAIL 'configured root-worker probe did not complete'
+    fi
 fi
 
 # A configured image-policy probe must execute in the native kernel suite.

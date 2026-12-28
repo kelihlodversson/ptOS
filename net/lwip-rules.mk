@@ -1,0 +1,24 @@
+# Diagnose missing sources only when an lwIP object is needed. A stale
+# obj/auto.conf must still be loadable while Make switches configurations.
+$(addprefix lib/lwip/src/,$(LWIP_SOURCES)) lib/lwip/src/include/lwip/init.h:
+	@echo "lwIP submodule missing. Run git submodule update --init lib/lwip." >&2
+	@false
+
+# Explicit paths avoid collisions with ptOS objects such as ip or netif.
+define lwip_source_rule
+obj/lwip_src_$(notdir $(1:.c=.o)): lib/lwip/src/$(1) $(M68K_LOCAL_LABEL_FIX)
+endef
+$(foreach source,$(filter-out core/ipv6/ip6_addr.c,$(LWIP_SOURCES)),$(eval $(call lwip_source_rule,$(source))))
+
+# Apply the small port fix in obj/ so the pinned upstream tree stays clean.
+obj/lwip_ip6_addr.c: lib/lwip/src/core/ipv6/ip6_addr.c net/lwip/ip6-format-bounds.patch | obj
+	patch -f -s -F 0 -o $@.tmp $< $(word 2,$^)
+	mv $@.tmp $@
+
+obj/lwip_src_ip6_addr.o: obj/lwip_ip6_addr.c $(M68K_LOCAL_LABEL_FIX)
+
+obj/lwip_core.o obj/lwip_probe.o: | lib/lwip/src/include/lwip/init.h
+
+$(addprefix obj/,$(LWIP_OBJECTS)): CFLAGS += $(net_copts)
+$(addprefix obj/,$(LWIP_OBJECTS)): | obj
+	$(compile_kernel_c)

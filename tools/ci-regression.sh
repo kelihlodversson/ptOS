@@ -50,6 +50,11 @@ case $machine in
         ;;
 esac
 
+if [ "${LWIP_CORE_TEST:-0}" = 1 ] && [ "$pmmu_check" = true ]; then
+    echo "LWIP_CORE_TEST=1 requires a test profile. The stock defconfig run keeps the shipping configuration." >&2
+    exit 2
+fi
+
 make distclean >/dev/null 2>&1
 # The kernel of these configurations has no build job of its own on a pull
 # request (.github/pr-skip-configs), so the warning check of those jobs is
@@ -143,6 +148,22 @@ config.write_config()
 PY
         ;;
 esac
+
+if [ "${LWIP_CORE_TEST:-0}" = 1 ]; then
+    CONFIG_= python3 - "$machine" <<'PYCONFIG'
+import sys
+import kconfiglib
+
+config = kconfiglib.Kconfig()
+config.load_config()
+fixture = config.syms['CONF_WITH_LWIP_LOOPBACK_TEST']
+fixture.set_value(2)
+if fixture.str_value != 'y':
+    sys.exit(f'LWIP_CORE_TEST=1 is unavailable for {sys.argv[1]}')
+config.write_config()
+PYCONFIG
+fi
+
 make $make_args 2>&1 | tee -a build.log
 tools/check-build-warnings.sh build.log
 tools/check-kernel-apps.sh
