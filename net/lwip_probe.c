@@ -12,6 +12,7 @@
 #define TCP_PORT 40219
 #define WRAP_TIMEOUT_MS 125
 #define TEST_TIMEOUT_MS 5000
+#define EXPECTED_FIRST_BATCH 4U
 
 typedef struct {
     ip_addr_t address;
@@ -162,16 +163,19 @@ void lwip_probe_start(struct netif *loop, unsigned queue_limit)
 
     LWIP_ASSERT("isolated loopback has just one interface", netif_list == loop && !loop->next);
     LWIP_ASSERT("loopback name lookup", netif_find("lo0") == loop);
+    udp_prepare(&v4, IPADDR_TYPE_V4);
+    udp_prepare(&v6, IPADDR_TYPE_V6);
     for (i = 0; i < PBUF_POOL_SIZE; i++) {
         pool[i] = pbuf_alloc(PBUF_RAW, 1, PBUF_POOL);
         LWIP_ASSERT("allocate each bounded pool entry", pool[i] != NULL);
     }
     LWIP_ASSERT("packet pool exhaustion is bounded", !pbuf_alloc(PBUF_RAW, 1, PBUF_POOL));
+    /* The send uses the heap. With an empty queue, the packet-pool clone
+     * must fail before it changes queue ownership. */
+    LWIP_ASSERT("reject packet when the clone pool is exhausted", udp_send_probe(&v4) == ERR_MEM);
     while (i)
         pbuf_free(pool[--i]);
 
-    udp_prepare(&v4, IPADDR_TYPE_V4);
-    udp_prepare(&v6, IPADDR_TYPE_V6);
     initial_packets = queue_limit;
     for (i = 0; i < initial_packets; i++)
         LWIP_ASSERT("fill loopback packet queue", udp_send_probe(&v4) == ERR_OK);
@@ -182,8 +186,9 @@ void lwip_probe_observe_thread(unsigned queued)
 {
     /* Run on the resumed THREAD's stack, outside the lwIP owner. Other
      * protocol work cannot replenish the queue until these UDP packets drain. */
-    LWIP_ASSERT("runnable THREAD must run between packet batches", v4.received &&
-                v4.received < initial_packets && queued == initial_packets - v4.received);
+    LWIP_ASSERT("runnable THREAD must see exactly four delivered packets",
+                v4.received == EXPECTED_FIRST_BATCH && queued &&
+                queued + v4.received == initial_packets);
     interleaved = TRUE;
 }
 

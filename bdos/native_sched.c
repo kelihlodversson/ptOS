@@ -2401,7 +2401,11 @@ static void task_entry(void)
     exec_replace_retire(task);
 #endif
 #if CONF_WITH_LWIP_LOOPBACK_TEST
-    lwip_core_qualify();
+    /* A bounded pump can return before idle. The synchronous launch's
+     * own completion keeps this root attached while the THREAD waits. */
+    if (execution_cpu.waiter_attached && !execution_cpu.pump &&
+        task->completion.identity && task->completion.identity == execution_cpu.waiter.identity)
+        lwip_core_qualify();
 #endif
 #if CONF_WITH_X86_64_MEMTEST || CONF_WITH_EXIT_HANDOFF_TEST
     lifetime_probe_begin(task);
@@ -3413,7 +3417,7 @@ static void scheduler_root_entry(void)
     for (;;) {
         BOOL pending = FALSE;
 #if CONF_WITH_LWIP_LOOPBACK_TEST
-        BOOL network_pending;
+        BOOL network_pending = FALSE;
 #endif
         KERNEL_TASK *task, *first;
         UQUAD wake_observed;
@@ -3469,8 +3473,10 @@ static void scheduler_root_entry(void)
 #if CONF_WITH_LWIP_LOOPBACK_TEST
         /* Service clock IRQs outside the lwIP callback chain. A batch that
          * generates more packets still yields to the normal task scan. */
-        native_sched_service_irq();
-        network_pending = lwip_core_run(after_idle);
+        if (lwip_core_active()) {
+            native_sched_service_irq();
+            network_pending = lwip_core_run(after_idle);
+        }
         after_idle = FALSE;
 #endif
         first = scheduler.next;

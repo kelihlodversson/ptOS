@@ -25,12 +25,13 @@ Execution
 
 The qualification profile builds with NO_SYS=1, LWIP_SOCKET=0 and
 LWIP_NETCONN=0. The native scheduler invokes the sole lwIP executor on its
-supervisor root stack before looking for a runnable THREAD. The first
-native THREAD blocks before entering user mode to start the fixture. The
-executor asserts its ownership in the lwIP core hooks. The IRQ safe point
-is outside the lwIP callback chain. Each batch resumes the ordinary runqueue
-scan before taking more
-packet work, including during loopback traffic. If there is no runnable
+supervisor root stack before looking for a runnable THREAD. A THREAD
+from the synchronous launch that owns this root attachment blocks before
+entering user mode. Its pending completion keeps the root attached through
+idle. The executor asserts its ownership in the lwIP core hooks. The IRQ
+safe point runs only during the fixture, outside the lwIP callback chain.
+Each batch resumes the ordinary runqueue scan before taking more packet
+work. If there is no runnable
 THREAD and more packet work is queued, root services another batch.
 Otherwise the normal interrupt-idle path handles the next timer tick.
 Wait predicates continue to do readiness tests only.
@@ -42,7 +43,8 @@ cross the wrap point on every boot. The THREAD stays blocked across
 the deadline. The callback must execute on the first worker pass after
 the scheduler returns from idle. The worker then fills the queue and
 processes one batch before making the THREAD runnable. On its own stack
-the THREAD checks that packets from the initial queue remain, then blocks
+the THREAD checks that exactly four packets arrived and that packets
+from the initial queue remain, then blocks
 again until the worker has drained and shut down.
 
 The one interface is private loopback at 127.0.0.1 and ::1. A fixed queue

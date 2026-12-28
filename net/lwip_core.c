@@ -127,14 +127,17 @@ static void core_start(void)
     lwip_probe_arm_timers();
 }
 
+BOOL lwip_core_active(void)
+{
+    return core_state != CORE_WAIT_THREAD && core_state != CORE_STOPPED;
+}
+
 BOOL lwip_core_run(BOOL after_idle)
 {
     BOOL timer_passed;
     unsigned work;
 
-    if (core_state == CORE_WAIT_THREAD || core_state == CORE_STOPPED)
-        return FALSE;
-    LWIP_ASSERT("single root executor", !in_worker);
+    LWIP_ASSERT("single active root executor", lwip_core_active() && !in_worker);
     in_worker = TRUE;
     if (core_state == CORE_STARTING)
         core_start();
