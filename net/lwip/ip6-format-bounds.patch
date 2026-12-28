@@ -1,0 +1,7 @@
+--- a/src/core/ipv6/ip6_addr.c
++++ b/src/core/ipv6/ip6_addr.c
+@@ -280,3 +280,3 @@
+       }
+-      if (empty_block_flag == 0) {
++      if (empty_block_flag == 0 && current_block_index + 1 < 8) {
+         /* generate empty block "::", but only if more than one contiguous zero block,

@@ -16,6 +16,9 @@ The upstream three-clause BSD notice is in lib/lwip/COPYING. The submodule
 contains the upstream sources and their notices. The build selects the
 raw protocol sources. The port uses freestanding compiler types, ptOS
 string routines and kernel diagnostics.
+The build applies net/lwip/ip6-format-bounds.patch to a generated copy
+of the IPv6 formatter to bound its lookahead. The pinned checkout remains
+clean.
 
 Execution
 ---------

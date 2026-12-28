@@ -18,12 +18,13 @@
 #define U16_F "u"
 #define S16_F "d"
 #define X16_F "x"
-#define SZT_F "zu"
 #if ARCH_ARM
+#define SZT_F "u"
 #define U32_F "lu"
 #define S32_F "ld"
 #define X32_F "lx"
 #else
+#define SZT_F "lu"
 #define U32_F "u"
 #define S32_F "d"
 #define X32_F "x"
