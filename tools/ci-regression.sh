@@ -134,6 +134,9 @@ if os.environ.get('PROCESS_FILES_TEST') == '1':
 if os.environ.get('FPOLL_PROVIDER_TEST') == '1':
     config.syms['CONF_WITH_XFS_TEST'].set_value(2)
     assert config.syms['CONF_WITH_XFS_TEST'].str_value == 'y'
+if os.environ.get('LWIP_CORE_TEST') == '1':
+    config.syms['CONF_WITH_LWIP_LOOPBACK_TEST'].set_value(2)
+    assert config.syms['CONF_WITH_LWIP_LOOPBACK_TEST'].str_value == 'y'
 if config.syms['CONF_WITH_ELF_SHARED'].str_value == 'y' and any(
         config.syms[name].str_value == 'y' for name in
         ('CONF_WITH_X86_64_MEMTEST', 'CONF_WITH_EXIT_HANDOFF_TEST')):

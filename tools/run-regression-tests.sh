@@ -711,6 +711,15 @@ if [ "${machine#raspi}" = "$machine" ] && grep -aq 'All tests passed\.' "$suite_
     stop_vm
 fi
 
+# The kernel fixture must complete real protocol exchange and idle timers.
+if grep -q '^#define CONF_WITH_LWIP_LOOPBACK_TEST 1' "$top/obj/autoconf.h"; then
+    if grep -aqF 'native lwIP dual-stack loopback, bounded queues and idle timers: PASS' "$suite_log"; then
+        record 'native lwIP loopback' PASS
+    else
+        record 'native lwIP loopback' FAIL 'configured root-worker probe did not complete'
+    fi
+fi
+
 # A configured image-policy probe must execute in the native kernel suite.
 if grep -q '^#define CONF_WITH_IMAGE_POLICY_TEST 1' "$top/obj/autoconf.h" &&
    grep -q '^#define CONF_WITH_PRIVATE_CLONE_TEST 1' "$top/obj/autoconf.h" &&

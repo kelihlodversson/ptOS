@@ -115,6 +115,7 @@ core-dirs-y = bios bdos fs util
 optional-dirs-$(CONF_WITH_CUIS) += aes
 optional-dirs-$(CONF_EXTERNAL_DESK) += desk
 optional-dirs-$(CONF_WITH_USB) += usb
+optional-dirs-$(CONF_WITH_LWIP_LOOPBACK_TEST) += net
 
 core_dirs = $(core-dirs-y)
 optional_dirs = $(optional-dirs-y)
@@ -401,6 +402,7 @@ bdos_copts = -Ifs
 # private headers.  virtio_9p_xfs.c similarly wraps bios/virtio_9p.c's
 # fid-level API, needing -Ibios.
 fs_copts = -Ibdos -Ibios
+net_copts = -Inet/lwip -Ilib/lwip/src/include -idirafter lib/pt-libc/include
 
 # emutos.ld places the variables of obj/lowstram.o in low ST-RAM by object
 # file name; LTO would move them into its own generated objects.
@@ -1220,22 +1222,26 @@ obj/version.c: obj/version2.c
 obj:
 	@mkdir -p obj
 
-ifdef ARCH_M68K
-ifdef BUILD_TOOLCHAIN_IS_ELF
+ifeq ($(ARCH_M68K)$(BUILD_TOOLCHAIN_IS_ELF),yy)
 M68K_LOCAL_LABEL_FIX = tools/fix-m68k-local-labels.py
 
-obj/%.o : %.c $(M68K_LOCAL_LABEL_FIX) | obj
+define compile_kernel_c
 	$(CC) $(CFILE_FLAGS) $(DEPFLAGS) -MF $(@:.o=.d) -MT $@ -S $< -o $@.s
 	python3 $(M68K_LOCAL_LABEL_FIX) $@.s $@.fixed.s
 	$(CC) $(SFILE_FLAGS) -x assembler -c $@.fixed.s -o $@
 	rm -f $@.s $@.fixed.s
+endef
 else
-obj/%.o : %.c | obj
+define compile_kernel_c
 	$(CC) $(CFILE_FLAGS) $(DEPFLAGS) -c $< -o $@
+endef
 endif
-else
-obj/%.o : %.c | obj
-	$(CC) $(CFILE_FLAGS) $(DEPFLAGS) -c $< -o $@
+
+obj/%.o : %.c $(M68K_LOCAL_LABEL_FIX) | obj
+	$(compile_kernel_c)
+
+ifdef CONF_WITH_LWIP_LOOPBACK_TEST
+include net/lwip-rules.mk
 endif
 
 obj/%.o : %.S | obj

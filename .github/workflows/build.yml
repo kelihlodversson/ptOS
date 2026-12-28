@@ -694,6 +694,7 @@ jobs:
           PROCESS_FILES_TEST: '1'
           EXEC_STAGING_PROFILE: ${{ matrix.arch == 'm68k' && '1' || '0' }}
           FPOLL_PROVIDER_TEST: '1'
+          LWIP_CORE_TEST: '1'
           REGRESSION_RAW_DISK: '1'
         run: |
           set -o pipefail
@@ -729,7 +730,8 @@ jobs:
           for name in ('CONF_WITH_DEMAND_PAGING', 'CONF_WITH_FORK_RETURN_TEST',
                        'CONF_WITH_PRIVATE_CLONE_TEST', 'CONF_WITH_PROCESS_FILES_TEST',
                        'CONF_WITH_EXEC_REPLACEMENT_TEST', 'CONF_WITH_EXEC_HANDOFF_TEST',
-                       'CONF_WITH_X86_64_MEMTEST', 'CONF_WITH_XFS_TEST'):
+                       'CONF_WITH_X86_64_MEMTEST', 'CONF_WITH_XFS_TEST',
+                       'CONF_WITH_LWIP_LOOPBACK_TEST'):
               config.syms[name].set_value(0)
               assert config.syms[name].str_value == 'n', name
           for name in ('CONF_WITH_SAVED_RETURN', 'CONF_WITH_FORK'):

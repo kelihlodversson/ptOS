@@ -1,0 +1,192 @@
+/* Isolated IPv4/IPv6 packet, timer and resource checks. GPL version 2 or later. */
+#include "emutos.h"
+#include "string.h"
+#include "lwip/netif.h"
+#include "lwip/sys.h"
+#include "lwip/tcp.h"
+#include "lwip/timeouts.h"
+#include "lwip/udp.h"
+#include "lwip_probe.h"
+
+#define UDP_PORT 40218
+#define TCP_PORT 40219
+#define WRAP_TIMEOUT_MS 125
+#define TEST_TIMEOUT_MS 5000
+
+typedef struct {
+    ip_addr_t address;
+    struct udp_pcb *udp;
+    struct tcp_pcb *listener, *client, *server;
+    unsigned received;
+    BOOL delivered;
+} LOOP_PROBE;
+
+static LOOP_PROBE v4, v6;
+static unsigned initial_packets;
+static u32_t start_time;
+static BOOL after_wrap, started_tcp;
+static const char payload[] = "ptOS lwIP loopback";
+
+static void check_payload(const struct pbuf *packet)
+{
+    char copy[sizeof(payload)];
+
+    LWIP_ASSERT("test payload length", packet->tot_len == sizeof(copy));
+    LWIP_ASSERT("test payload copy", pbuf_copy_partial(packet, copy, sizeof(copy), 0) == sizeof(copy));
+    LWIP_ASSERT("test payload contents", !memcmp(copy, payload, sizeof(copy)));
+}
+
+static void udp_receive_probe(void *arg, struct udp_pcb *pcb, struct pbuf *packet,
+                              const ip_addr_t *address, u16_t port)
+{
+    LOOP_PROBE *probe = arg;
+
+    LWIP_ASSERT("UDP loopback endpoint", pcb == probe->udp && ip_addr_cmp(address, &probe->address)
+                                         && port == UDP_PORT);
+    check_payload(packet);
+    probe->received++;
+    pbuf_free(packet);
+}
+
+static err_t udp_send_probe(LOOP_PROBE *probe)
+{
+    struct pbuf *packet = pbuf_alloc(PBUF_TRANSPORT, sizeof(payload), PBUF_RAM);
+    err_t error;
+
+    LWIP_ASSERT("allocate UDP test packet", packet != NULL);
+    LWIP_ASSERT("write UDP test packet", pbuf_take(packet, payload, sizeof(payload)) == ERR_OK);
+    error = udp_sendto(probe->udp, packet, &probe->address, UDP_PORT);
+    pbuf_free(packet);
+    return error;
+}
+
+static void udp_prepare(LOOP_PROBE *probe, u8_t type)
+{
+    ip_addr_set_loopback(type == IPADDR_TYPE_V6, &probe->address);
+    probe->udp = udp_new_ip_type(type);
+    LWIP_ASSERT("allocate UDP test PCB", probe->udp != NULL);
+    LWIP_ASSERT("bind UDP test PCB", udp_bind(probe->udp, &probe->address, UDP_PORT) == ERR_OK);
+    udp_recv(probe->udp, udp_receive_probe, probe);
+}
+
+static err_t tcp_receive_probe(void *arg, struct tcp_pcb *pcb, struct pbuf *packet, err_t error)
+{
+    LOOP_PROBE *probe = arg;
+
+    LWIP_ASSERT("TCP loopback endpoint", pcb == probe->server && error == ERR_OK);
+    if (packet) {
+        check_payload(packet);
+        probe->delivered = TRUE;
+        tcp_recved(pcb, packet->tot_len);
+        pbuf_free(packet);
+    }
+    return ERR_OK;
+}
+
+static err_t tcp_accept_probe(void *arg, struct tcp_pcb *pcb, err_t error)
+{
+    LOOP_PROBE *probe = arg;
+
+    LWIP_ASSERT("accept loopback connection", error == ERR_OK && pcb && !probe->server);
+    LWIP_ASSERT("TCP loopback peer", ip_addr_cmp(&pcb->remote_ip, &probe->address));
+    probe->server = pcb;
+    tcp_arg(pcb, probe);
+    tcp_recv(pcb, tcp_receive_probe);
+    return ERR_OK;
+}
+
+static err_t tcp_connected_probe(void *arg, struct tcp_pcb *pcb, err_t error)
+{
+    const LOOP_PROBE *probe = arg;
+
+    LWIP_ASSERT("TCP loopback connected", error == ERR_OK && probe->client == pcb);
+    LWIP_ASSERT("stage TCP test payload", tcp_write(pcb, payload, sizeof(payload), TCP_WRITE_FLAG_COPY) == ERR_OK);
+    LWIP_ASSERT("send TCP test payload", tcp_output(pcb) == ERR_OK);
+    return ERR_OK;
+}
+
+static void tcp_prepare(LOOP_PROBE *probe)
+{
+    u8_t type = IP_GET_TYPE(&probe->address);
+    struct tcp_pcb *bound = tcp_new_ip_type(type);
+
+    LWIP_ASSERT("allocate TCP test listener", bound != NULL);
+    LWIP_ASSERT("bind TCP test listener", tcp_bind(bound, &probe->address, TCP_PORT) == ERR_OK);
+    probe->listener = tcp_listen(bound);
+    LWIP_ASSERT("listen TCP test PCB", probe->listener != NULL);
+    tcp_arg(probe->listener, probe);
+    tcp_accept(probe->listener, tcp_accept_probe);
+    probe->client = tcp_new_ip_type(type);
+    LWIP_ASSERT("allocate TCP test client", probe->client != NULL);
+    tcp_arg(probe->client, probe);
+    LWIP_ASSERT("connect TCP test PCB", tcp_connect(probe->client, &probe->address, TCP_PORT,
+                                                   tcp_connected_probe) == ERR_OK);
+}
+
+static void probe_timeout(void *arg)
+{
+    u32_t now = sys_now();
+
+    LWIP_UNUSED_ARG(arg);
+    LWIP_ASSERT("loopback timer crosses clock wrap", now < start_time && now - start_time >= WRAP_TIMEOUT_MS);
+    after_wrap = TRUE;
+}
+
+static void probe_deadline(void *arg)
+{
+    LWIP_UNUSED_ARG(arg);
+    LWIP_ASSERT("loopback qualification did not finish", FALSE);
+}
+
+void lwip_probe_start(struct netif *loop, unsigned queue_limit)
+{
+    struct pbuf *pool[PBUF_POOL_SIZE];
+    unsigned i;
+
+    LWIP_ASSERT("isolated loopback has just one interface", netif_list == loop && !loop->next);
+    LWIP_ASSERT("loopback name lookup", netif_find("lo0") == loop);
+    for (i = 0; i < PBUF_POOL_SIZE; i++) {
+        pool[i] = pbuf_alloc(PBUF_RAW, 1, PBUF_POOL);
+        LWIP_ASSERT("allocate each bounded pool entry", pool[i] != NULL);
+    }
+    LWIP_ASSERT("packet pool exhaustion is bounded", !pbuf_alloc(PBUF_RAW, 1, PBUF_POOL));
+    while (i)
+        pbuf_free(pool[--i]);
+
+    udp_prepare(&v4, IPADDR_TYPE_V4);
+    udp_prepare(&v6, IPADDR_TYPE_V6);
+    initial_packets = queue_limit;
+    for (i = 0; i < initial_packets; i++)
+        LWIP_ASSERT("fill loopback packet queue", udp_send_probe(&v4) == ERR_OK);
+    LWIP_ASSERT("reject packet when queue is full", udp_send_probe(&v4) == ERR_MEM);
+    start_time = sys_now();
+    sys_timeout(WRAP_TIMEOUT_MS, probe_timeout, NULL);
+    sys_timeout(TEST_TIMEOUT_MS, probe_deadline, NULL);
+}
+
+static void probe_close(LOOP_PROBE *probe)
+{
+    /* Abort established test connections so the fixture leaves no TIME_WAIT
+     * owners. The queue retains any resulting RST until the worker drains it. */
+    tcp_abort(probe->client);
+    tcp_abort(probe->server);
+    LWIP_ASSERT("close TCP test listener", tcp_close(probe->listener) == ERR_OK);
+    udp_remove(probe->udp);
+}
+
+BOOL lwip_probe_step(BOOL idled)
+{
+    if (!started_tcp && v4.received == initial_packets) {
+        LWIP_ASSERT("packet queue recovers after draining", udp_send_probe(&v6) == ERR_OK);
+        tcp_prepare(&v4);
+        tcp_prepare(&v6);
+        started_tcp = TRUE;
+    }
+    if (!v4.delivered || !v6.delivered || v6.received != 1 || !after_wrap || !idled)
+        return FALSE;
+
+    probe_close(&v4);
+    probe_close(&v6);
+    sys_untimeout(probe_deadline, NULL);
+    return TRUE;
+}

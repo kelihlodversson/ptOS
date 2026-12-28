@@ -10,3 +10,6 @@
 [submodule "external/paratos"]
 	path = external/paratos
 	url = https://github.com/SapionAps/ParaTos
+[submodule "lib/lwip"]
+	path = lib/lwip
+	url = https://github.com/lwip-tcpip/lwip.git
