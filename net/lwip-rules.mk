@@ -10,7 +10,7 @@ $(foreach source,$(filter-out core/ipv6/ip6_addr.c,$(LWIP_SOURCES)),$(eval $(cal
 
 # Apply the small port fix in obj/ so the pinned upstream tree stays clean.
 obj/lwip_ip6_addr.c: lib/lwip/src/core/ipv6/ip6_addr.c net/lwip/ip6-format-bounds.patch | obj
-	patch -s -F 0 -o $@.tmp $< $(word 2,$^)
+	patch -f -s -F 0 -o $@.tmp $< $(word 2,$^)
 	mv $@.tmp $@
 
 obj/lwip_src_ip6_addr.o: obj/lwip_ip6_addr.c $(M68K_LOCAL_LABEL_FIX)

@@ -73,3 +73,11 @@ Initialize the pinned submodule with git submodule update --init lib/lwip.
 Set LWIP_CORE_TEST=1 for tools/ci-regression.sh on virt-arm-aspace,
 virt-m68k-aspace or pc-x86_64. The standard native timer CI profiles use
 this switch and require the lwIP pass receipt in their existing run logs.
+
+The port and upstream objects in the qualification build contribute
+approximately 97 KiB of code and read-only sections on ARM, 95 KiB on
+m68k and 117 KiB in the x86-64 kernel before linking. Their static writable
+storage is approximately 27 KiB, 27 KiB and 29 KiB respectively, including
+the packet pools and lwIP heap. These figures are sums of the object
+sections. The Falcon 68030 production preset still builds a 512 KiB ROM
+with the test profile disabled.
