@@ -34,7 +34,7 @@ static void connected_local_name(int family, LOOPBACK_ADDRESS loopback,
     if (wildcard_bind)
         CHECK(bind(fd, &wildcard.sa, address_size) == 0);
     CHECK(getsockname(fd, &local.sa, &size) == 0 && size == address_size);
-    CHECK(!!(local.v4.port[0] || local.v4.port[1]) == wildcard_bind);
+    CHECK((local.v4.port[0] || local.v4.port[1]) == wildcard_bind);
     memcpy(wildcard.v4.port, local.v4.port, sizeof(wildcard.v4.port));
     CHECK(!memcmp(&local, &wildcard, address_size));
 
