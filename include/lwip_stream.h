@@ -32,6 +32,8 @@ typedef struct {
     LONG count; /* Send length, listen backlog, or shutdown mode. */
 } LWIP_STREAM_REQUEST;
 
+/* STREAM_SEND with a positive count returns bytes queued. Zero means TCP
+ * made no progress. EAGAIN means the command queue could not admit it. */
 LONG lwip_stream_call(LWIP_STREAM_REQUEST *request);
 void lwip_stream_close(LWIP_STREAM *stream);
 void lwip_stream_service(void);

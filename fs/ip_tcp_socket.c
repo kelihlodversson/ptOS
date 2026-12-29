@@ -156,9 +156,14 @@ static LONG tcp_send(TCP_FILE *file, const SOCKET_ENDPOINT *endpoint, const void
             break;
         }
         rc = lwip_stream_call(&request);
-        if (rc != EAGAIN || status->writable ||
-            (flags & PTOS_MSG_DONTWAIT) || (file->file.fp.flags & GEMDOS_O_NDELAY))
+        if (rc != 0)
             break;
+        if ((flags & PTOS_MSG_DONTWAIT) || (file->file.fp.flags & GEMDOS_O_NDELAY)) {
+            rc = EAGAIN;
+            break;
+        }
+        /* An ACK may have restored writability before this task resumed.
+         * Recheck the wait predicate before retrying the TCP write. */
     }
 #if CONF_WITH_SIGNALS
     if (rc == EPIPE && !(flags & PTOS_MSG_NOSIGNAL))

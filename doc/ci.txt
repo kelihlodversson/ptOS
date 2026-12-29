@@ -59,7 +59,8 @@ datagram boundaries, polling, zero-length datagrams, blocking and
 nonblocking TCP connection setup, partial reads, and half-close with EOF.
 The TCP cases hold the peer idle until accept, receive or a backpressured
 send has blocked. They verify progress when the peer acts and EINTR
-when the profile supports signals.
+when the profile supports signals, including progress for two writers on
+the same backpressured socket.
 Release presets leave the fixture disabled.
 
 The native QEMU profiles also replace the separate pc-x86_64, virt ARM

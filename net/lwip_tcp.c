@@ -310,11 +310,11 @@ static LONG stream_send(LWIP_STREAM *stream, const LWIP_STREAM_REQUEST *request)
         return EPIPE;
     length = LWIP_MIN((ULONG)request->count, stream->status.writable);
     if (!length)
-        return EAGAIN;
+        return 0;
     error = tcp_write(pcb, request->payload, length, TCP_WRITE_FLAG_COPY);
-    if (error == ERR_MEM) {
+    if (error == ERR_MEM || error == ERR_BUF) {
         stream->status.writable = 0;
-        return EAGAIN;
+        return 0;
     }
     if (error != ERR_OK)
         return stream_error(error);

@@ -296,10 +296,22 @@ static void catch_usr1(long signal)
 }
 #endif
 
+static long launch_waiter(TCP_WAITER *waiter, long stack)
+{
+    struct ptos_clone_args args = {
+        .flags = CLONE_VM | CLONE_SAME_PROCESS,
+        .entry = blocking_call,
+        .argument = waiter,
+        .stack_base = (void *)stack,
+        .stack_size = WAITER_STACK
+    };
+
+    return Pclone(&args, sizeof(args));
+}
+
 static long run_blocking_call(TCP_CONNECTION *connection, WAIT_OPERATION operation, BOOL interrupt)
 {
     TCP_WAITER waiter = {.operation = operation};
-    struct ptos_clone_args args = {0};
     long *fd, tid;
     int32_t status = -1;
     BOOL complete;
@@ -313,12 +325,7 @@ static long run_blocking_call(TCP_CONNECTION *connection, WAIT_OPERATION operati
     default: fd = &connection->client; break;
     }
     waiter.fd = *fd;
-    args.flags = CLONE_VM | CLONE_SAME_PROCESS;
-    args.entry = blocking_call;
-    args.argument = &waiter;
-    args.stack_base = (void *)connection->stack;
-    args.stack_size = WAITER_STACK;
-    tid = Pclone(&args, sizeof(args));
+    tid = launch_waiter(&waiter, connection->stack);
     CHECK(tid > 0);
     if (tid <= 0)
         return -1;
@@ -360,6 +367,47 @@ static long run_blocking_call(TCP_CONNECTION *connection, WAIT_OPERATION operati
     if (!interrupt && operation == WAIT_RECV)
         CHECK(waiter.result == 1 && waiter.byte == 'R');
     return waiter.result;
+}
+
+static void run_concurrent_sends(TCP_CONNECTION *connection)
+{
+    TCP_WAITER senders[2] = {
+        {.operation = WAIT_SEND, .fd = connection->client},
+        {.operation = WAIT_SEND, .fd = connection->client}
+    };
+    long extra_stack = Malloc(WAITER_STACK);
+    long stacks[2] = {connection->stack, extra_stack};
+    long tids[2];
+    BOOL complete = TRUE;
+    unsigned i;
+
+    CHECK(extra_stack > 0);
+    if (extra_stack <= 0)
+        return;
+    for (i = 0; i < 2; i++) {
+        tids[i] = launch_waiter(&senders[i], stacks[i]);
+        CHECK(tids[i] > 0);
+        if (tids[i] > 0)
+            CHECK(wait_for_admission(&senders[i], tids[i]));
+    }
+    CHECK(relieve_backpressure(connection->accepted));
+    for (i = 0; i < 2; i++)
+        if (tids[i] > 0 && !wait_for_completion(&senders[i]))
+            complete = FALSE;
+    CHECK(complete);
+    if (!complete) {
+        CHECK(close(connection->client) == 0);
+        connection->client = -1;
+    }
+    for (i = 0; i < 2; i++) {
+        int32_t status = -1;
+
+        if (tids[i] > 0) {
+            CHECK(Pthjoin(tids[i], &status) == 0 && status == 0);
+            CHECK(senders[i].result == 1);
+        }
+    }
+    CHECK(Mfree((void *)extra_stack) == 0);
 }
 
 static BOOL fill_send_window(long fd)
@@ -441,7 +489,7 @@ static void blocking_streams(int family, LOOPBACK_ADDRESS loopback, socklen_t ad
             run_blocking_call(&connection, WAIT_SEND, TRUE);
 #endif
         if (connection.client >= 0)
-            CHECK(run_blocking_call(&connection, WAIT_SEND, FALSE) == 1);
+            run_concurrent_sends(&connection);
     }
 
 restore_signals:
