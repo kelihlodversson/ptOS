@@ -33,6 +33,26 @@ static inline unsigned gemdos_socket_arg_count(unsigned fn)
 }
 
 #define PTOS_SOCKET_IOV_MAX 1024
+#define PTOS_AF_INET 2
+#define PTOS_AF_INET6 10
+#define PTOS_SOCK_DGRAM 2
+#define PTOS_IPPROTO_UDP 17
+
+/* Family and scope are native-endian. Port, address and flowinfo are
+ * network-order bytes, irrespective of the kernel's integer byte order. */
+typedef struct {
+    UWORD family;
+    UBYTE port[2], address[4], padding[8];
+} PTOS_SOCKADDR_IN;
+
+typedef struct {
+    UWORD family;
+    UBYTE port[2], flowinfo[4], address[16];
+    ULONG scope;
+} PTOS_SOCKADDR_IN6;
+
+_Static_assert(sizeof(PTOS_SOCKADDR_IN) == 16, "IPv4 socket ABI size");
+_Static_assert(sizeof(PTOS_SOCKADDR_IN6) == 28, "IPv6 socket ABI size");
 
 /* The user ABIs are ILP32, in the caller's byte order. The x86 kernel
  * itself is LP64, so it uses 32-bit addresses even for pointer fields. */

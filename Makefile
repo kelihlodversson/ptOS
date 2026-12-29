@@ -1639,6 +1639,10 @@ ifndef CONF_WITH_CDIS_SURFACES
 TEST_SUITES := $(filter-out cdis,$(TEST_SUITES))
 endif
 
+ifneq ($(CONF_WITH_LWIP_LOOPBACK_TEST),y)
+TEST_SUITES := $(filter-out udp_loopback,$(TEST_SUITES))
+endif
+
 # shared_vm tests shared-VM Pexec 4/104, which only m68k MMU kernels with the
 # native scheduler have (CONF_WITH_SHARED_VM_PEXEC). It stages its probe as a
 # PRG, which the legacy m68k-elf toolchain cannot link.

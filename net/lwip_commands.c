@@ -44,7 +44,8 @@ static LWIP_COMMAND *oldest_pending(void)
     return oldest;
 }
 
-LONG lwip_command_submit(LWIP_COMMAND_RUN run, const LWIP_COMMAND_ARGS *args, LWIP_COMMAND_ID *id)
+static LONG submit(LWIP_COMMAND_RUN run, const LWIP_COMMAND_ARGS *args, void *staging,
+                   LWIP_COMMAND_ID *id)
 {
     uintptr_t flags;
     LONG error;
@@ -69,6 +70,7 @@ LONG lwip_command_submit(LWIP_COMMAND_RUN run, const LWIP_COMMAND_ARGS *args, LW
             command->id = ++next_id;
             command->run = run;
             command->args = *args;
+            command->args.context = staging;
             command->state = COMMAND_PENDING;
             *id = command->id;
             ksched_wake_sequence(&changes);
@@ -80,13 +82,19 @@ LONG lwip_command_submit(LWIP_COMMAND_RUN run, const LWIP_COMMAND_ARGS *args, LW
     return error;
 }
 
+LONG lwip_command_submit(LWIP_COMMAND_RUN run, const LWIP_COMMAND_ARGS *args, LWIP_COMMAND_ID *id)
+{
+    return submit(run, args, NULL, id);
+}
+
 static LONG collect(LWIP_COMMAND_ID *id, LONG *result)
 {
     LWIP_COMMAND *command;
     uintptr_t flags;
     LONG error;
 
-    if (!ksched_spawn_allowed())
+    /* A task may still release its submitted command during shutdown. */
+    if (!ksched_context_id())
         return EACCDN;
     if (!id)
         return EINVAL;
@@ -146,6 +154,25 @@ LONG lwip_command_wait(LWIP_COMMAND_ID *id, LONG *result)
     }
 }
 
+LONG lwip_command_call(LWIP_COMMAND_RUN run, void *staging)
+{
+    LWIP_COMMAND_ARGS args = {0};
+    LWIP_COMMAND_ID id = 0;
+    LONG result, error = submit(run, &args, staging, &id);
+
+    if (error != E_OK)
+        return error;
+    /* A submitted callback runs on the root before it reclaims this
+     * continuation. Keep the staging alive through the short handoff. */
+    while ((error = lwip_command_take(&id, &result)) == EAGAIN) {
+        if (!ksched_wait_ready(command_ready, &id)) {
+            lwip_command_discard(&id);
+            return EACCDN;
+        }
+    }
+    return error == E_OK ? result : error;
+}
+
 BOOL lwip_commands_empty(void)
 {
     unsigned i;
@@ -174,6 +201,7 @@ BOOL lwip_commands_run(void)
     while (work-- && (command = oldest_pending())) {
         command->state = COMMAND_RUNNING;
         command->result = command->run(&command->args);
+        command->args.context = NULL;
         command->state = COMMAND_DONE;
         ksched_wake_sequence(&changes);
     }
@@ -191,6 +219,7 @@ void lwip_commands_close(void)
     for (i = 0; i < ARRAY_SIZE(commands); i++) {
         if (commands[i].state == COMMAND_PENDING) {
             commands[i].result = EACCDN;
+            commands[i].args.context = NULL;
             commands[i].state = COMMAND_DONE;
         }
     }

@@ -9,11 +9,18 @@
 #include "string.h"
 
 extern const SOCKET_BACKEND unix_socket_backend;
+#if CONF_WITH_LWIP_LOOPBACK_TEST
+extern const SOCKET_BACKEND inet_socket_backend;
+extern const SOCKET_BACKEND inet6_socket_backend;
+#endif
 
 /* Register protocol families here. Only creation selects by address family;
  * operations on open sockets select by the trusted XFS device driver. */
 static const SOCKET_BACKEND *const socket_backends[] = {
-    &unix_socket_backend
+    &unix_socket_backend,
+#if CONF_WITH_LWIP_LOOPBACK_TEST
+    &inet_socket_backend, &inet6_socket_backend,
+#endif
 };
 
 static void socket_decode_request(SOCKET_REQUEST *request, WORD fn, const ULONG args[6])

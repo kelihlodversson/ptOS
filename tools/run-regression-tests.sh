@@ -728,6 +728,13 @@ if grep -q '^#define CONF_WITH_LWIP_LOOPBACK_TEST 1' "$top/obj/autoconf.h"; then
     else
         record 'native lwIP command queue' FAIL 'configured command probe did not complete'
     fi
+    for family in IPv4 IPv6; do
+        if grep -aqF "$family UDP loopback sockets... PASS" "$suite_log"; then
+            record "$family UDP loopback sockets" PASS
+        else
+            record "$family UDP loopback sockets" FAIL 'configured XFS UDP round trip did not pass'
+        fi
+    done
 fi
 
 # A configured image-policy probe must execute in the native kernel suite.
