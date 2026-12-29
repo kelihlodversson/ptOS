@@ -57,6 +57,9 @@ The main regression suite exercises IPv4 and IPv6 UDP and TCP through XFS,
 including the legacy socket trap, a descriptor above 32767, address and
 datagram boundaries, polling, zero-length datagrams, blocking and
 nonblocking TCP connection setup, partial reads, and half-close with EOF.
+The TCP cases hold the peer idle until accept, receive or a backpressured
+send has blocked. They verify progress when the peer acts and EINTR
+when the profile supports signals.
 Release presets leave the fixture disabled.
 
 The native QEMU profiles also replace the separate pc-x86_64, virt ARM
