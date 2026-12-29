@@ -97,6 +97,8 @@ address layouts use 16 bytes for IPv4 and 28 for IPv6. Family and IPv6
 scope use native byte order, while port and address use network byte
 order. A bind may use a wildcard or the loopback address. Destinations
 must use 127.0.0.1 or ::1. IPv6 scope and flow information must be zero.
+Once a UDP socket is connected, getsockname reports its loopback source
+address and local port, including after a wildcard or implicit bind.
 
 The scheduler root owns every raw UDP PCB. Socket operations use the
 bounded command queue with synchronous kernel staging for arguments and

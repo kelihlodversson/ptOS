@@ -19,6 +19,37 @@ void test_udp_loopback(void);
 
 #define CHECK(expr) ptest_assert_msg((expr), #expr)
 
+static void connected_local_name(int family, LOOPBACK_ADDRESS loopback,
+                                 socklen_t address_size, BOOL wildcard_bind)
+{
+    LOOPBACK_ADDRESS local = {0}, peer = loopback, wildcard;
+    socklen_t size = sizeof(local);
+    long fd = socket(family, SOCK_DGRAM, 0);
+
+    CHECK(fd >= 0);
+    if (fd < 0)
+        return;
+    memset(&wildcard, 0, sizeof(wildcard));
+    wildcard.v4.family = family;
+    if (wildcard_bind)
+        CHECK(bind(fd, &wildcard.sa, address_size) == 0);
+    CHECK(getsockname(fd, &local.sa, &size) == 0 && size == address_size);
+    CHECK(!!(local.v4.port[0] || local.v4.port[1]) == wildcard_bind);
+    memcpy(wildcard.v4.port, local.v4.port, sizeof(wildcard.v4.port));
+    CHECK(!memcmp(&local, &wildcard, address_size));
+
+    peer.v4.port[1] = 9;
+    CHECK(connect(fd, &peer.sa, address_size) == 0);
+    size = sizeof(local);
+    CHECK(getsockname(fd, &local.sa, &size) == 0 && size == address_size);
+    CHECK(local.v4.port[0] || local.v4.port[1]);
+    if (wildcard_bind)
+        CHECK(!memcmp(local.v4.port, wildcard.v4.port, sizeof(local.v4.port)));
+    memcpy(loopback.v4.port, local.v4.port, sizeof(loopback.v4.port));
+    CHECK(!memcmp(&local, &loopback, address_size));
+    CHECK(close(fd) == 0);
+}
+
 static void roundtrip(int family, LOOPBACK_ADDRESS loopback, socklen_t address_size)
 {
     const int32_t high_fd = 0x8000;
@@ -110,8 +141,12 @@ void test_udp_loopback(void)
 
     ptest_begin("IPv4 UDP loopback sockets");
     roundtrip(PTOS_AF_INET, ip4, sizeof(ip4.v4));
+    connected_local_name(PTOS_AF_INET, ip4, sizeof(ip4.v4), FALSE);
+    connected_local_name(PTOS_AF_INET, ip4, sizeof(ip4.v4), TRUE);
     ptest_pass();
     ptest_begin("IPv6 UDP loopback sockets");
     roundtrip(PTOS_AF_INET6, ip6, sizeof(ip6.v6));
+    connected_local_name(PTOS_AF_INET6, ip6, sizeof(ip6.v6), FALSE);
+    connected_local_name(PTOS_AF_INET6, ip6, sizeof(ip6.v6), TRUE);
     ptest_pass();
 }

@@ -146,9 +146,16 @@ static LONG dispatch_udp(const LWIP_COMMAND_ARGS *args)
         return udp_error(udp_bind(pcb, &address, request->name.port));
     case UDP_CONNECT:
         return udp_error(udp_connect(pcb, &address, request->name.port));
-    case UDP_LOCAL:
-        pack_name(&request->name, &pcb->local_ip, pcb->local_port);
+    case UDP_LOCAL: {
+        const ip_addr_t *local = &pcb->local_ip;
+
+        /* A connected wildcard PCB sends from the only loopback address
+         * for this family, which is also the peer's address. */
+        if ((pcb->flags & UDP_FLAGS_CONNECTED) && ip_addr_isany(local))
+            local = &pcb->remote_ip;
+        pack_name(&request->name, local, pcb->local_port);
         return E_OK;
+    }
     case UDP_PEER:
         if (!(pcb->flags & UDP_FLAGS_CONNECTED))
             return ENOTCONN;
