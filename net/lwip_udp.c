@@ -2,6 +2,7 @@
 #include "emutos.h"
 #include "fpoll_kernel.h"
 #include "gemerror.h"
+#include "lwip_address.h"
 #include "lwip_core.h"
 #include "lwip_udp.h"
 #include "socket_abi.h"
@@ -27,7 +28,7 @@ typedef struct {
     UDP_OPERATION operation;
     LWIP_UDP_SOCKET *udp;
     ULONG family;
-    LWIP_UDP_NAME name;
+    IP_SOCKET_NAME name;
     const void *payload;
     ULONG length;
     BOOL addressed;
@@ -46,28 +47,6 @@ static LONG udp_error(err_t error)
     }
 }
 
-static void pack_name(LWIP_UDP_NAME *name, const ip_addr_t *ip, UWORD port)
-{
-    memset(name, 0, sizeof(*name));
-    name->port = port;
-    if (IP_IS_V6(ip))
-        memcpy(name->address, ip_2_ip6(ip)->addr, 16);
-    else
-        memcpy(name->address, &ip_2_ip4(ip)->addr, 4);
-}
-
-static void unpack_name(ip_addr_t *ip, ULONG family, const LWIP_UDP_NAME *name)
-{
-    memset(ip, 0, sizeof(*ip));
-    if (family == PTOS_AF_INET6) {
-        IP_SET_TYPE_VAL(*ip, IPADDR_TYPE_V6);
-        memcpy(ip_2_ip6(ip)->addr, name->address, 16);
-    } else {
-        IP_SET_TYPE_VAL(*ip, IPADDR_TYPE_V4);
-        memcpy(&ip_2_ip4(ip)->addr, name->address, 4);
-    }
-}
-
 static void udp_received(void *argument, struct udp_pcb *pcb, struct pbuf *buffer,
                          const ip_addr_t *address, u16_t port)
 {
@@ -79,7 +58,7 @@ static void udp_received(void *argument, struct udp_pcb *pcb, struct pbuf *buffe
         LWIP_UDP_RECORD *record = &udp->records[(udp->head + udp->queued) % UDP_RECEIVE_LIMIT];
 
         if (pbuf_copy_partial(buffer, record->data, buffer->tot_len, 0) == buffer->tot_len) {
-            pack_name(&record->source, address, port);
+            lwip_pack_name(&record->source, address, port);
             record->length = buffer->tot_len;
             udp->queued++;
             fpoll_notify();
@@ -138,7 +117,7 @@ static LONG dispatch_udp(const LWIP_COMMAND_ARGS *args)
     if (request->udp->retiring || !request->udp->pcb)
         return EIHNDL;
     pcb = request->udp->pcb;
-    unpack_name(&address, request->udp->family, &request->name);
+    lwip_unpack_name(&address, request->udp->family, &request->name);
     switch (request->operation) {
     case UDP_BIND:
         if (pcb->local_port)
@@ -153,13 +132,13 @@ static LONG dispatch_udp(const LWIP_COMMAND_ARGS *args)
          * for this family, which is also the peer's address. */
         if ((pcb->flags & UDP_FLAGS_CONNECTED) && ip_addr_isany(local))
             local = &pcb->remote_ip;
-        pack_name(&request->name, local, pcb->local_port);
+        lwip_pack_name(&request->name, local, pcb->local_port);
         return E_OK;
     }
     case UDP_PEER:
         if (!(pcb->flags & UDP_FLAGS_CONNECTED))
             return ENOTCONN;
-        pack_name(&request->name, &pcb->remote_ip, pcb->remote_port);
+        lwip_pack_name(&request->name, &pcb->remote_ip, pcb->remote_port);
         return E_OK;
     case UDP_SEND:
         return udp_send_request(pcb, request, &address);
@@ -206,19 +185,19 @@ void lwip_udp_retire(void)
     }
 }
 
-LONG lwip_udp_bind(LWIP_UDP_SOCKET *udp, const LWIP_UDP_NAME *name)
+LONG lwip_udp_bind(LWIP_UDP_SOCKET *udp, const IP_SOCKET_NAME *name)
 {
     UDP_REQUEST request = {.operation = UDP_BIND, .udp = udp, .name = *name};
     return lwip_command_call(dispatch_udp, &request);
 }
 
-LONG lwip_udp_connect(LWIP_UDP_SOCKET *udp, const LWIP_UDP_NAME *name)
+LONG lwip_udp_connect(LWIP_UDP_SOCKET *udp, const IP_SOCKET_NAME *name)
 {
     UDP_REQUEST request = {.operation = UDP_CONNECT, .udp = udp, .name = *name};
     return lwip_command_call(dispatch_udp, &request);
 }
 
-LONG lwip_udp_name(LWIP_UDP_SOCKET *udp, BOOL peer, LWIP_UDP_NAME *name)
+LONG lwip_udp_name(LWIP_UDP_SOCKET *udp, BOOL peer, IP_SOCKET_NAME *name)
 {
     UDP_REQUEST request = {.operation = peer ? UDP_PEER : UDP_LOCAL, .udp = udp};
     LONG rc = lwip_command_call(dispatch_udp, &request);
@@ -228,7 +207,7 @@ LONG lwip_udp_name(LWIP_UDP_SOCKET *udp, BOOL peer, LWIP_UDP_NAME *name)
     return rc;
 }
 
-LONG lwip_udp_send(LWIP_UDP_SOCKET *udp, const LWIP_UDP_NAME *name, const void *payload, ULONG length)
+LONG lwip_udp_send(LWIP_UDP_SOCKET *udp, const IP_SOCKET_NAME *name, const void *payload, ULONG length)
 {
     UDP_REQUEST request = {.operation = UDP_SEND, .udp = udp, .length = length,
                            .payload = payload, .addressed = name != NULL};

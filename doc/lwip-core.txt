@@ -53,7 +53,7 @@ The one interface is private loopback at 127.0.0.1 and ::1. A fixed queue
 owns at most eight pool-backed packet copies of up to 1500 bytes each.
 The worker processes at most four queued packets in one batch, counting
 only packets present at the start of that batch. The core configures a
-12 KiB lwIP heap, 16 packet-pool entries of 640 bytes, four UDP PCBs, four
+12 KiB lwIP heap, 16 packet-pool entries of 640 bytes, four UDP PCBs, eight
 active TCP PCBs, two listening TCP PCBs and twelve TCP segments. The
 fixtures verify pool and queue exhaustion and recovery, UDP payloads and
 TCP payloads on both IP versions, timer wrap and idle progress. The test
@@ -110,8 +110,27 @@ additional datagrams. The last close marks the PCB for retirement by
 the worker.
 
 The XFS adapter covers bind, connect, local and peer names, scalar
-datagram send and receive, read and write, and Fpoll. Connected stream
-sockets and vectored socket I/O remain part of #1221.
+datagram send and receive, read and write, and Fpoll.
+
+TCP sockets
+-----------
+
+The same profiles provide AF_INET and AF_INET6 stream sockets over XFS.
+Listeners bind to loopback or a wildcard and queue up to two accepted
+connections. Connect uses the scheduler wait path in blocking mode.
+In nonblocking mode a pending connection returns EINPROGRESS. Fpoll
+and SO_ERROR report completion or failure.
+
+The worker owns the raw TCP PCBs and publishes read, write and accept
+readiness to Fpoll. Each stream has a receive ring sized to the TCP
+window. The worker restores that window as readers consume bytes.
+Scalar calls transfer up to 512 bytes at a time. A write shutdown sends
+FIN and leaves the receive side usable. Buffered data precedes EOF.
+The worker detaches callbacks on last close and lwIP retains any
+closing or TIME_WAIT PCB until the protocol releases it.
+
+Vectored socket I/O, extended address modes and options remain part
+of #1221.
 
 Admission and follow-up
 -----------------------
@@ -134,7 +153,7 @@ Set LWIP_CORE_TEST=1 for tools/ci-regression.sh on virt-arm-aspace,
 virt-m68k-aspace, virt-m68k-aspace-fastcall or pc-x86_64. The standard
 native timer CI profiles use this switch and require the lwIP pass receipts
 in their existing run logs. Their main regression suite also exercises
-UDP through both GEMDOS descriptor widths for IPv4 and IPv6.
+TCP and UDP through both GEMDOS descriptor widths for IPv4 and IPv6.
 
 The port and upstream objects in the qualification build contribute
 approximately 97 KiB of code and read-only sections on ARM, 95 KiB on

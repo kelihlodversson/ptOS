@@ -17,7 +17,7 @@ obj/lwip_ip6_addr.c: lib/lwip/src/core/ipv6/ip6_addr.c net/lwip/ip6-format-bound
 
 obj/lwip_src_ip6_addr.o: obj/lwip_ip6_addr.c $(M68K_LOCAL_LABEL_FIX)
 
-obj/lwip_core.o obj/lwip_commands.o obj/lwip_probe.o obj/lwip_udp.o: | lib/lwip/src/include/lwip/init.h
+obj/lwip_core.o obj/lwip_commands.o obj/lwip_probe.o obj/lwip_udp.o obj/lwip_tcp.o: | lib/lwip/src/include/lwip/init.h
 
 $(addprefix obj/,$(LWIP_OBJECTS)): CFLAGS += $(net_copts)
 $(addprefix obj/,$(LWIP_OBJECTS)): | obj

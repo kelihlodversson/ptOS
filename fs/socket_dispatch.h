@@ -47,6 +47,7 @@ typedef struct {
      * A backend that can wait must recheck the descriptor binding. */
     LONG (*call)(const SOCKET_ENDPOINT *endpoint, const SOCKET_REQUEST *request,
                  PROCESS_FD max_fd);
+    ULONG type; /* Zero lets the backend handle all types for its family. */
 } SOCKET_BACKEND;
 
 LONG socket_dispatch(WORD fn, const ULONG args[6], PROCESS_FD max_fd);

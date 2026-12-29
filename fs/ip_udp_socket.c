@@ -4,13 +4,13 @@
 #include "fpipe.h"
 #include "fpoll_kernel.h"
 #include "gemerror.h"
+#include "ip_socket.h"
 #include "ksched.h"
 #include "ksched_sequence.h"
 #include "lwip_udp.h"
 #include "socket_dispatch.h"
 #include "string.h"
 #include "unix_socket_abi.h"
-#include "user_callback.h"
 
 typedef struct {
     XFS_FILE file;
@@ -18,85 +18,10 @@ typedef struct {
     ULONG family;
 } UDP_FILE;
 
-typedef union {
-    PTOS_SOCKADDR_IN v4;
-    PTOS_SOCKADDR_IN6 v6;
-} UDP_ADDRESS;
-
 typedef struct {
     UDP_FILE *file;
     const SOCKET_ENDPOINT *endpoint;
 } UDP_WAIT;
-
-static BOOL command_allowed(void)
-{
-#if CONF_WITH_USER_CALLBACKS
-    if (user_callback_active())
-        return FALSE;
-#endif
-    return ksched_spawn_allowed() && ksched_exit_thread(run);
-}
-
-static ULONG address_size(const UDP_FILE *file)
-{
-    return file->family == PTOS_AF_INET6 ? sizeof(PTOS_SOCKADDR_IN6) : sizeof(PTOS_SOCKADDR_IN);
-}
-
-static LONG read_name(const UDP_FILE *file, ULONG address, ULONG length, BOOL bind, LWIP_UDP_NAME *name)
-{
-    static const UBYTE zero[16] = {0};
-    static const UBYTE loop4[4] = {127, 0, 0, 1};
-    static const UBYTE loop6[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
-    UDP_ADDRESS value;
-    const UBYTE *bytes, *loop;
-    unsigned size;
-    LONG rc;
-
-    if (length != address_size(file))
-        return EINVAL;
-    rc = socket_copy_user(address, &value, length, FALSE);
-    if (rc != E_OK)
-        return rc;
-    if (value.v4.family != file->family)
-        return EAFNOSUPPORT;
-    if (file->family == PTOS_AF_INET6) {
-        if (value.v6.scope || memcmp(value.v6.flowinfo, zero, 4))
-            return EINVAL;
-        bytes = value.v6.address;
-        loop = loop6;
-        size = sizeof(loop6);
-    } else {
-        if (memcmp(value.v4.padding, zero, sizeof(value.v4.padding)))
-            return EINVAL;
-        bytes = value.v4.address;
-        loop = loop4;
-        size = sizeof(loop4);
-    }
-    if (memcmp(bytes, loop, size) && (!bind || memcmp(bytes, zero, size)))
-        return EACCDN;
-    memset(name, 0, sizeof(*name));
-    name->port = ((UWORD)value.v4.port[0] << 8) | value.v4.port[1];
-    memcpy(name->address, bytes, size);
-    return name->port || bind ? E_OK : EINVAL;
-}
-
-static LONG write_name(const UDP_FILE *file, SOCKET_ADDRESS_OUTPUT *out, const LWIP_UDP_NAME *name)
-{
-    UDP_ADDRESS value = {0};
-
-    if (file->family == PTOS_AF_INET6) {
-        value.v6.family = PTOS_AF_INET6;
-        value.v6.port[0] = name->port >> 8;
-        value.v6.port[1] = name->port;
-        memcpy(value.v6.address, name->address, sizeof(value.v6.address));
-    } else {
-        value.v4.family = PTOS_AF_INET;
-        value.v4.port[0] = name->port >> 8;
-        value.v4.port[1] = name->port;
-        memcpy(value.v4.address, name->address, sizeof(value.v4.address));
-    }
-    return socket_write_address(out, &value, address_size(file));
-}
 
 static BOOL fd_invalid(const SOCKET_ENDPOINT *endpoint)
 {
@@ -126,7 +51,7 @@ static LONG receive_wait(UDP_WAIT *wait, ULONG flags)
         if (lwip_udp_peek(wait->file->udp))
             return E_OK;
         if ((flags & PTOS_MSG_DONTWAIT) || (wait->file->file.fp.flags & GEMDOS_O_NDELAY) ||
-            !command_allowed())
+            !ip_socket_can_wait())
             return EAGAIN;
         status = ksched_wait_signal_observed(receive_ready, wait, &observation);
         if (status != KSCHED_WAIT_READY)
@@ -150,7 +75,7 @@ static LONG receive_datagram(UDP_FILE *file, const SOCKET_ENDPOINT *endpoint, vo
         return EINVAL;
     if (length > LWIP_UDP_PAYLOAD)
         length = LWIP_UDP_PAYLOAD;
-    rc = socket_prepare_address(&output, name, namelen, address_size(file));
+    rc = socket_prepare_address(&output, name, namelen, ip_socket_address_size(file->family));
     if (rc == E_OK && length && !kernel)
         rc = kproc_user_copy_begin(&copy, buffer, length, TRUE);
     if (rc == E_OK)
@@ -165,7 +90,7 @@ static LONG receive_datagram(UDP_FILE *file, const SOCKET_ENDPOINT *endpoint, vo
         else if (bytes && !kproc_user_copy_range(&copy, 0, (void *)record->data, bytes))
             rc = EIMBA;
         if (rc == E_OK)
-            rc = write_name(file, &output, &record->source);
+            rc = ip_socket_write_name(file->family, &output, &record->source);
         if (rc == E_OK) {
             rc = flags & PTOS_MSG_TRUNC ? record->length : bytes;
             if (!(flags & PTOS_MSG_PEEK))
@@ -180,7 +105,7 @@ static LONG receive_datagram(UDP_FILE *file, const SOCKET_ENDPOINT *endpoint, vo
 static LONG send_datagram(UDP_FILE *file, const SOCKET_ENDPOINT *endpoint, const void *kernel,
                           ULONG buffer, ULONG length, ULONG flags, ULONG name, ULONG namelen)
 {
-    LWIP_UDP_NAME dest;
+    IP_SOCKET_NAME dest;
     UBYTE staging[LWIP_UDP_PAYLOAD];
     LONG rc;
 
@@ -188,12 +113,12 @@ static LONG send_datagram(UDP_FILE *file, const SOCKET_ENDPOINT *endpoint, const
         return EOPNOTSUPP;
     if ((LONG)length < 0 || (!name && namelen))
         return EINVAL;
-    if (!command_allowed())
+    if (!ip_socket_can_wait())
         return EAGAIN;
     if (length > sizeof(staging))
         return EMSGSIZE;
     if (name) {
-        rc = read_name(file, name, namelen, FALSE, &dest);
+        rc = ip_socket_read_name(file->family, name, namelen, FALSE, &dest);
         if (rc != E_OK)
             return rc;
     }
@@ -340,7 +265,7 @@ static LONG udp_create(ULONG family, ULONG type, ULONG protocol, BOOL pair, ULON
         return ESOCKTNOSUPPORT;
     if (protocol && protocol != PTOS_IPPROTO_UDP)
         return EPROTONOSUPPORT;
-    if (!command_allowed())
+    if (!ip_socket_can_wait())
         return EAGAIN;
     if (ksched_cancellation_pending())
         return EACCDN;
@@ -367,16 +292,16 @@ static LONG udp_getname(UDP_FILE *file, const SOCKET_ENDPOINT *endpoint, BOOL pe
                        ULONG address, ULONG length)
 {
     SOCKET_ADDRESS_OUTPUT output = {0};
-    LWIP_UDP_NAME name;
+    IP_SOCKET_NAME name;
     LONG rc;
 
-    if (!command_allowed())
+    if (!ip_socket_can_wait())
         return EAGAIN;
-    rc = socket_prepare_address(&output, address, length, address_size(file));
+    rc = socket_prepare_address(&output, address, length, ip_socket_address_size(file->family));
     if (rc == E_OK)
         rc = fd_invalid(endpoint) ? EIHNDL : lwip_udp_name(file->udp, peer, &name);
     if (rc == E_OK)
-        rc = write_name(file, &output, &name);
+        rc = ip_socket_write_name(file->family, &output, &name);
     socket_release_address(&output);
     return rc;
 }
@@ -386,16 +311,16 @@ static LONG udp_call(const SOCKET_ENDPOINT *endpoint, const SOCKET_REQUEST *requ
     UDP_FILE *file = (UDP_FILE *)endpoint->file;
     const SOCKET_MESSAGE_ARGS *message = &request->arg.message;
     const SOCKET_OPTION_ARGS *option = &request->arg.option;
-    LWIP_UDP_NAME name;
+    IP_SOCKET_NAME name;
     LONG rc, value;
 
     UNUSED(max_fd);
     switch (request->op) {
     case GEMDOS_FBIND:
     case GEMDOS_FCONNECT:
-        if (!command_allowed())
+        if (!ip_socket_can_wait())
             return EAGAIN;
-        rc = read_name(file, request->arg.name.address, request->arg.name.length,
+        rc = ip_socket_read_name(file->family, request->arg.name.address, request->arg.name.length,
                        request->op == GEMDOS_FBIND, &name);
         if (rc != E_OK)
             return rc;
@@ -430,5 +355,5 @@ static LONG udp_call(const SOCKET_ENDPOINT *endpoint, const SOCKET_REQUEST *requ
     }
 }
 
-const SOCKET_BACKEND inet_socket_backend = {PTOS_AF_INET, &udp_device, udp_create, udp_call};
-const SOCKET_BACKEND inet6_socket_backend = {PTOS_AF_INET6, &udp_device, udp_create, udp_call};
+const SOCKET_BACKEND inet_socket_backend = {PTOS_AF_INET, &udp_device, udp_create, udp_call, PTOS_SOCK_DGRAM};
+const SOCKET_BACKEND inet6_socket_backend = {PTOS_AF_INET6, &udp_device, udp_create, udp_call, PTOS_SOCK_DGRAM};

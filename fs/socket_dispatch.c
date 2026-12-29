@@ -12,6 +12,8 @@ extern const SOCKET_BACKEND unix_socket_backend;
 #if CONF_WITH_LWIP_LOOPBACK_TEST
 extern const SOCKET_BACKEND inet_socket_backend;
 extern const SOCKET_BACKEND inet6_socket_backend;
+extern const SOCKET_BACKEND inet_tcp_socket_backend;
+extern const SOCKET_BACKEND inet6_tcp_socket_backend;
 #endif
 
 /* Register protocol families here. Only creation selects by address family;
@@ -20,6 +22,7 @@ static const SOCKET_BACKEND *const socket_backends[] = {
     &unix_socket_backend,
 #if CONF_WITH_LWIP_LOOPBACK_TEST
     &inet_socket_backend, &inet6_socket_backend,
+    &inet_tcp_socket_backend, &inet6_tcp_socket_backend,
 #endif
 };
 
@@ -73,11 +76,17 @@ LONG socket_dispatch(WORD fn, const ULONG args[6], PROCESS_FD max_fd)
     if (!process_files_managed(run))
         return EACCDN;
     if (fn == GEMDOS_FSOCKET || fn == GEMDOS_FSOCKETPAIR) {
-        for (i = 0; i < ARRAY_SIZE(socket_backends); i++)
-            if (socket_backends[i]->family == args[0])
-                return socket_backends[i]->create(args[0], args[1], args[2],
-                                                   fn == GEMDOS_FSOCKETPAIR, args[3], max_fd);
-        return EAFNOSUPPORT;
+        rc = EAFNOSUPPORT;
+        for (i = 0; i < ARRAY_SIZE(socket_backends); i++) {
+            const SOCKET_BACKEND *backend = socket_backends[i];
+
+            if (backend->family != args[0])
+                continue;
+            if (!backend->type || backend->type == args[1])
+                return backend->create(args[0], args[1], args[2], fn == GEMDOS_FSOCKETPAIR, args[3], max_fd);
+            rc = fn == GEMDOS_FSOCKETPAIR ? EOPNOTSUPP : ESOCKTNOSUPPORT;
+        }
+        return rc;
     }
 
     endpoint.owner = run;
