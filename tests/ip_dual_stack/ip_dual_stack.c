@@ -61,6 +61,32 @@ static void check_v6only(long fd, long expected)
           length == sizeof(setting) && setting == expected);
 }
 
+static void check_native_ipv6_overlap(int type)
+{
+    IP_ADDRESS local = ipv6, wildcard = any6;
+    long native = socket(PTOS_AF_INET6, type, 0);
+    long dual = socket(PTOS_AF_INET6, type, 0);
+
+    CHECK(native >= 0 && dual >= 0);
+    if (native < 0 || dual < 0)
+        goto done;
+    CHECK(bind(native, &local.sa, sizeof(local.v6)) == 0 &&
+          local_name(native, &local, sizeof(local.v6)));
+    same_port(&wildcard, &local);
+    CHECK(bind(dual, &wildcard.sa, sizeof(wildcard.v6)) == -1 && errno == EADDRINUSE);
+    CHECK(close(native) == 0);
+    native = -1;
+    CHECK(bind(dual, &wildcard.sa, sizeof(wildcard.v6)) == 0);
+    native = socket(PTOS_AF_INET6, type, 0);
+    CHECK(native >= 0);
+    if (native >= 0)
+        CHECK(bind(native, &local.sa, sizeof(local.v6)) == -1 && errno == EADDRINUSE);
+
+done:
+    close_fd(dual);
+    close_fd(native);
+}
+
 static void check_binding_policy(int type)
 {
     IP_ADDRESS local = ipv4, wildcard = any6, destination = mapped4;
@@ -242,10 +268,12 @@ done:
 void test_ip_dual_stack(void)
 {
     ptest_begin("IPv4-mapped UDP and IPv6-only binding");
+    check_native_ipv6_overlap(SOCK_DGRAM);
     check_binding_policy(SOCK_DGRAM);
     dual_udp();
     ptest_pass();
     ptest_begin("IPv4-mapped TCP and IPv6-only binding");
+    check_native_ipv6_overlap(SOCK_STREAM);
     check_binding_policy(SOCK_STREAM);
     mapped_tcp(FALSE);
     mapped_tcp(TRUE);
