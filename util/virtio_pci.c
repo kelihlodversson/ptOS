@@ -295,14 +295,9 @@ static BOOL pci_read_generation(const VIRTIO_DEV *dev, ULONG *generation)
     return common_read(dev, PCI_COMMON_CONFIG_GENERATION, 1, generation);
 }
 
-static BOOL pci_read_device_config_byte(const VIRTIO_DEV *dev, ULONG offset, UBYTE *value)
+static BOOL pci_read_device_config(const VIRTIO_DEV *dev, ULONG offset, UWORD width, ULONG *value)
 {
-    ULONG data;
-
-    if (access_region(&dev->pci, &dev->pci.device, offset, 1, FALSE, &data) != PCI_SUCCESSFUL)
-        return FALSE;
-    *value = (UBYTE)data;
-    return TRUE;
+    return access_region(&dev->pci, &dev->pci.device, offset, width, FALSE, value) == PCI_SUCCESSFUL;
 }
 
 static BOOL pci_prepare_queue(VIRTIO_DEV *dev, VIRTIO_QUEUE *queue, const VIRTIO_RING_ADDRESSES *address)
@@ -365,7 +360,7 @@ static const struct virtio_transport pci_transport = {
     .read_features = pci_read_device_features,
     .write_features = pci_write_driver_features,
     .read_generation = pci_read_generation,
-    .read_config_byte = pci_read_device_config_byte,
+    .read_config = pci_read_device_config,
     .prepare_queue = pci_prepare_queue,
     .enable_queue = pci_enable_queue,
     .finish_reset = pci_finish_device_reset,

@@ -39,16 +39,6 @@ struct virtio_net_port {
 
 static struct virtio_net_port ports[VIRTIO_NET_PORTS];
 
-static BOOL config_word(const VIRTIO_DEV *dev, ULONG offset, UWORD *value)
-{
-    UBYTE data[2];
-
-    if (!virtio_read_device_config(dev, offset, data, sizeof(data)))
-        return FALSE;
-    *value = data[0] | ((UWORD)data[1] << 8);
-    return TRUE;
-}
-
 static BOOL link_status(const VIRTIO_DEV *dev, BOOL *carrier)
 {
     UWORD status;
@@ -57,7 +47,7 @@ static BOOL link_status(const VIRTIO_DEV *dev, BOOL *carrier)
         *carrier = TRUE;
         return TRUE;
     }
-    if (!config_word(dev, VIRTIO_NET_CFG_STATUS, &status))
+    if (!virtio_read_device_word(dev, VIRTIO_NET_CFG_STATUS, &status))
         return FALSE;
     *carrier = (status & VIRTIO_NET_S_LINK_UP) != 0;
     return TRUE;
@@ -70,14 +60,14 @@ static BOOL read_identity(struct virtio_net_port *port)
     UBYTE bits = 0;
     unsigned i;
 
-    if (!virtio_read_device_config(&port->dev, VIRTIO_NET_CFG_MAC, mac, PTOS_XIF_ETH_ADDR_SIZE))
+    if (!virtio_read_device_bytes(&port->dev, VIRTIO_NET_CFG_MAC, mac, PTOS_XIF_ETH_ADDR_SIZE))
         return FALSE;
     for (i = 0; i < PTOS_XIF_ETH_ADDR_SIZE; i++)
         bits |= mac[i];
     if (!bits || (mac[0] & 1U))
         return FALSE;
     if ((port->dev.accepted_features & VIRTIO_NET_F_MTU) &&
-        !config_word(&port->dev, VIRTIO_NET_CFG_MTU, &mtu))
+        !virtio_read_device_word(&port->dev, VIRTIO_NET_CFG_MTU, &mtu))
         return FALSE;
     port->interface.hwlocal.len = PTOS_XIF_ETH_ADDR_SIZE;
     port->interface.mtu = mtu < PTOS_XIF_ETH_MTU_MAX ? mtu : PTOS_XIF_ETH_MTU_MAX;

@@ -138,13 +138,16 @@ static BOOL mmio_read_generation(const VIRTIO_DEV *dev, ULONG *generation)
     return TRUE;
 }
 
-static BOOL mmio_read_config_byte(const VIRTIO_DEV *dev, ULONG offset, UBYTE *value)
+static BOOL mmio_read_config(const VIRTIO_DEV *dev, ULONG offset, UWORD width, ULONG *value)
 {
     const volatile UBYTE *config = (const volatile UBYTE *)(mmio_regs(dev) + 1);
 
-    if (offset >= VIRTIO_MMIO_STRIDE - sizeof(VIRTIO_MMIO_REGS))
+    if (offset > VIRTIO_MMIO_STRIDE - sizeof(VIRTIO_MMIO_REGS) - width)
         return FALSE;
-    *value = config[offset];
+    if (width == 1)
+        *value = config[offset];
+    else
+        *value = le2cpu16(*(const volatile UWORD *)(config + offset));
     return TRUE;
 }
 
@@ -216,7 +219,7 @@ static const struct virtio_transport mmio_transport = {
     .read_features = mmio_read_features,
     .write_features = mmio_write_features,
     .read_generation = mmio_read_generation,
-    .read_config_byte = mmio_read_config_byte,
+    .read_config = mmio_read_config,
     .prepare_queue = mmio_prepare_queue,
     .enable_queue = mmio_enable_queue,
     .dma_address = mmio_dma_address,

@@ -132,8 +132,9 @@ BOOL virtio_find_device(UWORD want_device_id, WORD nth, VIRTIO_DEV *dev, WORD *s
 /* Open the nth modern device using the platform transport. The required
  * low feature bits must be present. Accept the offered optional bits. */
 BOOL virtio_open(UWORD type, UWORD index, ULONG required, ULONG optional, VIRTIO_DEV *dev);
-/* Copy a bounded, generation-consistent snapshot of the device config. */
-BOOL virtio_read_device_config(const VIRTIO_DEV *dev, ULONG offset, UBYTE *data, UWORD length);
+/* Read byte fields or one little-endian word in a consistent config generation. */
+BOOL virtio_read_device_bytes(const VIRTIO_DEV *dev, ULONG offset, UBYTE *data, UWORD length);
+BOOL virtio_read_device_word(const VIRTIO_DEV *dev, ULONG offset, UWORD *value);
 
 /* Attach queue storage before virtio_start(). Once bound, storage remains
  * owned until an acknowledged reset, even if queue enable then fails.

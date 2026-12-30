@@ -104,7 +104,7 @@ void virtio_net_probe(void)
     b = virtio_net_start(1);
     CHECK(b && a != b);
     CHECK(ptos_xif_get(a, &first) && ptos_xif_get(b, &second));
-    CHECK(first.carrier && second.carrier && first.mtu == 1500 && second.mtu == 1500);
+    CHECK(first.carrier && second.carrier && first.mtu == 1400 && second.mtu == 1500);
     CHECK(first.unit == 0 && second.unit == 1 && memcmp(first.address, second.address, sizeof(first.address)));
 
     arp_request(frame, second.address, first.address);

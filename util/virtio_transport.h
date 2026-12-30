@@ -22,7 +22,7 @@ struct virtio_transport {
     BOOL (*read_features)(const VIRTIO_DEV *dev, UWORD word, ULONG *features);
     BOOL (*write_features)(VIRTIO_DEV *dev, UWORD word, ULONG features);
     BOOL (*read_generation)(const VIRTIO_DEV *dev, ULONG *generation);
-    BOOL (*read_config_byte)(const VIRTIO_DEV *dev, ULONG offset, UBYTE *value);
+    BOOL (*read_config)(const VIRTIO_DEV *dev, ULONG offset, UWORD width, ULONG *value);
     BOOL (*prepare_queue)(VIRTIO_DEV *dev, VIRTIO_QUEUE *queue, const VIRTIO_RING_ADDRESSES *address);
     BOOL (*enable_queue)(VIRTIO_DEV *dev);
     BOOL (*finish_reset)(VIRTIO_DEV *dev);

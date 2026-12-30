@@ -96,20 +96,26 @@ BOOL virtio_open(UWORD type, UWORD index, ULONG required, ULONG optional, VIRTIO
 #endif
 }
 
-BOOL virtio_read_device_config(const VIRTIO_DEV *dev, ULONG offset, UBYTE *data, UWORD length)
+static BOOL read_config(const VIRTIO_DEV *dev, ULONG offset, void *data, UWORD count, UWORD width)
 {
     unsigned attempt;
     UWORD i;
-    ULONG before, after;
+    ULONG before, after, value;
+    ULONG length = (ULONG)count * width;
 
-    if (!dev->negotiated || !data || !length || offset > UINT32_MAX - (length - 1U))
+    if (!dev->negotiated || !data || !length || offset > UINT32_MAX - (length - 1U) ||
+        (offset & (width - 1U)))
         return FALSE;
     for (attempt = 0; attempt < VIRTIO_CONFIG_RETRIES; attempt++) {
         if (!dev->transport->read_generation(dev, &before))
             return FALSE;
-        for (i = 0; i < length; i++) {
-            if (!dev->transport->read_config_byte(dev, offset + i, &data[i]))
+        for (i = 0; i < count; i++) {
+            if (!dev->transport->read_config(dev, offset + (ULONG)i * width, width, &value))
                 return FALSE;
+            if (width == 1)
+                ((UBYTE *)data)[i] = (UBYTE)value;
+            else
+                ((UWORD *)data)[i] = (UWORD)value;
         }
         if (!dev->transport->read_generation(dev, &after))
             return FALSE;
@@ -117,6 +123,16 @@ BOOL virtio_read_device_config(const VIRTIO_DEV *dev, ULONG offset, UBYTE *data,
             return TRUE;
     }
     return FALSE;
+}
+
+BOOL virtio_read_device_bytes(const VIRTIO_DEV *dev, ULONG offset, UBYTE *data, UWORD length)
+{
+    return read_config(dev, offset, data, length, 1);
+}
+
+BOOL virtio_read_device_word(const VIRTIO_DEV *dev, ULONG offset, UWORD *value)
+{
+    return read_config(dev, offset, value, 1, 2);
 }
 
 BOOL virtio_dma_address(const VIRTIO_DEV *dev, const void *buf, ULONG length, UQUAD *address)
