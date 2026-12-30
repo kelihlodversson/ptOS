@@ -168,7 +168,8 @@ static pci_backend_t virt_pci_backend_ops = {
     virt_pci_bus_to_phys,
     virt_pci_phys_to_bus,
     virt_pci_hook_interrupt,
-    virt_pci_unhook_interrupt
+    virt_pci_unhook_interrupt,
+    FALSE
 };
 
 const pci_backend_t *virt_pci_backend(void)

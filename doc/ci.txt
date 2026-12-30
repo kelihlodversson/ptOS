@@ -61,6 +61,9 @@ the same profile exercises two independent queue banks in a register fixture,
 including doorbell selection, queue exhaustion, completion isolation and
 retained DMA ownership through a reset timeout and successful retry. The
 existing QEMU boots continue to exercise real virtio devices.
+The x32 profile enumerates a modern virtio RNG device on the PC PCI bus.
+The probe preserves the firmware's BAR assignments, checks the full 64-bit
+BAR address and reads the queue count through the PCI configuration window.
 The suite also requires the
 receipt for TCP and UDP over both IP versions, bounded packet allocation,
 THREAD progress before the packet queue drains, and timeout delivery on

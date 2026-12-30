@@ -369,7 +369,7 @@ menu "PCI bus support"
 
 config CONF_WITH_PCI
 	bool "PCI bus support"
-	depends on MACHINE_VIRT_ARM || TARGET_RPI4
+	depends on MACHINE_VIRT_ARM || TARGET_RPI4 || MACHINE_PC_X86_64
 	default y if MACHINE_VIRT_ARM
 	default y if TARGET_RPI4
 	help
@@ -391,6 +391,14 @@ config CONF_WITH_PCI_RPI4_BRCMSTB
 	default y
 	help
 	  Raspberry Pi 4 BCM2711 PCIe host bridge backend.
+
+config CONF_WITH_PCI_PC
+	bool
+	depends on CONF_WITH_PCI && MACHINE_PC_X86_64
+	default y
+	help
+	  Intel PC PCI configuration mechanism 1 with firmware-assigned
+	  bus numbers and resource addresses.
 
 endmenu
 

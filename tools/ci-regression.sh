@@ -160,6 +160,10 @@ fixture = config.syms['CONF_WITH_LWIP_LOOPBACK_TEST']
 fixture.set_value(2)
 if fixture.str_value != 'y':
     sys.exit(f'LWIP_CORE_TEST=1 is unavailable for {sys.argv[1]}')
+if config.syms['MACHINE_PC_X86_64'].str_value == 'y':
+    config.syms['CONF_WITH_PCI'].set_value(2)
+    if config.syms['CONF_WITH_PCI_PC'].str_value != 'y':
+        sys.exit('LWIP_CORE_TEST=1 requires the PC PCI fixture')
 config.write_config()
 PYCONFIG
 fi

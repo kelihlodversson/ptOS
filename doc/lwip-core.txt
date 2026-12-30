@@ -136,6 +136,22 @@ the ARP replies and verifies projection and buffer retirement. External
 devices and authorized address configuration require the later production
 network profile and its entropy readiness policy.
 
+PC virtio PCI discovery
+-----------------------
+
+The PC backend uses PCI configuration mechanism 1 after the firmware
+hands over the bus. The common PCI scanner walks assigned bus numbers.
+This backend leaves BARs and bridge numbering at the firmware's values.
+Direct PCI memory access and DMA mapping are separate transport work.
+
+The x32 fixture locates a modern virtio PCI RNG function and parses its
+vendor capabilities with a bounded walk. It retains the full address of
+the firmware-assigned memory BAR, including the upper dword when present.
+The device's PCI configuration access capability supplies a word read
+from common configuration without mapping that BAR into the kernel. The
+selector is restored before returning. The fixture checks the RNG queue
+count and leaves the device unstarted.
+
 Execution
 ---------
 

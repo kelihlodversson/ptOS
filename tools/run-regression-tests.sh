@@ -423,6 +423,10 @@ c.save(sys.argv[1])' "$disk/GEMSYS/FONTS/LIBSANS.TTC" \
         fi
         rm -f "$work/mon.sock"
         set -- qemu-system-x86_64 -machine pc -m 256 -cpu qemu64,+pdpe1gb
+        if grep -qx '#define CONF_WITH_PCI_PC 1' "$top/obj/autoconf.h" &&
+           grep -qx '#define CONF_WITH_LWIP_LOOPBACK_TEST 1' "$top/obj/autoconf.h"; then
+            set -- "$@" -device virtio-rng-pci,disable-legacy=on
+        fi
         if [ -n "${QEMU_DATA_DIR:-}" ]; then
             set -- "$@" -L "$QEMU_DATA_DIR"
         fi
@@ -718,6 +722,13 @@ fi
 
 # The kernel fixture must complete real protocol exchange and idle timers.
 if grep -q '^#define CONF_WITH_LWIP_LOOPBACK_TEST 1' "$top/obj/autoconf.h"; then
+    if grep -qx '#define CONF_WITH_PCI_PC 1' "$top/obj/autoconf.h"; then
+        if grep -aqE 'native virtio PCI firmware BAR [0-9a-f]{8}:[0-9a-f]{8} and config window: PASS' "$suite_log"; then
+            record 'native virtio PCI discovery' PASS
+        else
+            record 'native virtio PCI discovery' FAIL 'configured PCI capability probe did not pass'
+        fi
+    fi
     if grep -qx '#define CONF_WITH_VIRTIO 1' "$top/obj/autoconf.h"; then
         if grep -aqF 'native virtio MMIO independent queues and reset: PASS' "$suite_log"; then
             record 'native virtio MMIO queues' PASS

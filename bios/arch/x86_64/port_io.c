@@ -1,5 +1,5 @@
 /*
- * port_io.c - x86-64 port I/O primitives for bios/ide.c's ATA register access
+ * port_io.c - x86-64 port I/O primitives for ATA and PCI configuration
  *
  * See port_io.h's own comment for why this exists separately from the
  * shared, memory-mapped-register ATA protocol logic in bios/ide.c.
@@ -14,8 +14,6 @@
 #include "portab.h"
 #include "port_io.h"
 
-#if CONF_WITH_IDE
-
 UWORD port_inw(UWORD port)
 {
     UWORD val;
@@ -28,6 +26,21 @@ void port_outw(UWORD port, UWORD val)
 {
     __asm__ volatile ("outw %0, %1" :: "a"(val), "Nd"(port));
 }
+
+ULONG port_inl(UWORD port)
+{
+    ULONG val;
+
+    __asm__ volatile ("inl %1, %0" : "=a"(val) : "Nd"(port) : "memory");
+    return val;
+}
+
+void port_outl(UWORD port, ULONG val)
+{
+    __asm__ volatile ("outl %0, %1" :: "a"(val), "Nd"(port) : "memory");
+}
+
+#if CONF_WITH_IDE
 
 /*
  * `rep insw`/`rep outsw` auto-increment (R)DI/(R)SI and decrement (R)CX
