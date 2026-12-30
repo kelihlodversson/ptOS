@@ -34,13 +34,15 @@ static BOOL wait_event(long fd, UWORD event)
 static void check_stream_window(long client, long accepted)
 {
     char send_buffer[600], receive_buffer[600];
+    struct iovec vectors[] = {{send_buffer, 300}, {send_buffer + 300, 300}};
+    struct msghdr message = {.msg_iov = vectors, .msg_iovlen = 2};
     unsigned chunk, total = 0;
     long sent, received;
 
     for (chunk = 0; chunk < 6; chunk++) {
         memset(send_buffer, 'A' + chunk, sizeof(send_buffer));
         CHECK(wait_event(client, POLLOUT));
-        sent = send(client, send_buffer, sizeof(send_buffer), MSG_DONTWAIT);
+        sent = sendmsg(client, &message, MSG_DONTWAIT);
         CHECK(sent > 0 && sent <= 512);
         if (sent <= 0 || sent > 512)
             return;
@@ -64,6 +66,33 @@ static void check_stream_window(long client, long accepted)
         CHECK(!memcmp(send_buffer, receive_buffer, sent));
     }
     CHECK(total > 2048);
+}
+
+static void stream_vectors(long sender, long receiver)
+{
+    char too_long[512], first[2], second[3];
+    struct iovec send_iov[] = {{too_long, sizeof(too_long)}, {(void *)1, 1}};
+    struct iovec recv_iov[] = {{first, sizeof(first)}, {second, sizeof(second)}};
+    struct msghdr out = {.msg_iov = send_iov, .msg_iovlen = 2};
+    struct msghdr in = {.msg_iov = recv_iov, .msg_iovlen = 2};
+
+    CHECK(sendmsg(sender, &out, 0) == -1 && errno == EFAULT);
+    send_iov[0] = (struct iovec){"ab", 2};
+    send_iov[1] = (struct iovec){"cde", 3};
+    CHECK(sendmsg(sender, &out, 0) == 5);
+    CHECK(wait_event(receiver, POLLIN));
+    recv_iov[1].iov_base = (void *)1;
+    CHECK(recvmsg(receiver, &in, MSG_DONTWAIT) == -1 && errno == EFAULT);
+    recv_iov[1].iov_base = second;
+    CHECK(recvmsg(receiver, &in, MSG_PEEK | MSG_DONTWAIT) == 5 && in.msg_flags == 0);
+    CHECK(!memcmp(first, "ab", 2) && !memcmp(second, "cde", 3));
+    in.msg_iovlen = 1;
+    CHECK(recvmsg(receiver, &in, MSG_DONTWAIT) == 2 && in.msg_flags == 0);
+    in.msg_iov = recv_iov + 1;
+    CHECK(recvmsg(receiver, &in, MSG_DONTWAIT) == 3 && !memcmp(second, "cde", 3));
+    in.msg_iov = NULL;
+    in.msg_iovlen = 0;
+    CHECK(recvmsg(receiver, &in, MSG_DONTWAIT) == 0 && in.msg_flags == 0);
 }
 
 static void tcp_roundtrip(int family, LOOPBACK_ADDRESS loopback, socklen_t address_size, BOOL nonblock)
@@ -122,6 +151,7 @@ static void tcp_roundtrip(int family, LOOPBACK_ADDRESS loopback, socklen_t addre
     CHECK(close(accepted) == 0);
     accepted = high_fd;
     CHECK(recv(accepted, data, sizeof(data), MSG_DONTWAIT) == -1 && errno == EAGAIN);
+    stream_vectors(client, accepted);
     CHECK(write(client, "ping", 4) == 4);
     CHECK(wait_event(accepted, POLLIN));
     CHECK(recv(accepted, data, 1, MSG_PEEK | MSG_DONTWAIT) == 1 && data[0] == 'p');

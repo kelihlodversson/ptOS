@@ -60,104 +60,80 @@ static LONG receive_wait(UDP_WAIT *wait, ULONG flags)
 }
 
 static LONG receive_datagram(UDP_FILE *file, const SOCKET_ENDPOINT *endpoint, void *kernel,
-                             ULONG buffer, ULONG length, ULONG flags, ULONG name, ULONG namelen)
+                             const SOCKET_MESSAGE_ARGS *args, BOOL wide)
 {
     UDP_WAIT wait = {file, endpoint};
-    SOCKET_ADDRESS_OUTPUT output = {0};
-    KPROC_USER_COPY copy = {0};
-    const LWIP_UDP_RECORD *record;
-    ULONG bytes;
-    LONG rc;
+    IP_SOCKET_IO io = {0};
+    LONG rc = ip_socket_prepare_io(&io, args, file->family, LWIP_UDP_PAYLOAD, TRUE, wide, kernel != NULL);
 
-    if (flags & ~(PTOS_MSG_PEEK | PTOS_MSG_DONTWAIT | PTOS_MSG_TRUNC))
-        return EOPNOTSUPP;
-    if ((LONG)length < 0)
-        return EINVAL;
-    if (length > LWIP_UDP_PAYLOAD)
-        length = LWIP_UDP_PAYLOAD;
-    rc = socket_prepare_address(&output, name, namelen, ip_socket_address_size(file->family));
-    if (rc == E_OK && length && !kernel)
-        rc = kproc_user_copy_begin(&copy, buffer, length, TRUE);
     if (rc == E_OK)
-        rc = receive_wait(&wait, flags);
+        rc = receive_wait(&wait, args->flags);
     if (rc == E_OK) {
+        const LWIP_UDP_RECORD *record = lwip_udp_peek(file->udp);
+        ULONG length = io.payload.length;
+        ULONG bytes = length < record->length ? length : record->length;
+
         /* All ranges are pinned. The worker cannot run while this task
          * copies from the ring and commits consumption on the boot CPU. */
-        record = lwip_udp_peek(file->udp);
-        bytes = length < record->length ? length : record->length;
-        if (kernel)
-            memcpy(kernel, record->data, bytes);
-        else if (bytes && !kproc_user_copy_range(&copy, 0, (void *)record->data, bytes))
+        if (bytes && !socket_copy_io(&io.payload, kernel, (UBYTE *)record->data, bytes, TRUE))
             rc = EIMBA;
         if (rc == E_OK)
-            rc = ip_socket_write_name(file->family, &output, &record->source);
+            rc = ip_socket_finish_receive(&io, file->family, &record->source,
+                                          args->flags, bytes < record->length ? PTOS_MSG_TRUNC : 0);
         if (rc == E_OK) {
-            rc = flags & PTOS_MSG_TRUNC ? record->length : bytes;
-            if (!(flags & PTOS_MSG_PEEK))
+            rc = args->flags & PTOS_MSG_TRUNC ? record->length : bytes;
+            if (!(args->flags & PTOS_MSG_PEEK))
                 lwip_udp_pop(file->udp);
         }
     }
-    kproc_user_copy_end(&copy);
-    socket_release_address(&output);
+    ip_socket_release_io(&io);
     return rc;
 }
 
 static LONG send_datagram(UDP_FILE *file, const SOCKET_ENDPOINT *endpoint, const void *kernel,
-                          ULONG buffer, ULONG length, ULONG flags, ULONG name, ULONG namelen)
+                          const SOCKET_MESSAGE_ARGS *args, BOOL wide)
 {
+    IP_SOCKET_IO io = {0};
     IP_SOCKET_NAME dest;
     UBYTE staging[LWIP_UDP_PAYLOAD];
-    LONG rc;
+    LONG rc = ip_socket_prepare_io(&io, args, file->family, sizeof(staging), TRUE, wide, kernel != NULL);
+    unsigned length = io.payload.length;
 
-    if (flags & ~(PTOS_MSG_DONTWAIT | PTOS_MSG_NOSIGNAL))
-        return EOPNOTSUPP;
-    if ((LONG)length < 0 || (!name && namelen))
-        return EINVAL;
-    if (!ip_socket_can_wait())
-        return EAGAIN;
-    if (length > sizeof(staging))
-        return EMSGSIZE;
-    if (name) {
-        rc = ip_socket_read_name(file->family, name, namelen, FALSE, &dest);
-        if (rc != E_OK)
-            return rc;
-    }
-    if (!kernel && length) {
-        rc = socket_copy_user(buffer, staging, length, FALSE);
-        if (rc != E_OK)
-            return rc;
-    }
+    if (rc == E_OK && io.name)
+        rc = ip_socket_read_name(file->family, io.name, io.name_length, FALSE, &dest);
+    if (rc == E_OK && !kernel && length && !socket_copy_io(&io.payload, NULL, staging, length, FALSE))
+        rc = EIMBA;
+    ip_socket_release_io(&io);
+    if (rc != E_OK)
+        return rc;
     if (fd_invalid(endpoint))
         return EIHNDL;
     if (ksched_cancellation_pending())
         return EACCDN;
-    return lwip_udp_send(file->udp, name ? &dest : NULL, kernel ? kernel : staging, length);
+    return lwip_udp_send(file->udp, io.name ? &dest : NULL, kernel ? kernel : staging, length);
 }
 
 static long _cdecl udp_read(FILEPTR *fp, char *buffer, long length)
 {
-    if (length <= 0)
-        return length ? EINVAL : E_OK;
-    return receive_datagram((UDP_FILE *)fp, NULL, buffer, 0,
-                           length > LWIP_UDP_PAYLOAD ? LWIP_UDP_PAYLOAD : length, 0, 0, 0);
+    SOCKET_MESSAGE_ARGS args = {.length = length, .receive = TRUE};
+
+    return length ? receive_datagram((UDP_FILE *)fp, NULL, buffer, &args, FALSE) : E_OK;
 }
 
 static long _cdecl udp_write(FILEPTR *fp, const char *buffer, long length)
 {
-    if (length < 0)
-        return EINVAL;
-    if (length > LWIP_UDP_PAYLOAD)
-        return EMSGSIZE;
-    return send_datagram((UDP_FILE *)fp, NULL, buffer, 0, length, 0, 0, 0);
+    SOCKET_MESSAGE_ARGS args = {.length = length};
+
+    return send_datagram((UDP_FILE *)fp, NULL, buffer, &args, FALSE);
 }
 
 static long _cdecl udp_user_transfer(FILEPTR *fp, BOOL write, ULONG address, LONG length)
 {
-    if (length < 0)
-        return EINVAL;
+    SOCKET_MESSAGE_ARGS args = {.buffer = address, .length = length, .receive = !write};
+
     if (write)
-        return send_datagram((UDP_FILE *)fp, NULL, NULL, address, length, 0, 0, 0);
-    return length ? receive_datagram((UDP_FILE *)fp, NULL, NULL, address, length, 0, 0, 0) : E_OK;
+        return send_datagram((UDP_FILE *)fp, NULL, NULL, &args, FALSE);
+    return length ? receive_datagram((UDP_FILE *)fp, NULL, NULL, &args, FALSE) : E_OK;
 }
 
 static long _cdecl udp_seek(FILEPTR *fp, long offset, int whence)
@@ -314,7 +290,6 @@ static LONG udp_call(const SOCKET_ENDPOINT *endpoint, const SOCKET_REQUEST *requ
     IP_SOCKET_NAME name;
     LONG rc, value;
 
-    UNUSED(max_fd);
     switch (request->op) {
     case GEMDOS_FBIND:
     case GEMDOS_FCONNECT:
@@ -329,12 +304,10 @@ static LONG udp_call(const SOCKET_ENDPOINT *endpoint, const SOCKET_REQUEST *requ
         if (ksched_cancellation_pending())
             return EACCDN;
         return request->op == GEMDOS_FBIND ? lwip_udp_bind(file->udp, &name) : lwip_udp_connect(file->udp, &name);
-    case GEMDOS_FSENDTO:
-        return send_datagram(file, endpoint, NULL, message->buffer, message->length,
-                             message->flags, message->name, message->name_length);
-    case GEMDOS_FRECVFROM:
-        return receive_datagram(file, endpoint, NULL, message->buffer, message->length,
-                                message->flags, message->name, message->name_length);
+    case GEMDOS_FSENDTO: case GEMDOS_FSENDMSG:
+        return send_datagram(file, endpoint, NULL, message, max_fd > INT16_MAX);
+    case GEMDOS_FRECVFROM: case GEMDOS_FRECVMSG:
+        return receive_datagram(file, endpoint, NULL, message, max_fd > INT16_MAX);
     case GEMDOS_FGETSOCKNAME:
     case GEMDOS_FGETPEERNAME:
         return udp_getname(file, endpoint, request->op == GEMDOS_FGETPEERNAME,

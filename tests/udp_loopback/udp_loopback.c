@@ -4,6 +4,7 @@
 #include <mint/mintbind.h>
 #include <mint/osbind.h>
 #include <mint/poll.h>
+#include <mint/socket.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -18,6 +19,80 @@ typedef union {
 void test_udp_loopback(void);
 
 #define CHECK(expr) ptest_assert_msg((expr), #expr)
+
+static void datagram_vectors(long sender, long receiver, LOOPBACK_ADDRESS *target,
+                             const LOOPBACK_ADDRESS *source, socklen_t address_size)
+{
+    LOOPBACK_ADDRESS peer = {0};
+    char first[2], second[1], oversize[1201];
+    struct iovec send_iov[] = {{"ab", 2}, {NULL, 0}, {"cde", 3}};
+    struct iovec recv_iov[] = {{first, sizeof(first)}, {NULL, 0}, {second, sizeof(second)}};
+    struct msghdr out = {.msg_name = target, .msg_namelen = address_size,
+                         .msg_iov = send_iov, .msg_iovlen = 3};
+    struct msghdr in = {.msg_name = &peer, .msg_namelen = sizeof(peer),
+                        .msg_iov = recv_iov, .msg_iovlen = 3};
+    struct mint_msghdr raw_send = {.msg_name = target, .msg_namelen = address_size,
+                                  .msg_iov = send_iov, .msg_iovlen = 3};
+    struct {
+        struct mint_msghdr message;
+        uint32_t guard;
+    } raw_recv = {.message = {.msg_iov = recv_iov, .msg_iovlen = 3}, .guard = 0x5a5a5a5a};
+    union {
+        struct cmsghdr align;
+        unsigned char bytes[CMSG_SPACE(sizeof(int32_t))];
+    } control;
+    struct cmsghdr rights = {CMSG_LEN(sizeof(int32_t)), SOL_SOCKET, SCM_RIGHTS};
+    int32_t descriptor = sender;
+    POLLFD ready = {.fd = receiver, .events = POLLIN};
+    long alias;
+
+    memcpy(control.bytes, &rights, sizeof(rights));
+    memcpy(control.bytes + CMSG_LEN(0), &descriptor, sizeof(descriptor));
+    out.msg_control = control.bytes;
+    out.msg_controllen = sizeof(control.bytes);
+    CHECK(sendmsg(sender, &out, 0) == -1 && errno == EOPNOTSUPP);
+    CHECK(Fpoll_time64(&ready, 1, 0) == 0);
+    out.msg_control = NULL;
+    out.msg_controllen = 0;
+    send_iov[0] = (struct iovec){oversize, sizeof(oversize)};
+    CHECK(sendmsg(sender, &out, 0) == -1 && errno == EMSGSIZE);
+    send_iov[0] = (struct iovec){"ab", 2};
+    CHECK(sendmsg(sender, &out, 0) == 5);
+    CHECK(Fpoll_time64(&ready, 1, 1000) == 1 && ready.revents == POLLIN);
+    recv_iov[2].iov_base = (void *)1;
+    CHECK(recvmsg(receiver, &in, MSG_DONTWAIT) == -1 && errno == EFAULT);
+    recv_iov[2].iov_base = second;
+    in.msg_control = control.bytes;
+    in.msg_controllen = sizeof(control.bytes);
+    memset(control.bytes, 0x5a, sizeof(control.bytes));
+    CHECK(recvmsg(receiver, &in, MSG_PEEK | MSG_DONTWAIT | MSG_CMSG_CLOEXEC) == 3);
+    CHECK(in.msg_namelen == address_size && !memcmp(&peer, source, address_size));
+    CHECK(in.msg_flags == MSG_TRUNC && in.msg_controllen == 0 && control.bytes[0] == 0x5a);
+    CHECK(!memcmp(first, "ab", 2) && second[0] == 'c');
+    in.msg_namelen = 2;
+    CHECK(recvmsg(receiver, &in, MSG_TRUNC | MSG_DONTWAIT) == 5 && in.msg_flags == MSG_TRUNC);
+    CHECK(in.msg_namelen == address_size && Fpoll_time64(&ready, 1, 0) == 0);
+
+    alias = Fdup(receiver);
+    CHECK(alias >= 0 && alias <= 32767);
+    if (alias >= 0) {
+        if (alias <= 32767) {
+            CHECK(trap_1_wwll(GEMDOS_FSENDMSG, (short)sender, (long)&raw_send, 0) == 5);
+            CHECK(Fpoll_time64(&ready, 1, 1000) == 1);
+            CHECK(trap_1_wwll(GEMDOS_FRECVMSG, (short)alias, (long)&raw_recv.message, MSG_DONTWAIT) == 3);
+            CHECK(raw_recv.message.msg_namelen == 0 && raw_recv.message.msg_accrightslen == 0 &&
+                  raw_recv.guard == 0x5a5a5a5a);
+        }
+        CHECK(close(alias) == 0);
+    }
+
+    out.msg_iov = in.msg_iov = NULL;
+    out.msg_iovlen = in.msg_iovlen = 0;
+    CHECK(sendmsg(sender, &out, 0) == 0);
+    CHECK(Fpoll_time64(&ready, 1, 1000) == 1 && ready.revents == POLLIN);
+    CHECK(recvmsg(receiver, &in, MSG_DONTWAIT) == 0 && in.msg_flags == 0);
+    CHECK(Fpoll_time64(&ready, 1, 0) == 0);
+}
 
 static void connected_local_name(int family, LOOPBACK_ADDRESS loopback,
                                  socklen_t address_size, BOOL wildcard_bind)
@@ -101,6 +176,8 @@ static void roundtrip(int family, LOOPBACK_ADDRESS loopback, socklen_t address_s
     CHECK(!memcmp(&source, &loopback, address_size));
     CHECK(recv(high_fd, buffer, 1, MSG_TRUNC | MSG_DONTWAIT) == sizeof(message) && buffer[0] == 'u');
     CHECK(Fpoll_time64(&ready, 1, 0) == 0);
+
+    datagram_vectors(sender, high_fd, &target, &source, address_size);
 
     CHECK(connect(sender, &target.sa, address_size) == 0);
     size = sizeof(name);
