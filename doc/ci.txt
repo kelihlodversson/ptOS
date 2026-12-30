@@ -68,6 +68,10 @@ checks the full 64-bit BAR addresses and reads all three queue counts through
 the PCI configuration window. The root-bus device also writes a buffer
 through a split virtqueue and is reset, with queue ownership and the PCI
 command register checked afterward.
+The networking profile on all three native QEMU lanes also connects two
+virtio-net devices through a private QEMU hub. The XIF receipt requires
+unicast Ethernet, IPv6 multicast, TX queue backpressure and driver retirement
+after reset in the existing boot.
 The suite also requires the
 receipt for TCP and UDP over both IP versions, bounded packet allocation,
 THREAD progress before the packet queue drains, and timeout delivery on

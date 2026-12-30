@@ -12,6 +12,7 @@
 
 #define VIRTIO_VERSION_1_HIGH 1U
 #define VIRTIO_RESET_POLLS 10000U
+#define VIRTIO_CONFIG_RETRIES 4U
 
 _Static_assert(offsetof(VIRTIO_QUEUE, used) % VIRTIO_CACHE_LINE == 0, "virtio DMA used-ring alignment");
 _Static_assert(offsetof(VIRTIO_QUEUE, owner) % VIRTIO_CACHE_LINE == 0, "virtio CPU queue state alignment");
@@ -36,6 +37,7 @@ BOOL virtio_reset(VIRTIO_DEV *dev)
         return FALSE;
     dev->running = FALSE;
     dev->negotiated = FALSE;
+    dev->accepted_features = 0;
     if (!transport->write_status(dev, 0))
         return FALSE;
     for (polls = 0; polls < VIRTIO_RESET_POLLS; polls++) {
@@ -55,10 +57,10 @@ BOOL virtio_reset(VIRTIO_DEV *dev)
     return TRUE;
 }
 
-BOOL virtio_negotiate(VIRTIO_DEV *dev)
+BOOL virtio_negotiate(VIRTIO_DEV *dev, ULONG required, ULONG optional)
 {
     const struct virtio_transport *transport = dev->transport;
-    ULONG high;
+    ULONG high, accepted;
 
     if (virtio_owns_queue_storage(dev) || !virtio_reset(dev))
         return FALSE;
@@ -66,18 +68,55 @@ BOOL virtio_negotiate(VIRTIO_DEV *dev)
         !transport->write_status(dev, VIRTIO_STATUS_ACKNOWLEDGE | VIRTIO_STATUS_DRIVER) ||
         !transport->read_features(dev, 1, &high) || !(high & VIRTIO_VERSION_1_HIGH) ||
         !transport->read_features(dev, 0, &dev->features_low) ||
-        !transport->write_features(dev, 0, 0) ||
+        (dev->features_low & required) != required)
+        goto failed;
+    accepted = required | (dev->features_low & optional);
+    if (!transport->write_features(dev, 0, accepted) ||
         !transport->write_features(dev, 1, VIRTIO_VERSION_1_HIGH) ||
         !transport->write_status(dev, VIRTIO_READY_STATUS) ||
         (transport->read_status(dev) & (VIRTIO_READY_STATUS | VIRTIO_STATUS_NEEDS_RESET |
-                                       VIRTIO_STATUS_FAILED)) != VIRTIO_READY_STATUS) {
-        transport->write_status(dev, VIRTIO_STATUS_FAILED);
-        virtio_reset(dev);
-        return FALSE;
-    }
-
+                                       VIRTIO_STATUS_FAILED)) != VIRTIO_READY_STATUS)
+        goto failed;
+    dev->accepted_features = accepted;
     dev->negotiated = TRUE;
     return TRUE;
+
+failed:
+    transport->write_status(dev, VIRTIO_STATUS_FAILED);
+    virtio_reset(dev);
+    return FALSE;
+}
+
+BOOL virtio_open(UWORD type, UWORD index, ULONG required, ULONG optional, VIRTIO_DEV *dev)
+{
+#if CONF_WITH_PCI_PC
+    return virtio_pci_open(type, index, required, optional, dev);
+#else
+    return virtio_mmio_open(type, index, required, optional, dev);
+#endif
+}
+
+BOOL virtio_read_device_config(const VIRTIO_DEV *dev, ULONG offset, UBYTE *data, UWORD length)
+{
+    unsigned attempt;
+    UWORD i;
+    ULONG before, after;
+
+    if (!dev->negotiated || !data || !length || offset > UINT32_MAX - (length - 1U))
+        return FALSE;
+    for (attempt = 0; attempt < VIRTIO_CONFIG_RETRIES; attempt++) {
+        if (!dev->transport->read_generation(dev, &before))
+            return FALSE;
+        for (i = 0; i < length; i++) {
+            if (!dev->transport->read_config_byte(dev, offset + i, &data[i]))
+                return FALSE;
+        }
+        if (!dev->transport->read_generation(dev, &after))
+            return FALSE;
+        if (before == after)
+            return TRUE;
+    }
+    return FALSE;
 }
 
 BOOL virtio_dma_address(const VIRTIO_DEV *dev, const void *buf, ULONG length, UQUAD *address)

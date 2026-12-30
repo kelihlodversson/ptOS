@@ -74,6 +74,8 @@ typedef struct
     volatile ULONG config_generation;   /* 0x0fc */
 } VIRTIO_MMIO_REGS;
 
+_Static_assert(sizeof(VIRTIO_MMIO_REGS) == 0x100, "virtio MMIO device config offset");
+
 #if CONF_WITH_LWIP_LOOPBACK_TEST
 /* Test-only device whose status readback refuses to acknowledge reset. */
 static const volatile VIRTIO_MMIO_REGS *probe_unacknowledged_reset;
@@ -127,6 +129,22 @@ static BOOL mmio_write_features(VIRTIO_DEV *dev, UWORD word, ULONG features)
 
     vreg_write(&regs->driver_features_sel, word);
     vreg_write(&regs->driver_features, features);
+    return TRUE;
+}
+
+static BOOL mmio_read_generation(const VIRTIO_DEV *dev, ULONG *generation)
+{
+    *generation = vreg_read(&mmio_regs(dev)->config_generation);
+    return TRUE;
+}
+
+static BOOL mmio_read_config_byte(const VIRTIO_DEV *dev, ULONG offset, UBYTE *value)
+{
+    const volatile UBYTE *config = (const volatile UBYTE *)(mmio_regs(dev) + 1);
+
+    if (offset >= VIRTIO_MMIO_STRIDE - sizeof(VIRTIO_MMIO_REGS))
+        return FALSE;
+    *value = config[offset];
     return TRUE;
 }
 
@@ -197,6 +215,8 @@ static const struct virtio_transport mmio_transport = {
     .write_status = mmio_write_status,
     .read_features = mmio_read_features,
     .write_features = mmio_write_features,
+    .read_generation = mmio_read_generation,
+    .read_config_byte = mmio_read_config_byte,
     .prepare_queue = mmio_prepare_queue,
     .enable_queue = mmio_enable_queue,
     .dma_address = mmio_dma_address,
@@ -204,23 +224,30 @@ static const struct virtio_transport mmio_transport = {
     .ack_interrupt = mmio_ack_interrupt,
 };
 
-BOOL virtio_probe(ULONG base, UWORD want_device_id, VIRTIO_DEV *dev)
+static BOOL mmio_matches(ULONG base, UWORD want_device_id)
 {
     volatile VIRTIO_MMIO_REGS *regs = (volatile VIRTIO_MMIO_REGS *)(uintptr_t)base;
 
-    if (virtio_owns_queue_storage(dev))
-        return FALSE;
-    if (vreg_read(&regs->magic_value) != VIRTIO_MAGIC || vreg_read(&regs->version) != 2 ||
-        vreg_read(&regs->device_id) != want_device_id)
-        return FALSE;
-
-    dev->base = base;
-    dev->phys_offset = 0;
-    dev->transport = &mmio_transport;
-    return virtio_negotiate(dev);
+    return vreg_read(&regs->magic_value) == VIRTIO_MAGIC && vreg_read(&regs->version) == 2 &&
+           vreg_read(&regs->device_id) == want_device_id;
 }
 
-BOOL virtio_find_device(UWORD want_device_id, WORD nth, VIRTIO_DEV *dev, WORD *slot)
+static BOOL mmio_open_slot(ULONG base, ULONG phys_offset, ULONG required, ULONG optional, VIRTIO_DEV *dev)
+{
+    if (virtio_owns_queue_storage(dev))
+        return FALSE;
+    dev->base = base;
+    dev->phys_offset = phys_offset;
+    dev->transport = &mmio_transport;
+    return virtio_negotiate(dev, required, optional);
+}
+
+BOOL virtio_probe(ULONG base, UWORD want_device_id, VIRTIO_DEV *dev)
+{
+    return mmio_matches(base, want_device_id) && mmio_open_slot(base, 0, 0, 0, dev);
+}
+
+static BOOL mmio_open_nth(UWORD type, UWORD index, ULONG required, ULONG optional, VIRTIO_DEV *dev, WORD *slot)
 {
     WORD current_slot;
     ULONG base;
@@ -228,18 +255,30 @@ BOOL virtio_find_device(UWORD want_device_id, WORD nth, VIRTIO_DEV *dev, WORD *s
     for (current_slot = 0; current_slot < VIRTIO_MMIO_COUNT; current_slot++)
     {
         base = VIRTIO_MMIO_BASE + (ULONG)current_slot * VIRTIO_MMIO_STRIDE;
-        if (!virtio_probe(base, want_device_id, dev))
+        if (!mmio_matches(base, type))
             continue;
-        if (nth--)
+        if (index) {
+            index--;
             continue;
-
-        dev->phys_offset = VIRTIO_PHYS_OFFSET;
+        }
+        if (!mmio_open_slot(base, VIRTIO_PHYS_OFFSET, required, optional, dev))
+            return FALSE;
         if (slot)
             *slot = current_slot;
         return TRUE;
     }
 
     return FALSE;
+}
+
+BOOL virtio_find_device(UWORD type, WORD nth, VIRTIO_DEV *dev, WORD *slot)
+{
+    return nth >= 0 && mmio_open_nth(type, (UWORD)nth, 0, 0, dev, slot);
+}
+
+BOOL virtio_mmio_open(UWORD type, UWORD index, ULONG required, ULONG optional, VIRTIO_DEV *dev)
+{
+    return mmio_open_nth(type, index, required, optional, dev, NULL);
 }
 
 #if CONF_WITH_LWIP_LOOPBACK_TEST

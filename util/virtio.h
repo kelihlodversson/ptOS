@@ -89,7 +89,7 @@ struct virtio_dev {
     VIRTIO_QUEUE queue0;    /* storage for the existing one-queue clients */
     VIRTIO_QUEUE *queues[VIRTIO_MAX_QUEUES];
     const struct virtio_transport *transport;
-    ULONG features_low;
+    ULONG features_low, accepted_features;
     ULONG base;             /* MMIO base address of this device's transport window */
     ULONG phys_offset;      /* physical address minus linked RAM address */
     BOOL negotiated;
@@ -128,6 +128,12 @@ BOOL virtio_probe(ULONG base, UWORD want_device_id, VIRTIO_DEV *dev);
  * the board resource-discovery boundary: drivers do not need to duplicate the
  * virt-arm/virt-m68k MMIO map or RAM-address aliasing rules. */
 BOOL virtio_find_device(UWORD want_device_id, WORD nth, VIRTIO_DEV *dev, WORD *slot);
+
+/* Open the nth modern device using the platform transport. The required
+ * low feature bits must be present. Accept the offered optional bits. */
+BOOL virtio_open(UWORD type, UWORD index, ULONG required, ULONG optional, VIRTIO_DEV *dev);
+/* Copy a bounded, generation-consistent snapshot of the device config. */
+BOOL virtio_read_device_config(const VIRTIO_DEV *dev, ULONG offset, UBYTE *data, UWORD length);
 
 /* Attach queue storage before virtio_start(). Once bound, storage remains
  * owned until an acknowledged reset, even if queue enable then fails.
