@@ -339,7 +339,8 @@ static void pci_ack_device_interrupt(VIRTIO_DEV *dev)
     ULONG isr;
 
     /* With INTx disabled, polling still clears the device ISR on read. */
-    access_region(&dev->pci, &dev->pci.isr, 0, 1, FALSE, &isr);
+    if (dev->pci_claimed)
+        access_region(&dev->pci, &dev->pci.isr, 0, 1, FALSE, &isr);
 }
 
 static const struct virtio_transport pci_transport = {

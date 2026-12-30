@@ -287,6 +287,13 @@ void virtio_probe_queues(void)
     CHECK(!virtio_reset(&dev));
     probe_unacknowledged_reset = NULL;
     CHECK(!dev.running && !dev.negotiated && !virtio_queue_submit(&dev.queue0, 0) && !virtio_queue_submit(&second, 0));
+    regs.interrupt_ack = 0;
+    regs.interrupt_status = cpu2le32(1);
+    dev.queue0.used.idx = cpu2le16(1);
+    virtio_flush_buffer(&dev.queue0.used, sizeof(dev.queue0.used));
+    virtio_handle_interrupt(&dev);
+    CHECK(vreg_read(&regs.interrupt_ack) == 1 && !dev.queue0.done &&
+          !virtio_queue_pop_used(&dev.queue0, &index, &length));
     CHECK(virtio_owns_queue_storage(&dev) && virtio_setup_queue(&dev) == VIRTIO_SETUP_DMA_PENDING);
     CHECK(dev.queues[0] == &dev.queue0 && dev.queues[1] == &second);
     CHECK(!virtio_probe((ULONG)(uintptr_t)&regs, 1, &dev));

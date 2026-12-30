@@ -217,9 +217,12 @@ void virtio_handle_interrupt(VIRTIO_DEV *dev)
 {
     unsigned i;
 
+    if (!dev->transport)
+        return;
+    /* A timed-out reset can leave a level-triggered interrupt asserted. */
+    dev->transport->ack_interrupt(dev);
     if (!dev->running)
         return;
-    dev->transport->ack_interrupt(dev);
     for (i = 0; i < VIRTIO_MAX_QUEUES; i++) {
         if (dev->queues[i])
             check_completion(dev->queues[i]);
