@@ -15,9 +15,15 @@
 #define PTOS_XIF_NAME_SIZE 16
 #define PTOS_XIF_MAX_INTERFACES 8
 #define PTOS_XIF_ETH_ADDR_SIZE 6
+#define PTOS_XIF_ETH_HEADER_SIZE 14
+#define PTOS_XIF_ETH_MTU_MAX 1500
 #define PTOS_XIF_BUF_COUNT 16
 #define PTOS_XIF_BUF_CAPACITY 1600
 #define HWTYPE_ETH 1
+#define PKTYPE_IP 0x0800
+#define PKTYPE_ARP 0x0806
+#define PKTYPE_RARP 0x8035
+#define PKTYPE_IPV6 0x86dd
 
 #define BUF_NORMAL 0
 #define BUF_ATOMIC 1
@@ -36,6 +42,8 @@ struct buf {
     BUF *next, *prev, *link3;
     short links;
     long info;
+    BOOL ethernet_stripped;
+    UBYTE ethernet_header[PTOS_XIF_ETH_HEADER_SIZE];
     struct ifq *queue;
     char data[0];
 };
@@ -98,6 +106,18 @@ long _cdecl if_register(struct netif *nif);
 /* Stop the driver's IRQ source before unregistering and reusing its object. */
 long _cdecl if_deregister(struct netif *nif);
 short _cdecl if_getfreeunit(char *name);
+
+/* Build consumes the caller's reference on failure. Remove advances dstart
+ * and saves the full header for if_input. A zero return leaves BUF unchanged. */
+BUF *_cdecl eth_build_hdr(BUF *buf, struct netif *nif, const char *destination, short type);
+short _cdecl eth_remove_hdr(BUF *buf);
+/* Both receive entry points consume a submitted BUF on success or error.
+ * if_input uses the header saved by eth_remove_hdr. Native drivers submit
+ * the whole Ethernet II frame, excluding FCS. Both paths are IRQ-safe. */
+short _cdecl if_input(struct netif *nif, BUF *buf, long delay, short type);
+LONG ptos_xif_input_frame(struct netif *nif, BUF *buf);
+/* Transfer a queued frame to the caller, addressed by the active XIF ID. */
+BUF *ptos_xif_recv(ULONG id);
 
 ULONG ptos_xif_id(const struct netif *nif);
 BOOL ptos_xif_get(ULONG id, struct ptos_xif_info *info);

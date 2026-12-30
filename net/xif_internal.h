@@ -1,0 +1,9 @@
+#ifndef PTOS_XIF_INTERNAL_H
+#define PTOS_XIF_INTERNAL_H
+
+#include "ptos_xif.h"
+
+/* Accept only a frame that has passed the Ethernet checks. Always consumes buf. */
+LONG xif_enqueue_frame(struct netif *nif, BUF *buf, unsigned payload_length);
+
+#endif

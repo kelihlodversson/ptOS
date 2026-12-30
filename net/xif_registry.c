@@ -2,14 +2,13 @@
 #include "emutos.h"
 #include "gemerror.h"
 #include "kowner.h"
-#include "ptos_xif.h"
 #include "string.h"
+#include "xif_internal.h"
 
 #define XIF_ETH_MIN_MTU 68
-#define XIF_ETH_MAX_MTU 1500
 
 struct xif_entry {
-    const struct netif *driver;
+    struct netif *driver;
     struct ptos_xif_info info;
 };
 
@@ -45,6 +44,17 @@ static struct xif_entry *find_driver(const struct netif *nif)
     return NULL;
 }
 
+static const struct xif_entry *find_id(ULONG id)
+{
+    unsigned i;
+
+    for (i = 0; i < PTOS_XIF_MAX_INTERFACES; i++) {
+        if (interfaces[i].driver && interfaces[i].info.id == id)
+            return &interfaces[i];
+    }
+    return NULL;
+}
+
 long _cdecl if_register(struct netif *nif)
 {
     struct xif_entry *empty = NULL;
@@ -57,7 +67,7 @@ long _cdecl if_register(struct netif *nif)
     if (nif->hwtype != HWTYPE_ETH)
         return EAFNOSUPPORT;
     if (nif->hwlocal.len != PTOS_XIF_ETH_ADDR_SIZE ||
-        nif->mtu < XIF_ETH_MIN_MTU || nif->mtu > XIF_ETH_MAX_MTU)
+        nif->mtu < XIF_ETH_MIN_MTU || nif->mtu > PTOS_XIF_ETH_MTU_MAX)
         return EINVAL;
 
     irq = kowner_irq_save();
@@ -139,16 +149,12 @@ ULONG ptos_xif_id(const struct netif *nif)
 BOOL ptos_xif_get(ULONG id, struct ptos_xif_info *info)
 {
     uintptr_t irq = kowner_irq_save();
-    unsigned i;
+    const struct xif_entry *entry = find_id(id);
 
-    for (i = 0; i < PTOS_XIF_MAX_INTERFACES; i++) {
-        if (interfaces[i].driver && interfaces[i].info.id == id) {
-            *info = interfaces[i].info;
-            break;
-        }
-    }
+    if (entry)
+        *info = entry->info;
     kowner_irq_restore(irq);
-    return i < PTOS_XIF_MAX_INTERFACES;
+    return entry != NULL;
 }
 
 BOOL ptos_xif_next(ULONG after, struct ptos_xif_info *info)
@@ -178,4 +184,30 @@ BOOL ptos_xif_set_carrier(const struct netif *nif, BOOL carrier)
         entry->info.carrier = carrier != FALSE;
     kowner_irq_restore(irq);
     return entry != NULL;
+}
+
+LONG xif_enqueue_frame(struct netif *nif, BUF *buf, unsigned payload_length)
+{
+    uintptr_t irq = kowner_irq_save();
+    const struct xif_entry *entry = find_driver(nif);
+    LONG result;
+
+    if (!entry || payload_length > entry->info.mtu) {
+        buf_deref(buf, BUF_ATOMIC);
+        result = entry ? EMSGSIZE : EUNDEV;
+    } else {
+        result = if_enqueue(&nif->rcv, buf, IF_PRIORITIES - 1);
+    }
+    kowner_irq_restore(irq);
+    return result;
+}
+
+BUF *ptos_xif_recv(ULONG id)
+{
+    uintptr_t irq = kowner_irq_save();
+    const struct xif_entry *entry = find_id(id);
+    BUF *buf = entry ? if_dequeue(&entry->driver->rcv) : NULL;
+
+    kowner_irq_restore(irq);
+    return buf;
 }

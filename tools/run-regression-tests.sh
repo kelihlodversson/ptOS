@@ -728,6 +728,11 @@ if grep -q '^#define CONF_WITH_LWIP_LOOPBACK_TEST 1' "$top/obj/autoconf.h"; then
     else
         record 'native XIF packet buffers' FAIL 'configured packet buffer and queue probe did not pass'
     fi
+    if grep -aqF 'native XIF Ethernet II framing and admission: PASS' "$suite_log"; then
+        record 'native XIF Ethernet' PASS
+    else
+        record 'native XIF Ethernet' FAIL 'configured Ethernet ingress probe did not pass'
+    fi
     if grep -aqF 'native lwIP dual-stack loopback, bounded queues and idle timers: PASS' "$suite_log"; then
         record 'native lwIP loopback' PASS
     else

@@ -135,6 +135,7 @@ static void core_start(void)
 
     xif_probe_registry();
     xif_probe_buffers();
+    xif_probe_ethernet();
     /* Exercise the 32-bit modular millisecond clock on every test boot. */
     clock_offset = UINT32_MAX - 100U - monotonic_ms();
     lwip_init();
