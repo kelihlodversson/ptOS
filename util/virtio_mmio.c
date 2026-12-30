@@ -294,6 +294,11 @@ void virtio_probe_queues(void)
     CHECK(virtio_reset(&dev) && !dev.queue0.owner && !second.owner);
     CHECK(!virtio_owns_queue_storage(&dev) && !dev.running && !dev.negotiated && !vreg_read(&regs.status));
     CHECK(!virtio_queue_submit(&second, 0) && !virtio_start(&dev));
+
+    CHECK(virtio_probe((ULONG)(uintptr_t)&regs, 1, &dev));
+    regs.queue_num_max = 0;
+    CHECK(virtio_setup_queue(&dev) == VIRTIO_SETUP_FAILED);
+    CHECK(!virtio_owns_queue_storage(&dev) && !dev.negotiated && !vreg_read(&regs.status));
     kprintf("native virtio MMIO independent queues and reset: PASS\r\n");
 }
 #endif

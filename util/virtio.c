@@ -135,7 +135,7 @@ VIRTIO_SETUP_RESULT virtio_setup_queue(VIRTIO_DEV *dev)
         return VIRTIO_SETUP_DMA_PENDING;
     if (virtio_attach_queue(dev, &dev->queue0, 0) && virtio_start(dev))
         return VIRTIO_SETUP_OK;
-    if (virtio_owns_queue_storage(dev) && !virtio_reset(dev))
+    if (!virtio_reset(dev) && virtio_owns_queue_storage(dev))
         return VIRTIO_SETUP_DMA_PENDING;
     return VIRTIO_SETUP_FAILED;
 }
