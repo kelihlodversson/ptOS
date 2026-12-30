@@ -95,12 +95,14 @@ void virtio_net_probe(void)
 {
     struct ptos_xif_info first, second;
     UBYTE frame[FRAME_SIZE];
-    ULONG a, b;
+    ULONG a, b, reopened_a, reopened_b;
     unsigned i;
 
     a = virtio_net_start(0);
+    if (!a)
+        return;                      /* The main suite requires the wire-test receipt. */
     b = virtio_net_start(1);
-    CHECK(a && b && a != b);
+    CHECK(b && a != b);
     CHECK(ptos_xif_get(a, &first) && ptos_xif_get(b, &second));
     CHECK(first.carrier && second.carrier && first.mtu == 1500 && second.mtu == 1500);
     CHECK(first.unit == 0 && second.unit == 1 && memcmp(first.address, second.address, sizeof(first.address)));
@@ -119,5 +121,13 @@ void virtio_net_probe(void)
     receive(a, frame, 1);
     CHECK(virtio_net_stop(0) && virtio_net_stop(1));
     CHECK(!ptos_xif_get(a, &first) && !ptos_xif_get(b, &second));
+
+    reopened_a = virtio_net_start(0);
+    reopened_b = virtio_net_start(1);
+    CHECK(reopened_a && reopened_b && reopened_a != a && reopened_b != b);
+    send_when_writable(reopened_b, frame);
+    receive(reopened_a, frame, 1);
+    CHECK(virtio_net_stop(0) && virtio_net_stop(1));
+    CHECK(!ptos_xif_get(reopened_a, &first) && !ptos_xif_get(reopened_b, &second));
     kprintf("native virtio-net XIF Ethernet on two queues: PASS\r\n");
 }

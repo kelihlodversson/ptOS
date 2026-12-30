@@ -321,6 +321,10 @@ void virtio_probe_queues(void)
     CHECK(vreg_read(&regs.queue_sel) == 1 && vreg_read(&regs.queue_ready) == 1);
     CHECK(vreg_read(&regs.queue_desc_low) == VIRTIO_PHYS(&dev, second.desc));
     CHECK(vreg_read(&regs.status) == VIRTIO_READY_STATUS && virtio_start(&dev));
+    CHECK(virtio_device_healthy(&dev));
+    vreg_write(&regs.status, VIRTIO_READY_STATUS | VIRTIO_STATUS_DRIVER_OK | VIRTIO_STATUS_NEEDS_RESET);
+    CHECK(!virtio_device_healthy(&dev));
+    vreg_write(&regs.status, VIRTIO_READY_STATUS | VIRTIO_STATUS_DRIVER_OK);
     CHECK(!virtio_attach_queue(&dev, &second, 2));
     CHECK(!virtio_queue_desc_set(&second, 0, 0, 64, VIRTIO_DESC_F_NEXT, VIRTIO_QUEUE_SIZE));
     CHECK(virtio_queue_desc_set(&second, 0, 0x5566778811223344ULL, 64, VIRTIO_DESC_F_WRITE, 0));

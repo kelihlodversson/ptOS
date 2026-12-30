@@ -140,6 +140,8 @@ BOOL virtio_read_device_config(const VIRTIO_DEV *dev, ULONG offset, UBYTE *data,
  * Setup and reset are serialized by the driver with its software IRQ path. */
 BOOL virtio_attach_queue(VIRTIO_DEV *dev, VIRTIO_QUEUE *queue, UWORD index);
 BOOL virtio_start(VIRTIO_DEV *dev);
+/* True while the running device retains DRIVER_OK and permits queue I/O. */
+BOOL virtio_device_healthy(const VIRTIO_DEV *dev);
 /* On timeout, keep all DMA storage and its queue bindings intact. */
 BOOL virtio_reset(VIRTIO_DEV *dev);
 BOOL virtio_owns_queue_storage(const VIRTIO_DEV *dev);

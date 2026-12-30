@@ -168,6 +168,17 @@ BOOL virtio_start(VIRTIO_DEV *dev)
     return dev->running;
 }
 
+BOOL virtio_device_healthy(const VIRTIO_DEV *dev)
+{
+    UBYTE required = VIRTIO_READY_STATUS | VIRTIO_STATUS_DRIVER_OK;
+    UBYTE status;
+
+    if (!dev->running)
+        return FALSE;
+    status = dev->transport->read_status(dev);
+    return (status & (required | VIRTIO_STATUS_NEEDS_RESET | VIRTIO_STATUS_FAILED)) == required;
+}
+
 VIRTIO_SETUP_RESULT virtio_setup_queue(VIRTIO_DEV *dev)
 {
     if (virtio_owns_queue_storage(dev))

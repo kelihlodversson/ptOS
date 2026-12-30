@@ -117,6 +117,9 @@ static long _cdecl send_frame(struct netif *nif, BUF *buf)
 
     if (port->faulted || !port->dev.running) {
         result = EUNDEV;
+    } else if (!virtio_device_healthy(&port->dev)) {
+        fault_port(port);
+        result = EUNDEV;
     } else if (length < PTOS_XIF_ETH_HEADER_SIZE || length > PTOS_XIF_ETH_HEADER_SIZE + nif->mtu) {
         result = EMSGSIZE;
     } else {
@@ -175,6 +178,8 @@ static BOOL poll_port(struct virtio_net_port *port)
     unsigned received = 0;
     BOOL carrier;
 
+    if (!virtio_device_healthy(&port->dev))
+        goto failed;
     if (!link_status(&port->dev, &carrier))
         carrier = FALSE;
     ptos_xif_set_carrier(&port->interface, carrier);
