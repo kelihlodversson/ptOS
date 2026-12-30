@@ -14,6 +14,7 @@
 #include "lwip/sys.h"
 #include "lwip_commands.h"
 #include "lwip_probe.h"
+#include "xif_probe.h"
 
 #define LOOP_QUEUE_LIMIT 8
 #define LOOP_BATCH_LIMIT 4
@@ -132,6 +133,7 @@ static void core_start(void)
     ip4_addr_t address, mask;
     ip6_addr_t address6;
 
+    xif_probe_registry();
     /* Exercise the 32-bit modular millisecond clock on every test boot. */
     clock_offset = UINT32_MAX - 100U - monotonic_ms();
     lwip_init();
