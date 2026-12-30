@@ -81,6 +81,11 @@ typedef struct
     volatile ULONG config_generation;   /* 0x0fc */
 } VIRTIO_MMIO_REGS;
 
+#if CONF_WITH_LWIP_LOOPBACK_TEST
+/* Test-only device whose status readback refuses to acknowledge reset. */
+static const volatile VIRTIO_MMIO_REGS *probe_unacknowledged_reset;
+#endif
+
 static ULONG vreg_read(volatile ULONG *reg)
 {
     return le2cpu32(*reg);
@@ -97,7 +102,13 @@ static BOOL reset_mmio(volatile VIRTIO_MMIO_REGS *regs)
 
     vreg_write(&regs->status, 0);
     for (polls = 0; polls < VIRTIO_RESET_POLLS; polls++) {
-        if (!vreg_read(&regs->status))
+        ULONG status = vreg_read(&regs->status);
+
+#if CONF_WITH_LWIP_LOOPBACK_TEST
+        if (regs == probe_unacknowledged_reset)
+            status |= VIRTIO_STATUS_DRIVER_OK;
+#endif
+        if (!status)
             return TRUE;
     }
     return FALSE;
@@ -455,11 +466,14 @@ void virtio_probe_queues(void)
     CHECK(vreg_read(&regs.interrupt_ack) == 1 && second.done && !dev.queue0.done);
     CHECK(virtio_queue_pop_used(&second, &index, &length) && index == 0x10000 && length == 32);
     CHECK(!virtio_pop_used(&dev, &index, &length) && !virtio_queue_pop_used(&second, &index, &length));
-    /* A timed-out reset stops submissions but leaves the bindings in place. */
-    dev.running = dev.negotiated = FALSE;
+    probe_unacknowledged_reset = &regs;
+    CHECK(!virtio_reset(&dev));
+    probe_unacknowledged_reset = NULL;
+    CHECK(!dev.running && !dev.negotiated && !virtio_queue_submit(&dev.queue0, 0) && !virtio_queue_submit(&second, 0));
     CHECK(virtio_owns_queue_storage(&dev) && virtio_setup_queue(&dev) == VIRTIO_SETUP_DMA_PENDING);
+    CHECK(dev.queues[0] == &dev.queue0 && dev.queues[1] == &second);
     CHECK(!virtio_probe((ULONG)(uintptr_t)&regs, 1, &dev));
-    CHECK(dev.queue0.owner == &dev && second.owner == &dev && vreg_read(&regs.status) != 0);
+    CHECK(dev.queue0.owner == &dev && second.owner == &dev);
     CHECK(virtio_reset(&dev) && !dev.queue0.owner && !second.owner);
     CHECK(!virtio_owns_queue_storage(&dev) && !dev.running && !dev.negotiated && !vreg_read(&regs.status));
     CHECK(!virtio_queue_submit(&second, 0) && !virtio_start(&dev));
