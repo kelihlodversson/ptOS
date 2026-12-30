@@ -251,7 +251,11 @@ ULONG virtio_net_start(UWORD index)
     if (index >= VIRTIO_NET_PORTS)
         return 0;
     port = &ports[index];
-    if (port->registered || virtio_owns_queue_storage(&port->dev))
+    if (port->registered)
+        return 0;
+    if (port->faulted && !virtio_net_stop(index))
+        return 0;
+    if (virtio_owns_queue_storage(&port->dev))
         return 0;
     if (!virtio_open(VIRTIO_NET_DEVICE, index, VIRTIO_NET_F_MAC, VIRTIO_NET_F_STATUS | VIRTIO_NET_F_MTU, &port->dev))
         goto failed;
