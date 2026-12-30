@@ -313,6 +313,10 @@ static LONG udp_call(const SOCKET_ENDPOINT *endpoint, const SOCKET_REQUEST *requ
         return udp_getname(file, endpoint, request->op == GEMDOS_FGETPEERNAME,
                            request->arg.name.address, request->arg.name.length);
     case GEMDOS_FGETSOCKOPT:
+        if (file->family == PTOS_AF_INET6 && option->level == PTOS_IPPROTO_IPV6 && option->name == PTOS_IPV6_V6ONLY) {
+            value = lwip_udp_v6only(file->udp);
+            return socket_write_option(option->value, option->length, &value, sizeof(value));
+        }
         if (option->level != PTOS_SOL_SOCKET)
             return ENOPROTOOPT;
         switch (option->name) {
@@ -322,7 +326,16 @@ static LONG udp_call(const SOCKET_ENDPOINT *endpoint, const SOCKET_REQUEST *requ
         }
         return socket_write_option(option->value, option->length, &value, sizeof(value));
     case GEMDOS_FSETSOCKOPT:
-        return ENOPROTOOPT;
+        rc = ip_socket_read_v6only(file->family, option, &value);
+        if (rc != E_OK)
+            return rc;
+        if (!ip_socket_can_wait())
+            return EAGAIN;
+        if (fd_invalid(endpoint))
+            return EIHNDL;
+        if (ksched_cancellation_pending())
+            return EACCDN;
+        return lwip_udp_set_v6only(file->udp, value != 0);
     default:
         return EOPNOTSUPP;
     }

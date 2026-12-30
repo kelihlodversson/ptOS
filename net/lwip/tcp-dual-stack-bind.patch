@@ -1,0 +1,12 @@
+--- a/src/core/tcp.c
++++ b/src/core/tcp.c
+@@ -724,8 +724,7 @@
+               !ip_get_option(cpcb, SOF_REUSEADDR))
+ #endif /* SO_REUSE */
+           {
+-            /* @todo: check accept_any_ip_version */
+-            if ((IP_IS_V6(ipaddr) == IP_IS_V6_VAL(cpcb->local_ip)) &&
++            if ((IP_IS_ANY_TYPE_VAL(*ipaddr) || IP_ADDR_PCB_VERSION_MATCH(cpcb, ipaddr)) &&
+                 (ip_addr_isany(&cpcb->local_ip) ||
+                  ip_addr_isany(ipaddr) ||
+                  ip_addr_eq(&cpcb->local_ip, ipaddr))) {

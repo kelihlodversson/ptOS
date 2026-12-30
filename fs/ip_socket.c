@@ -33,6 +33,7 @@ LONG ip_socket_read_name(ULONG family, ULONG address, ULONG length, BOOL bind, I
     static const UBYTE zero[16] = {0};
     static const UBYTE loop4[4] = {127, 0, 0, 1};
     static const UBYTE loop6[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+    static const UBYTE mapped[12] = {[10] = 0xff, [11] = 0xff};
     IP_ADDRESS value;
     const UBYTE *bytes, *loop;
     unsigned size;
@@ -58,12 +59,25 @@ LONG ip_socket_read_name(ULONG family, ULONG address, ULONG length, BOOL bind, I
         loop = loop4;
         size = sizeof(loop4);
     }
-    if (memcmp(bytes, loop, size) && (!bind || memcmp(bytes, zero, size)))
-        return EACCDN;
+    if (memcmp(bytes, loop, size) && (!bind || memcmp(bytes, zero, size))) {
+        if (family != PTOS_AF_INET6 || memcmp(bytes, mapped, sizeof(mapped)) ||
+            (memcmp(bytes + sizeof(mapped), loop4, sizeof(loop4)) &&
+             (!bind || memcmp(bytes + sizeof(mapped), zero, sizeof(loop4)))))
+            return EACCDN;
+    }
     memset(name, 0, sizeof(*name));
     name->port = ((UWORD)value.v4.port[0] << 8) | value.v4.port[1];
     memcpy(name->address, bytes, size);
     return name->port || bind ? E_OK : EINVAL;
+}
+
+LONG ip_socket_read_v6only(ULONG family, const SOCKET_OPTION_ARGS *option, LONG *value)
+{
+    if (family != PTOS_AF_INET6 || option->level != PTOS_IPPROTO_IPV6 || option->name != PTOS_IPV6_V6ONLY)
+        return ENOPROTOOPT;
+    if (option->length != sizeof(*value))
+        return EINVAL;
+    return socket_copy_user(option->value, value, sizeof(*value), FALSE);
 }
 
 static void pack_name(ULONG family, IP_ADDRESS *value, const IP_SOCKET_NAME *name)

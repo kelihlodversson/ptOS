@@ -7,26 +7,50 @@
 #include "string.h"
 #include "lwip/ip_addr.h"
 
-static inline void lwip_pack_name(IP_SOCKET_NAME *name, const ip_addr_t *ip, UWORD port)
+static inline u8_t lwip_socket_ip_type(ULONG family, BOOL v6only)
+{
+    if (family == PTOS_AF_INET)
+        return IPADDR_TYPE_V4;
+    return v6only ? IPADDR_TYPE_V6 : IPADDR_TYPE_ANY;
+}
+
+static inline void lwip_pack_name(IP_SOCKET_NAME *name, ULONG family, const ip_addr_t *ip, UWORD port)
 {
     memset(name, 0, sizeof(*name));
     name->port = port;
     if (IP_IS_V6(ip))
         memcpy(name->address, ip_2_ip6(ip)->addr, 16);
-    else
-        memcpy(name->address, &ip_2_ip4(ip)->addr, 4);
+    else if (IP_IS_V4(ip)) {
+        unsigned offset = 0;
+
+        if (family == PTOS_AF_INET6) {
+            name->address[10] = name->address[11] = 0xff;
+            offset = 12;
+        }
+        memcpy(name->address + offset, &ip_2_ip4(ip)->addr, 4);
+    }
 }
 
-static inline void lwip_unpack_name(ip_addr_t *ip, ULONG family, const IP_SOCKET_NAME *name)
+static inline BOOL lwip_unpack_name(ip_addr_t *ip, ULONG family, BOOL v6only, const IP_SOCKET_NAME *name)
 {
     memset(ip, 0, sizeof(*ip));
     if (family == PTOS_AF_INET6) {
         IP_SET_TYPE_VAL(*ip, IPADDR_TYPE_V6);
         memcpy(ip_2_ip6(ip)->addr, name->address, 16);
+        if (ip6_addr_isipv4mappedipv6(ip_2_ip6(ip))) {
+            if (v6only)
+                return FALSE;
+            memset(ip, 0, sizeof(*ip));
+            IP_SET_TYPE_VAL(*ip, IPADDR_TYPE_V4);
+            memcpy(&ip_2_ip4(ip)->addr, name->address + 12, 4);
+        } else if (!v6only && ip6_addr_isany(ip_2_ip6(ip))) {
+            IP_SET_TYPE_VAL(*ip, IPADDR_TYPE_ANY);
+        }
     } else {
         IP_SET_TYPE_VAL(*ip, IPADDR_TYPE_V4);
         memcpy(&ip_2_ip4(ip)->addr, name->address, 4);
     }
+    return TRUE;
 }
 
 #endif

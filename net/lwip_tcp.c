@@ -173,8 +173,8 @@ static err_t stream_connected(void *data, struct tcp_pcb *pcb, err_t error)
 
     if (error != ERR_OK)
         return error;
-    lwip_pack_name(&stream->status.local, &pcb->local_ip, pcb->local_port);
-    lwip_pack_name(&stream->status.peer, &pcb->remote_ip, pcb->remote_port);
+    lwip_pack_name(&stream->status.local, stream->family, &pcb->local_ip, pcb->local_port);
+    lwip_pack_name(&stream->status.peer, stream->family, &pcb->remote_ip, pcb->remote_port);
     stream->status.state = STREAM_CONNECTED;
     publish_send_space(stream, pcb);
     return ERR_OK;
@@ -194,6 +194,7 @@ static err_t stream_accept(void *data, struct tcp_pcb *pcb, err_t error)
         return ERR_MEM;
     child->pcb = pcb;
     child->family = listener->family;
+    child->status.v6only = listener->status.v6only;
     attach_stream(child, pcb);
     listener->pending[listener->status.pending++] = child;
     return stream_connected(child, pcb, ERR_OK);
@@ -345,12 +346,12 @@ static LONG stream_open(LWIP_STREAM_REQUEST *request)
     if (!stream)
         return ENHNDL;
     stream->family = request->family;
-    stream->pcb = tcp_new_ip_type(request->family == PTOS_AF_INET6 ? IPADDR_TYPE_V6 : IPADDR_TYPE_V4);
+    stream->pcb = tcp_new_ip_type(lwip_socket_ip_type(request->family, FALSE));
     if (!stream->pcb) {
         stream->allocated = FALSE;
         return ENSMEM;
     }
-    lwip_pack_name(&stream->status.local, &stream->pcb->local_ip, 0);
+    lwip_pack_name(&stream->status.local, stream->family, &stream->pcb->local_ip, 0);
     request->stream = stream;
     return E_OK;
 }
@@ -367,7 +368,7 @@ static LONG stream_listen(LWIP_STREAM *stream, LONG backlog)
             error = tcp_bind(stream->pcb, &stream->pcb->local_ip, 0);
             if (error != ERR_OK)
                 return stream_error(error);
-            lwip_pack_name(&stream->status.local, &stream->pcb->local_ip, stream->pcb->local_port);
+            lwip_pack_name(&stream->status.local, stream->family, &stream->pcb->local_ip, stream->pcb->local_port);
         }
         listener = tcp_listen_with_backlog_and_err(stream->pcb, ACCEPT_LIMIT, &error);
         if (!listener)
@@ -383,6 +384,9 @@ static LONG stream_listen(LWIP_STREAM *stream, LONG backlog)
 
 static LONG stream_connect(LWIP_STREAM *stream, const ip_addr_t *address, UWORD port)
 {
+    struct tcp_pcb *pcb = stream->pcb;
+    ip_addr_t old_local, old_remote;
+    u16_t old_local_port, old_remote_port;
     err_t error;
 
     switch (stream->status.state) {
@@ -392,12 +396,25 @@ static LONG stream_connect(LWIP_STREAM *stream, const ip_addr_t *address, UWORD 
     case STREAM_LISTENING: return EINVAL;
     default: break;
     }
-    error = tcp_connect(stream->pcb, address, port, stream_connected);
-    if (error != ERR_OK)
+    if (!IP_ADDR_PCB_VERSION_MATCH(pcb, address))
+        return EAFNOSUPPORT;
+    old_local = pcb->local_ip;
+    old_remote = pcb->remote_ip;
+    old_local_port = pcb->local_port;
+    old_remote_port = pcb->remote_port;
+    error = tcp_connect(pcb, address, port, stream_connected);
+    if (error != ERR_OK) {
+        /* lwIP selects a source and port before allocating the SYN.
+         * Preserve the socket's binding if admission to TCP failed. */
+        pcb->local_ip = old_local;
+        pcb->remote_ip = old_remote;
+        pcb->local_port = old_local_port;
+        pcb->remote_port = old_remote_port;
         return stream_error(error);
-    attach_stream(stream, stream->pcb);
+    }
+    attach_stream(stream, pcb);
     stream->status.state = STREAM_CONNECTING;
-    lwip_pack_name(&stream->status.local, &stream->pcb->local_ip, stream->pcb->local_port);
+    lwip_pack_name(&stream->status.local, stream->family, &pcb->local_ip, pcb->local_port);
     return E_OK;
 }
 
@@ -471,17 +488,28 @@ static LONG dispatch_stream(const LWIP_COMMAND_ARGS *args)
     case STREAM_BIND:
         if (stream->status.state != STREAM_NEW || stream->pcb->local_port)
             return EINVAL;
-        lwip_unpack_name(&address, stream->family, &request->name);
+        if (!lwip_unpack_name(&address, stream->family, stream->status.v6only, &request->name))
+            return EAFNOSUPPORT;
         error = tcp_bind(stream->pcb, &address, request->name.port);
         if (error == ERR_OK)
-            lwip_pack_name(&stream->status.local, &stream->pcb->local_ip, stream->pcb->local_port);
+            lwip_pack_name(&stream->status.local, stream->family, &stream->pcb->local_ip, stream->pcb->local_port);
         return stream_error(error);
     case STREAM_CONNECT:
-        lwip_unpack_name(&address, stream->family, &request->name);
+        if (!lwip_unpack_name(&address, stream->family, stream->status.v6only, &request->name))
+            return EAFNOSUPPORT;
         return stream_connect(stream, &address, request->name.port);
     case STREAM_LISTEN: return stream_listen(stream, request->count);
     case STREAM_SEND: return stream_send(stream, request);
     case STREAM_SHUTDOWN: return stream_shutdown(stream, request->count);
+    case STREAM_V6ONLY:
+        if (stream->family != PTOS_AF_INET6)
+            return ENOPROTOOPT;
+        if (stream->status.state != STREAM_NEW || stream->pcb->local_port)
+            return EINVAL;
+        stream->status.v6only = request->count != 0;
+        IP_SET_TYPE_VAL(stream->pcb->local_ip, lwip_socket_ip_type(stream->family, stream->status.v6only));
+        IP_SET_TYPE_VAL(stream->pcb->remote_ip, lwip_socket_ip_type(stream->family, stream->status.v6only));
+        return E_OK;
     default: return EINVFN;
     }
 }

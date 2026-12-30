@@ -66,6 +66,8 @@ under TCP segment pool exhaustion.
 The same socket cases cover vectored I/O through legacy and native
 descriptors, invalid iovecs before consumption, UDP truncation, TCP
 partial writes and IP ancillary-data handling.
+The dual-stack cases require IPv4-mapped TCP and UDP exchange, mapped
+endpoint names and the port sharing rules for IPV6_V6ONLY.
 Release presets leave the fixture disabled.
 
 The native QEMU profiles also replace the separate pc-x86_64, virt ARM

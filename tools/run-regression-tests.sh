@@ -742,6 +742,13 @@ if grep -q '^#define CONF_WITH_LWIP_LOOPBACK_TEST 1' "$top/obj/autoconf.h"; then
             fi
         done
     done
+    for protocol in UDP TCP; do
+        if grep -aqF "IPv4-mapped $protocol and IPv6-only binding... PASS" "$suite_log"; then
+            record "IPv4-mapped $protocol and IPv6-only binding" PASS
+        else
+            record "IPv4-mapped $protocol and IPv6-only binding" FAIL 'configured dual-stack case did not pass'
+        fi
+    done
 fi
 
 # A configured image-policy probe must execute in the native kernel suite.
