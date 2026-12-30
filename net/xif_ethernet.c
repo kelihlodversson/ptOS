@@ -70,23 +70,45 @@ short _cdecl eth_remove_hdr(BUF *buf)
     return (short)type;
 }
 
+static LONG frame_payload_length(const BUF *buf)
+{
+    LONG length = packet_length(buf);
+
+    if (buf->ethernet_stripped || length < PTOS_XIF_ETH_HEADER_SIZE)
+        return EINVAL;
+    if (length > PTOS_XIF_ETH_HEADER_SIZE + PTOS_XIF_ETH_MTU_MAX)
+        return EMSGSIZE;
+    if (ether_type((const UBYTE *)buf->dstart) < ETHER_TYPE_MIN)
+        return EOPNOTSUPP;
+    return length - PTOS_XIF_ETH_HEADER_SIZE;
+}
+
 LONG ptos_xif_input_frame(struct netif *nif, BUF *buf)
 {
-    LONG length, error;
+    LONG length;
 
     if (!buf)
         return EINVAL;
-    length = packet_length(buf);
-    if (buf->ethernet_stripped || length < PTOS_XIF_ETH_HEADER_SIZE)
-        error = EINVAL;
-    else if (length > PTOS_XIF_ETH_HEADER_SIZE + PTOS_XIF_ETH_MTU_MAX)
-        error = EMSGSIZE;
-    else if (ether_type((const UBYTE *)buf->dstart) < ETHER_TYPE_MIN)
-        error = EOPNOTSUPP;
-    else
-        return xif_enqueue_frame(nif, buf, length - PTOS_XIF_ETH_HEADER_SIZE);
-    buf_deref(buf, BUF_ATOMIC);
-    return error;
+    length = frame_payload_length(buf);
+    if (length < 0) {
+        buf_deref(buf, BUF_ATOMIC);
+        return length;
+    }
+    return xif_enqueue_frame(nif, buf, length);
+}
+
+LONG ptos_xif_send_frame(ULONG id, BUF *buf)
+{
+    LONG length;
+
+    if (!buf)
+        return EINVAL;
+    length = frame_payload_length(buf);
+    if (length < 0) {
+        buf_deref(buf, BUF_NORMAL);
+        return length;
+    }
+    return xif_transmit_frame(id, buf, length);
 }
 
 short _cdecl if_input(struct netif *nif, BUF *buf, long delay, short type)

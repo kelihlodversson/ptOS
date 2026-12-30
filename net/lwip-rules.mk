@@ -24,7 +24,8 @@ obj/lwip_tcp_bind.c: lib/lwip/src/core/tcp.c net/lwip/tcp-dual-stack-bind.patch 
 
 obj/lwip_src_tcp.o: obj/lwip_tcp_bind.c $(M68K_LOCAL_LABEL_FIX)
 
-obj/lwip_core.o obj/lwip_commands.o obj/lwip_probe.o obj/lwip_udp.o obj/lwip_tcp.o: | lib/lwip/src/include/lwip/init.h
+obj/lwip_core.o obj/lwip_commands.o obj/lwip_probe.o obj/lwip_udp.o obj/lwip_tcp.o \
+obj/lwip_xif.o obj/lwip_xif_probe.o: | lib/lwip/src/include/lwip/init.h
 
 $(addprefix obj/,$(LWIP_OBJECTS)): CFLAGS += $(net_copts)
 $(addprefix obj/,$(LWIP_OBJECTS)): | obj

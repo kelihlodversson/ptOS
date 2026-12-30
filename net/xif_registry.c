@@ -10,6 +10,8 @@
 struct xif_entry {
     struct netif *driver;
     struct ptos_xif_info info;
+    XIF_FRAME_OUTPUT output_frame;
+    BOOL transmitting;
 };
 
 static struct xif_entry interfaces[PTOS_XIF_MAX_INTERFACES];
@@ -44,7 +46,7 @@ static struct xif_entry *find_driver(const struct netif *nif)
     return NULL;
 }
 
-static const struct xif_entry *find_id(ULONG id)
+static struct xif_entry *find_id(ULONG id)
 {
     unsigned i;
 
@@ -55,7 +57,7 @@ static const struct xif_entry *find_id(ULONG id)
     return NULL;
 }
 
-long _cdecl if_register(struct netif *nif)
+long ptos_xif_register(struct netif *nif, const struct ptos_xif_extensions *extensions)
 {
     struct xif_entry *empty = NULL;
     long result;
@@ -68,6 +70,11 @@ long _cdecl if_register(struct netif *nif)
         return EAFNOSUPPORT;
     if (nif->hwlocal.len != PTOS_XIF_ETH_ADDR_SIZE ||
         nif->mtu < XIF_ETH_MIN_MTU || nif->mtu > PTOS_XIF_ETH_MTU_MAX)
+        return EINVAL;
+    if (extensions && (extensions->size < sizeof(*extensions) ||
+                       extensions->version != PTOS_XIF_EXT_VERSION ||
+                       extensions->capabilities != PTOS_XIF_EXT_TX_FRAME ||
+                       !extensions->output_frame))
         return EINVAL;
 
     irq = kowner_irq_save();
@@ -94,6 +101,8 @@ long _cdecl if_register(struct netif *nif)
         empty->info.mtu = nif->mtu;
         strcpy(empty->info.name, nif->name);
         memcpy(empty->info.address, nif->hwlocal.adr.bytes, sizeof(empty->info.address));
+        if (extensions)
+            empty->output_frame = extensions->output_frame;
         empty->driver = nif;
         result = E_OK;
     }
@@ -103,11 +112,18 @@ done:
     return result;
 }
 
+long _cdecl if_register(struct netif *nif)
+{
+    return ptos_xif_register(nif, NULL);
+}
+
 long _cdecl if_deregister(struct netif *nif)
 {
     uintptr_t irq = kowner_irq_save();
     struct xif_entry *entry = find_driver(nif);
 
+    if (entry && entry->transmitting)
+        entry = NULL;
     if (entry) {
         if_flushq(&nif->snd);
         if_flushq(&nif->rcv);
@@ -210,4 +226,45 @@ BUF *ptos_xif_recv(ULONG id)
 
     kowner_irq_restore(irq);
     return buf;
+}
+
+static LONG call_output(const struct xif_entry *entry, BUF *buf)
+{
+    char destination[PTOS_XIF_ETH_ADDR_SIZE];
+    short type;
+
+    if (entry->output_frame)
+        return entry->output_frame(entry->driver, buf);
+    type = eth_remove_hdr(buf);
+    memcpy(destination, buf->ethernet_header, sizeof(destination));
+    return entry->driver->output(entry->driver, buf, destination, sizeof(destination), type);
+}
+
+LONG xif_transmit_frame(ULONG id, BUF *buf, unsigned payload_length)
+{
+    uintptr_t irq = kowner_irq_save();
+    struct xif_entry *entry = find_id(id);
+    LONG result = E_OK;
+
+    if (!entry || !entry->info.carrier)
+        result = EUNDEV;
+    else if (payload_length > entry->info.mtu)
+        result = EMSGSIZE;
+    else if (!entry->output_frame && !entry->driver->output)
+        result = EOPNOTSUPP;
+    else if (entry->transmitting)
+        result = EAGAIN;
+    else
+        entry->transmitting = TRUE;
+    kowner_irq_restore(irq);
+    if (result != E_OK) {
+        buf_deref(buf, BUF_NORMAL);
+        return result;
+    }
+
+    result = call_output(entry, buf);
+    irq = kowner_irq_save();
+    entry->transmitting = FALSE;
+    kowner_irq_restore(irq);
+    return result;
 }

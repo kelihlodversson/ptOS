@@ -14,6 +14,7 @@
 #include "lwip/sys.h"
 #include "lwip_commands.h"
 #include "lwip_probe.h"
+#include "lwip_xif.h"
 #include "xif_probe.h"
 
 #define LOOP_QUEUE_LIMIT 8
@@ -159,7 +160,7 @@ BOOL lwip_core_active(void)
 
 BOOL lwip_core_run(BOOL after_idle)
 {
-    BOOL timer_passed, commands_pending;
+    BOOL timer_passed, commands_pending, xif_pending;
     unsigned work;
 
     LWIP_ASSERT("single active root executor", lwip_core_active() && !in_worker);
@@ -195,6 +196,7 @@ BOOL lwip_core_run(BOOL after_idle)
         }
     }
     if (core_state == CORE_DRAINING && !queued) {
+        lwip_xif_probe();
         LWIP_ASSERT("loopback released packet storage", !lwip_stats.mem.used &&
                     !MEMP_STATS_GET(used, MEMP_PBUF_POOL));
         LWIP_ASSERT("loopback released transport PCBs", !MEMP_STATS_GET(used, MEMP_UDP_PCB) &&
@@ -204,8 +206,9 @@ BOOL lwip_core_run(BOOL after_idle)
         core_state = CORE_SOCKET_ONLINE;
         kprintf("native lwIP dual-stack loopback, bounded queues and idle timers: PASS\r\n");
     }
+    xif_pending = lwip_xif_run();
     in_worker = FALSE;
-    return queued != 0 || commands_pending;
+    return queued != 0 || commands_pending || xif_pending;
 }
 
 static BOOL probe_batch_ready(void *unused)

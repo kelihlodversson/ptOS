@@ -4,5 +4,6 @@ config CONF_WITH_LWIP_LOOPBACK_TEST
     depends on CONF_WITH_REGRESSION_TESTS
     help
       Build the raw lwIP core and exercise TCP, UDP and timers on a private
-      loopback interface. This is a kernel regression fixture using test
-      randomness. It registers no external interface or user socket family.
+      loopback interface. Exercise Ethernet input and output with synthetic
+      XIF devices. This kernel regression fixture uses test randomness and
+      provides local IP sockets and synthetic Ethernet traffic only.
