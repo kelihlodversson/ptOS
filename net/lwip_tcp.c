@@ -5,17 +5,25 @@
 #include "lwip_address.h"
 #include "lwip_commands.h"
 #include "lwip_core.h"
+#include "lwip_probe.h"
 #include "lwip_stream.h"
+#include "lwip/memp.h"
+#include "lwip/priv/tcp_priv.h"
+#include "lwip/stats.h"
+#include "lwip/sys.h"
 #include "lwip/tcp.h"
 
 #define STREAM_LIMIT 8
 #define ACCEPT_LIMIT 2
+#define FIN_RETRY_MS 1000U
 
 struct lwip_stream {
     struct tcp_pcb *pcb;
     LWIP_STREAM_STATUS status;
     ULONG family;
-    BOOL allocated, retiring, read_closed;
+    BOOL allocated, read_closed;
+    enum { STREAM_LIVE, STREAM_RETIRING, STREAM_FIN_PENDING } retirement;
+    u32_t close_started;
     unsigned head, credit, backlog;
     LWIP_STREAM *pending[ACCEPT_LIMIT];
     UBYTE receive[TCP_WND];
@@ -60,6 +68,8 @@ static void stream_pcb_destroyed(u8_t id, void *data)
     if (!stream)
         return;
     stream->pcb = NULL;
+    if (stream->retirement != STREAM_LIVE)
+        return;
     stream->status.writable = 0;
     stream->status.write_closed = TRUE;
     stream->status.eof = TRUE;
@@ -137,7 +147,7 @@ static err_t stream_recv(void *data, struct tcp_pcb *pcb, struct pbuf *p, err_t 
     return ERR_OK;
 }
 
-static void attach_stream(LWIP_STREAM *stream, struct tcp_pcb *pcb)
+static void track_pcb(LWIP_STREAM *stream, struct tcp_pcb *pcb)
 {
     if (stream_ext_id == LWIP_TCP_PCB_NUM_EXT_ARG_ID_INVALID) {
         stream_ext_id = tcp_ext_arg_alloc_id();
@@ -145,6 +155,11 @@ static void attach_stream(LWIP_STREAM *stream, struct tcp_pcb *pcb)
     }
     tcp_ext_arg_set(pcb, stream_ext_id, stream);
     tcp_ext_arg_set_callbacks(pcb, stream_ext_id, &stream_ext);
+}
+
+static void attach_stream(LWIP_STREAM *stream, struct tcp_pcb *pcb)
+{
+    track_pcb(stream, pcb);
     tcp_arg(pcb, stream);
     tcp_err(pcb, stream_failed);
     tcp_recv(pcb, stream_recv);
@@ -172,7 +187,7 @@ static err_t stream_accept(void *data, struct tcp_pcb *pcb, err_t error)
 
     if (error != ERR_OK)
         return error;
-    if (listener->retiring || listener->status.pending >= listener->backlog)
+    if (listener->retirement != STREAM_LIVE || listener->status.pending >= listener->backlog)
         return ERR_MEM;
     child = allocate_stream();
     if (!child)
@@ -184,27 +199,50 @@ static err_t stream_accept(void *data, struct tcp_pcb *pcb, err_t error)
     return stream_connected(child, pcb, ERR_OK);
 }
 
+static BOOL fin_pending(const struct tcp_pcb *pcb)
+{
+    return pcb && (pcb->flags & (TF_CLOSEPEND | TF_FIN)) == TF_CLOSEPEND;
+}
+
 static void release_stream(LWIP_STREAM *stream)
+{
+    if (stream->pcb)
+        tcp_ext_arg_set(stream->pcb, stream_ext_id, NULL);
+    stream->pcb = NULL;
+    stream->allocated = FALSE;
+}
+
+static void close_stream(LWIP_STREAM *stream, u32_t now)
 {
     struct tcp_pcb *pcb = stream->pcb;
 
+    stream->retirement = STREAM_RETIRING;
     if (pcb) {
+        /* tcp_close can destroy the PCB synchronously. Keep the lifetime
+         * observer attached after detaching the socket's I/O callbacks. */
+        track_pcb(stream, pcb);
         tcp_arg(pcb, NULL);
         if (pcb->state == LISTEN) {
             tcp_accept(pcb, NULL);
+            if (tcp_close(pcb) != ERR_OK)
+                panic("lwIP: close TCP listener");
         } else {
-            if (stream_ext_id != LWIP_TCP_PCB_NUM_EXT_ARG_ID_INVALID)
-                tcp_ext_arg_set(pcb, stream_ext_id, NULL);
             tcp_err(pcb, NULL);
             tcp_recv(pcb, NULL);
             tcp_sent(pcb, NULL);
             tcp_poll(pcb, NULL, 0);
+            if (tcp_close(pcb) != ERR_OK)
+                tcp_abort(pcb);
         }
-        /* lwIP owns the closing PCB after a successful tcp_close. */
-        if (tcp_close(pcb) != ERR_OK)
-            tcp_abort(pcb);
+        /* lwIP reports deferred FIN allocation as ERR_OK. Its timer
+         * retries while the worker keeps this stream slot reserved. */
+        if (fin_pending(stream->pcb)) {
+            stream->retirement = STREAM_FIN_PENDING;
+            stream->close_started = now;
+            return;
+        }
     }
-    stream->allocated = FALSE;
+    release_stream(stream);
 }
 
 static void return_receive_credit(LWIP_STREAM *stream)
@@ -214,23 +252,90 @@ static void return_receive_credit(LWIP_STREAM *stream)
     stream->credit = 0;
 }
 
+static void service_stream(LWIP_STREAM *stream, u32_t now)
+{
+    if (!stream->allocated)
+        return;
+    if (stream->retirement == STREAM_FIN_PENDING) {
+        if (fin_pending(stream->pcb)) {
+            if (now - stream->close_started < FIN_RETRY_MS)
+                return;
+            tcp_abort(stream->pcb);
+        }
+        release_stream(stream);
+        return;
+    }
+    return_receive_credit(stream);
+    if (stream->retirement == STREAM_RETIRING) {
+        while (stream->status.pending)
+            close_stream(stream->pending[--stream->status.pending], now);
+        close_stream(stream, now);
+    }
+}
+
 void lwip_stream_service(void)
 {
+    u32_t now = sys_now();
     unsigned i;
 
     ptos_lwip_assert_core();
-    for (i = 0; i < ARRAY_SIZE(streams); i++) {
-        LWIP_STREAM *stream = &streams[i];
+    for (i = 0; i < ARRAY_SIZE(streams); i++)
+        service_stream(&streams[i], now);
+}
 
-        if (!stream->allocated)
-            continue;
-        return_receive_credit(stream);
-        if (stream->retiring) {
-            while (stream->status.pending)
-                release_stream(stream->pending[--stream->status.pending]);
-            release_stream(stream);
-        }
+void lwip_probe_tcp_retirement(struct tcp_pcb *retry, struct tcp_pcb *expire)
+{
+    const u32_t start = UINT32_MAX - FIN_RETRY_MS / 2;
+    void *held[MEMP_NUM_TCP_SEG];
+    LWIP_STREAM *recovering, *expiring;
+    unsigned count = 0;
+    unsigned pcbs;
+
+    ptos_lwip_assert_core();
+    recovering = allocate_stream();
+    expiring = allocate_stream();
+    LWIP_ASSERT("allocate streams for FIN retirement", recovering && expiring);
+    recovering->pcb = retry;
+    expiring->pcb = expire;
+    /* No application data is queued on either PCB, so FIN needs its own
+     * segment. Exhaust the actual segment pool before the worker closes. */
+    while (count < ARRAY_SIZE(held)) {
+        void *segment = memp_malloc(MEMP_TCP_SEG);
+
+        if (!segment)
+            break;
+        held[count++] = segment;
     }
+    LWIP_ASSERT("reserve TCP segments for FIN exhaustion", count);
+    lwip_stream_close(recovering);
+    lwip_stream_close(expiring);
+    service_stream(recovering, start);
+    service_stream(expiring, start);
+    LWIP_ASSERT("FIN allocation failure retains the PCB and stream slot",
+                recovering->allocated && recovering->retirement == STREAM_FIN_PENDING &&
+                fin_pending(recovering->pcb) && expiring->allocated &&
+                expiring->retirement == STREAM_FIN_PENDING && fin_pending(expiring->pcb));
+
+    tcp_fasttmr();
+    service_stream(expiring, start + FIN_RETRY_MS - 1);
+    LWIP_ASSERT("FIN retry stays pending under pressure", expiring->allocated && fin_pending(expiring->pcb));
+    pcbs = MEMP_STATS_GET(used, MEMP_TCP_PCB);
+    service_stream(expiring, start + FIN_RETRY_MS);
+    LWIP_ASSERT("FIN deadline frees the PCB and retires the stream", !expiring->allocated &&
+                !expiring->pcb && MEMP_STATS_GET(used, MEMP_TCP_PCB) + 1 == pcbs);
+    while (count)
+        memp_free(MEMP_TCP_SEG, held[--count]);
+
+    tcp_fasttmr();
+    LWIP_ASSERT("lwIP queues FIN when segments become available",
+                recovering->pcb == retry && (retry->flags & TF_FIN) && !fin_pending(retry));
+    service_stream(recovering, start + FIN_RETRY_MS);
+    LWIP_ASSERT("successful FIN retry releases the stream observer",
+                !recovering->allocated && !recovering->pcb && !tcp_ext_arg_get(retry, stream_ext_id));
+    /* The qualification fixture checks for empty pools before user sockets
+     * come online. Drop the probe's already detached closing PCB. */
+    tcp_abort(retry);
+    kprintf("native lwIP bounded TCP FIN retirement: PASS\r\n");
 }
 
 static LONG stream_open(LWIP_STREAM_REQUEST *request)
@@ -360,7 +465,7 @@ static LONG dispatch_stream(const LWIP_COMMAND_ARGS *args)
     ptos_lwip_assert_core();
     if (request->operation == STREAM_OPEN)
         return stream_open(request);
-    if (stream->retiring)
+    if (stream->retirement != STREAM_LIVE)
         return EIHNDL;
     switch (request->operation) {
     case STREAM_BIND:
@@ -390,7 +495,7 @@ LONG lwip_stream_call(LWIP_STREAM_REQUEST *request)
 
 void lwip_stream_close(LWIP_STREAM *stream)
 {
-    stream->retiring = TRUE;
+    stream->retirement = STREAM_RETIRING;
     fpoll_notify();
 }
 

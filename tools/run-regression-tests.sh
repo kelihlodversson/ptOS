@@ -728,6 +728,11 @@ if grep -q '^#define CONF_WITH_LWIP_LOOPBACK_TEST 1' "$top/obj/autoconf.h"; then
     else
         record 'native lwIP command queue' FAIL 'configured command probe did not complete'
     fi
+    if grep -aqF 'native lwIP bounded TCP FIN retirement: PASS' "$suite_log"; then
+        record 'native lwIP TCP FIN retirement' PASS
+    else
+        record 'native lwIP TCP FIN retirement' FAIL 'configured FIN exhaustion probe did not pass'
+    fi
     for family in IPv4 IPv6; do
         for protocol in UDP TCP; do
             if grep -aqF "$family $protocol loopback sockets... PASS" "$suite_log"; then

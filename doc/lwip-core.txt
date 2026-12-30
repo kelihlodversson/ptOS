@@ -126,8 +126,12 @@ readiness to Fpoll. Each stream has a receive ring sized to the TCP
 window. The worker restores that window as readers consume bytes.
 Scalar calls transfer up to 512 bytes at a time. A write shutdown sends
 FIN and leaves the receive side usable. Buffered data precedes EOF.
-The worker detaches callbacks on last close and lwIP retains any
-closing or TIME_WAIT PCB until the protocol releases it.
+On last close the worker detaches the I/O callbacks. When FIN allocation
+fails, the worker retains the stream slot and tracks PCB destruction
+while lwIP retries. A one-second deadline triggers tcp_abort if FIN is
+still pending. Once FIN is queued, lwIP owns the rest of the close and
+TIME_WAIT. Qualification exhausts the TCP segment pool and checks both
+recovery and expiry, including a deadline across timer wrap.
 
 Vectored socket I/O, extended address modes and options remain part
 of #1221.
