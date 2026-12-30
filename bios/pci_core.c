@@ -433,6 +433,7 @@ static ULONG pci_bar_size(ULONG mask, BOOL io)
 LONG pci_init(void)
 {
     LONG ret;
+    UWORD bus, buses;
 
     pci_device_count = 0;
     pci_table_full_reported = FALSE;
@@ -448,7 +449,10 @@ LONG pci_init(void)
     if (ret != PCI_SUCCESSFUL)
         return ret;
 
-    pci_scan_bus(0);
+    /* A firmware-configured PC may have independent roots in segment 0. */
+    buses = pci_backend->config_only ? PCI_BUS_NUMBERS : 1U;
+    for (bus = 0; bus < buses; bus++)
+        pci_scan_bus((UBYTE)bus);
     KINFO(("pci: %u device(s) found\n", pci_device_count));
     pci_self_check();
 

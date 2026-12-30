@@ -21,6 +21,7 @@
 #define VIRTIO_CAP_DEVICE 4U
 #define VIRTIO_CAP_PCI_CFG 5U
 
+#define VIRTIO_CAP_HEADER_SIZE 4U
 #define VIRTIO_CAP_BAR 4U
 #define VIRTIO_CAP_OFFSET 8U
 #define VIRTIO_CAP_LENGTH 12U
@@ -53,6 +54,9 @@ static LONG read_capability(VIRTIO_PCI_DEVICE *device, UBYTE cap, UBYTE length, 
 {
     LONG result;
 
+    /* Other capability formats need not contain the region fields. */
+    if (length < VIRTIO_CAP_HEADER_SIZE || type < VIRTIO_CAP_COMMON || type > VIRTIO_CAP_PCI_CFG)
+        return PCI_SUCCESSFUL;
     if (length < VIRTIO_CAP_SIZE || (unsigned)cap + length > 256U)
         return PCI_BAD_RESOURCE;
     switch (type) {
@@ -165,6 +169,7 @@ done:
 
 #if CONF_WITH_LWIP_LOOPBACK_TEST
 #define CHECK(expr) do { if (!(expr)) panic("virtio PCI fixture: %s", #expr); } while (0)
+#define VIRTIO_CAP_VENDOR_DATA 9U
 
 static void probe_rng_config(UWORD index)
 {
@@ -203,9 +208,12 @@ static void probe_rng_config(UWORD index)
 
 void virtio_probe_pci(void)
 {
+    VIRTIO_PCI_DEVICE unused = {0};
     PCI_HANDLE bridge;
     UBYTE secondary;
 
+    CHECK(read_capability(&unused, PCI_CAP_MIN_OFFSET, 6, VIRTIO_CAP_VENDOR_DATA) == PCI_SUCCESSFUL);
+    CHECK(read_capability(&unused, PCI_CAP_MIN_OFFSET, 6, VIRTIO_CAP_COMMON) == PCI_BAD_RESOURCE);
     probe_rng_config(0);
     /* QEMU reserves subordinate buses on the first bridge so that the
      * second bridge's RNG tests discovery beyond the old eight-bus limit. */
@@ -214,5 +222,7 @@ void virtio_probe_pci(void)
     CHECK(secondary >= 8U);
     probe_rng_config(1);
     kprintf("native virtio PCI bridge bus %u: PASS\r\n", (unsigned)secondary);
+    probe_rng_config(2);
+    kprintf("native virtio PCI independent root: PASS\r\n");
 }
 #endif

@@ -140,19 +140,20 @@ PC virtio PCI discovery
 -----------------------
 
 The PC backend uses PCI configuration mechanism 1 after the firmware
-hands over the bus. The common PCI scanner walks the full range of assigned
-PC bus numbers, visiting each bus once.
+hands over the bus. The common PCI scanner visits each PCI bus number in
+segment zero once, including independent roots.
 This backend leaves BARs and bridge numbering at the firmware's values.
 Direct PCI memory access and DMA mapping are separate transport work.
 
-The x32 fixture locates modern virtio PCI RNG functions on the root bus
-and behind a bridge whose secondary bus number is at least eight. It parses
-each device's vendor capabilities with a bounded walk and retains the full
+The x32 fixture locates modern virtio PCI RNG functions on the root bus,
+behind a bridge whose secondary bus number is at least eight, and on an
+independent root bus. It parses each device's vendor capabilities with a
+bounded walk, skips unhandled capability formats and retains the full
 firmware-assigned BAR address, including the upper dword when present.
 The PCI configuration access capability supplies a word read from common
 configuration without mapping the BAR into the kernel. The selector is
 restored before returning. The fixture checks each RNG queue count and
-leaves both devices unstarted.
+leaves the devices unstarted.
 
 Execution
 ---------
