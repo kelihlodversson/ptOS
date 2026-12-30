@@ -208,6 +208,8 @@ void virtio_invalidate_buffer(void *start, ULONG size);
  * check. Callers MUST validate *out_index against their queue size
  * themselves before using it as an array/descriptor subscript. */
 BOOL virtio_pop_used(VIRTIO_DEV *dev, ULONG *out_index, ULONG *out_len);
+/* True if the published completion frontier still has entries to consume. */
+BOOL virtio_queue_has_used(const VIRTIO_QUEUE *queue);
 BOOL virtio_queue_pop_used(VIRTIO_QUEUE *queue, ULONG *out_index, ULONG *out_len);
 
 #endif /* VIRTIO_H */

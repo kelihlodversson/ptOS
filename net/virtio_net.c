@@ -33,7 +33,7 @@ struct virtio_net_port {
     VIRTIO_QUEUE rx, tx;
     struct wire_packet receive[VIRTIO_QUEUE_SIZE];
     struct wire_packet transmit[VIRTIO_QUEUE_SIZE];
-    UWORD rx_posted, tx_posted;
+    UWORD rx_posted, rx_recycle, tx_posted;
     BOOL registered, faulted, reset_pending;
 };
 
@@ -96,6 +96,24 @@ static BOOL post_receive(struct virtio_net_port *port, UWORD index)
         return FALSE;
     port->rx_posted |= (UWORD)(1U << index);
     return TRUE;
+}
+
+static BOOL recycle_receive(struct virtio_net_port *port)
+{
+    UWORD index;
+
+    if (!port->rx_recycle)
+        return TRUE;
+    for (index = 0; index < VIRTIO_QUEUE_SIZE; index++) {
+        UWORD bit = (UWORD)(1U << index);
+
+        if (!(port->rx_recycle & bit))
+            continue;
+        if (!post_receive(port, index))
+            return FALSE;
+        port->rx_recycle &= (UWORD)~bit;
+    }
+    return virtio_queue_notify(&port->rx);
 }
 
 static void fault_port(struct virtio_net_port *port)
@@ -190,16 +208,22 @@ static BOOL poll_port(struct virtio_net_port *port)
         port->tx_posted &= (UWORD)~(1U << index);
     }
     while (received < VIRTIO_NET_RX_BATCH && virtio_queue_pop_used(&port->rx, &index, &length)) {
+        UWORD bit;
+
         if (index >= VIRTIO_QUEUE_SIZE || !(port->rx_posted & (1U << index)))
             goto failed;
-        port->rx_posted &= (UWORD)~(1U << index);
+        bit = (UWORD)(1U << index);
+        port->rx_posted &= (UWORD)~bit;
+        port->rx_recycle |= bit;
         if (carrier)
             receive_frame(port, (UWORD)index, length);
-        if (!post_receive(port, (UWORD)index))
-            goto failed;
         received++;
     }
-    if (received && !virtio_queue_notify(&port->rx))
+    /* A head must stay retired until every published completion has been
+     * checked, including when a batch ends partway through that frontier. */
+    if (virtio_queue_has_used(&port->rx))
+        return TRUE;
+    if (!recycle_receive(port))
         goto failed;
     return received == VIRTIO_NET_RX_BATCH;
 
@@ -232,6 +256,7 @@ BOOL virtio_net_stop(UWORD index)
     port->faulted = FALSE;
     port->reset_pending = FALSE;
     port->rx_posted = 0;
+    port->rx_recycle = 0;
     port->tx_posted = 0;
     return TRUE;
 }

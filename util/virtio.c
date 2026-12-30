@@ -305,11 +305,16 @@ void virtio_invalidate_buffer(void *start, ULONG size)
     __asm__ volatile("" : : : "memory");
 }
 
+BOOL virtio_queue_has_used(const VIRTIO_QUEUE *queue)
+{
+    return queue->owner && queue->pop_idx != queue->last_used_idx;
+}
+
 BOOL virtio_queue_pop_used(VIRTIO_QUEUE *queue, ULONG *out_index, ULONG *out_len)
 {
     UWORD slot;
 
-    if (!queue->owner || queue->pop_idx == queue->last_used_idx)
+    if (!virtio_queue_has_used(queue))
         return FALSE;
 
     slot = queue->pop_idx % VIRTIO_QUEUE_SIZE;
