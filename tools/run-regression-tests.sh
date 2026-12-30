@@ -748,6 +748,11 @@ if grep -q '^#define CONF_WITH_LWIP_LOOPBACK_TEST 1' "$top/obj/autoconf.h"; then
         else
             record "IPv4-mapped $protocol and IPv6-only binding" FAIL 'configured dual-stack case did not pass'
         fi
+        if grep -aqF "$protocol socket options... PASS" "$suite_log"; then
+            record "$protocol socket options" PASS
+        else
+            record "$protocol socket options" FAIL 'configured socket option case did not pass'
+        fi
     done
 fi
 

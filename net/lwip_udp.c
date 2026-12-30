@@ -12,18 +12,20 @@
 
 #define UDP_SOCKET_LIMIT 4
 #define UDP_RECEIVE_LIMIT 4
+#define UDP_RECEIVE_BYTES (UDP_RECEIVE_LIMIT * LWIP_UDP_PAYLOAD)
 
 struct lwip_udp {
     struct udp_pcb *pcb;
     ULONG family;
-    unsigned head, queued;
-    BOOL retiring, v6only;
+    unsigned head, queued, queued_bytes;
+    BOOL retiring;
+    IP_SOCKET_OPTIONS options;
     LWIP_UDP_RECORD records[UDP_RECEIVE_LIMIT];
 };
 
 static LWIP_UDP_SOCKET sockets[UDP_SOCKET_LIMIT];
 
-typedef enum { UDP_OPEN, UDP_BIND, UDP_CONNECT, UDP_LOCAL, UDP_PEER, UDP_SEND, UDP_V6ONLY } UDP_OPERATION;
+typedef enum { UDP_OPEN, UDP_BIND, UDP_CONNECT, UDP_LOCAL, UDP_PEER, UDP_SEND, UDP_SET_OPTION } UDP_OPERATION;
 typedef struct {
     UDP_OPERATION operation;
     LWIP_UDP_SOCKET *udp;
@@ -31,7 +33,9 @@ typedef struct {
     IP_SOCKET_NAME name;
     const void *payload;
     ULONG length;
-    BOOL addressed, v6only;
+    BOOL addressed;
+    IP_SOCKET_OPTION option;
+    LONG value;
 } UDP_REQUEST;
 
 static LONG udp_error(err_t error)
@@ -51,15 +55,18 @@ static void udp_received(void *argument, struct udp_pcb *pcb, struct pbuf *buffe
                          const ip_addr_t *address, u16_t port)
 {
     LWIP_UDP_SOCKET *udp = argument;
+    unsigned capacity = udp->options.receive_limit;
+    unsigned available = capacity > udp->queued_bytes ? capacity - udp->queued_bytes : 0;
 
     ptos_lwip_assert_core();
     if (udp->pcb == pcb && !udp->retiring && udp->queued < UDP_RECEIVE_LIMIT &&
-        buffer->tot_len <= LWIP_UDP_PAYLOAD) {
+        buffer->tot_len <= LWIP_UDP_PAYLOAD && buffer->tot_len <= available) {
         LWIP_UDP_RECORD *record = &udp->records[(udp->head + udp->queued) % UDP_RECEIVE_LIMIT];
 
         if (pbuf_copy_partial(buffer, record->data, buffer->tot_len, 0) == buffer->tot_len) {
             lwip_pack_name(&record->source, udp->family, address, port);
             record->length = buffer->tot_len;
+            udp->queued_bytes += record->length;
             udp->queued++;
             fpoll_notify();
         }
@@ -80,7 +87,9 @@ static LONG udp_allocate(UDP_REQUEST *request)
         if (!udp->pcb)
             return ENSMEM;
         udp->family = request->family;
-        udp->v6only = FALSE;
+        udp->options = (IP_SOCKET_OPTIONS){
+            .send_limit = LWIP_UDP_PAYLOAD, .receive_limit = UDP_RECEIVE_BYTES
+        };
         udp_recv(udp->pcb, udp_received, udp);
         request->udp = udp;
         return E_OK;
@@ -95,6 +104,8 @@ static LONG udp_send_request(struct udp_pcb *pcb, const UDP_REQUEST *request, co
 
     if (!request->addressed && !(pcb->flags & UDP_FLAGS_CONNECTED))
         return ENOTCONN;
+    if (request->length > request->udp->options.send_limit)
+        return EMSGSIZE;
     buffer = pbuf_alloc(PBUF_TRANSPORT, request->length, PBUF_RAM);
     if (!buffer)
         return EAGAIN;
@@ -104,6 +115,44 @@ static LONG udp_send_request(struct udp_pcb *pcb, const UDP_REQUEST *request, co
                                     udp_send(pcb, buffer);
     pbuf_free(buffer);
     return error == ERR_OK ? (LONG)request->length : udp_error(error);
+}
+
+static LONG udp_set_option(LWIP_UDP_SOCKET *udp, IP_SOCKET_OPTION option, LONG value)
+{
+    struct udp_pcb *pcb = udp->pcb;
+
+    switch (option) {
+    case IP_OPTION_REUSEADDR:
+        if (pcb->local_port)
+            return EINVAL;
+        udp->options.reuseaddr = value != 0;
+        if (udp->options.reuseaddr)
+            ip_set_option(pcb, SOF_REUSEADDR);
+        else
+            ip_reset_option(pcb, SOF_REUSEADDR);
+        break;
+    case IP_OPTION_SNDBUF:
+    case IP_OPTION_RCVBUF:
+        if (value <= 0)
+            return EINVAL;
+        if (option == IP_OPTION_SNDBUF)
+            udp->options.send_limit = LWIP_MIN((ULONG)value, LWIP_UDP_PAYLOAD);
+        else
+            udp->options.receive_limit = LWIP_MIN((ULONG)value, UDP_RECEIVE_BYTES);
+        break;
+    case IP_OPTION_V6ONLY:
+        if (udp->family != PTOS_AF_INET6)
+            return ENOPROTOOPT;
+        if (pcb->local_port)
+            return EINVAL;
+        udp->options.v6only = value != 0;
+        IP_SET_TYPE_VAL(pcb->local_ip, lwip_socket_ip_type(udp->family, udp->options.v6only));
+        IP_SET_TYPE_VAL(pcb->remote_ip, lwip_socket_ip_type(udp->family, udp->options.v6only));
+        break;
+    default:
+        return ENOPROTOOPT;
+    }
+    return E_OK;
 }
 
 static LONG dispatch_udp(const LWIP_COMMAND_ARGS *args)
@@ -123,11 +172,11 @@ static LONG dispatch_udp(const LWIP_COMMAND_ARGS *args)
     case UDP_BIND:
         if (pcb->local_port)
             return EINVAL;
-        if (!lwip_unpack_name(&address, udp->family, udp->v6only, &request->name))
+        if (!lwip_unpack_name(&address, udp->family, udp->options.v6only, &request->name))
             return EAFNOSUPPORT;
         return udp_error(udp_bind(pcb, &address, request->name.port));
     case UDP_CONNECT:
-        if (!lwip_unpack_name(&address, udp->family, udp->v6only, &request->name) ||
+        if (!lwip_unpack_name(&address, udp->family, udp->options.v6only, &request->name) ||
             !IP_ADDR_PCB_VERSION_MATCH(pcb, &address))
             return EAFNOSUPPORT;
         return udp_error(udp_connect(pcb, &address, request->name.port));
@@ -148,19 +197,12 @@ static LONG dispatch_udp(const LWIP_COMMAND_ARGS *args)
         return E_OK;
     case UDP_SEND:
         if (request->addressed &&
-            (!lwip_unpack_name(&address, udp->family, udp->v6only, &request->name) ||
+            (!lwip_unpack_name(&address, udp->family, udp->options.v6only, &request->name) ||
              !IP_ADDR_PCB_VERSION_MATCH(pcb, &address)))
             return EAFNOSUPPORT;
         return udp_send_request(pcb, request, &address);
-    case UDP_V6ONLY:
-        if (udp->family != PTOS_AF_INET6)
-            return ENOPROTOOPT;
-        if (pcb->local_port)
-            return EINVAL;
-        udp->v6only = request->v6only;
-        IP_SET_TYPE_VAL(pcb->local_ip, lwip_socket_ip_type(udp->family, udp->v6only));
-        IP_SET_TYPE_VAL(pcb->remote_ip, lwip_socket_ip_type(udp->family, udp->v6only));
-        return E_OK;
+    case UDP_SET_OPTION:
+        return udp_set_option(udp, request->option, request->value);
     default:
         return EINVFN;
     }
@@ -198,7 +240,7 @@ void lwip_udp_retire(void)
         if (udp->retiring) {
             udp_remove(udp->pcb);
             udp->pcb = NULL;
-            udp->head = udp->queued = 0;
+            udp->head = udp->queued = udp->queued_bytes = 0;
             udp->retiring = FALSE;
         }
     }
@@ -216,14 +258,14 @@ LONG lwip_udp_connect(LWIP_UDP_SOCKET *udp, const IP_SOCKET_NAME *name)
     return lwip_command_call(dispatch_udp, &request);
 }
 
-BOOL lwip_udp_v6only(const LWIP_UDP_SOCKET *udp)
+const IP_SOCKET_OPTIONS *lwip_udp_options(const LWIP_UDP_SOCKET *udp)
 {
-    return udp->v6only;
+    return &udp->options;
 }
 
-LONG lwip_udp_set_v6only(LWIP_UDP_SOCKET *udp, BOOL enabled)
+LONG lwip_udp_set_option(LWIP_UDP_SOCKET *udp, IP_SOCKET_OPTION option, LONG value)
 {
-    UDP_REQUEST request = {.operation = UDP_V6ONLY, .udp = udp, .v6only = enabled};
+    UDP_REQUEST request = {.operation = UDP_SET_OPTION, .udp = udp, .option = option, .value = value};
     return lwip_command_call(dispatch_udp, &request);
 }
 
@@ -256,6 +298,7 @@ const LWIP_UDP_RECORD *lwip_udp_peek(const LWIP_UDP_SOCKET *udp)
 
 void lwip_udp_pop(LWIP_UDP_SOCKET *udp)
 {
+    udp->queued_bytes -= udp->records[udp->head].length;
     udp->head = (udp->head + 1) % UDP_RECEIVE_LIMIT;
     udp->queued--;
 }

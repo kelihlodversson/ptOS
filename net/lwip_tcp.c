@@ -95,8 +95,14 @@ static void stream_failed(void *data, err_t error)
 
 static void publish_send_space(LWIP_STREAM *stream, struct tcp_pcb *pcb)
 {
-    unsigned writable = stream->status.state == STREAM_CONNECTED && !stream->status.write_closed ?
-        tcp_sndbuf(pcb) : 0;
+    unsigned writable = 0;
+
+    if (stream->status.state == STREAM_CONNECTED && !stream->status.write_closed) {
+        unsigned queued = TCP_SND_BUF - tcp_sndbuf(pcb);
+
+        if (queued < stream->status.options.send_limit)
+            writable = stream->status.options.send_limit - queued;
+    }
 
     if (writable != stream->status.writable) {
         stream->status.writable = writable;
@@ -133,7 +139,9 @@ static err_t stream_recv(void *data, struct tcp_pcb *pcb, struct pbuf *p, err_t 
     if (stream->read_closed) {
         tcp_recved(pcb, length);
     } else {
-        if (length > sizeof(stream->receive) - stream->status.readable)
+        unsigned capacity = stream->status.options.receive_limit;
+
+        if (length > capacity || stream->status.readable > capacity - length)
             return ERR_MEM;
         tail = (stream->head + stream->status.readable) % sizeof(stream->receive);
         first = LWIP_MIN(length, sizeof(stream->receive) - tail);
@@ -157,8 +165,27 @@ static void track_pcb(LWIP_STREAM *stream, struct tcp_pcb *pcb)
     tcp_ext_arg_set_callbacks(pcb, stream_ext_id, &stream_ext);
 }
 
+static void apply_tcp_options(const IP_SOCKET_OPTIONS *options, struct tcp_pcb *pcb)
+{
+    if (options->reuseaddr)
+        ip_set_option(pcb, SOF_REUSEADDR);
+    else
+        ip_reset_option(pcb, SOF_REUSEADDR);
+    if (options->keepalive)
+        ip_set_option(pcb, SOF_KEEPALIVE);
+    else
+        ip_reset_option(pcb, SOF_KEEPALIVE);
+    if (pcb->state != LISTEN) {
+        if (options->nodelay)
+            tcp_nagle_disable(pcb);
+        else
+            tcp_nagle_enable(pcb);
+    }
+}
+
 static void attach_stream(LWIP_STREAM *stream, struct tcp_pcb *pcb)
 {
+    apply_tcp_options(&stream->status.options, pcb);
     track_pcb(stream, pcb);
     tcp_arg(pcb, stream);
     tcp_err(pcb, stream_failed);
@@ -194,7 +221,7 @@ static err_t stream_accept(void *data, struct tcp_pcb *pcb, err_t error)
         return ERR_MEM;
     child->pcb = pcb;
     child->family = listener->family;
-    child->status.v6only = listener->status.v6only;
+    child->status.options = listener->status.options;
     attach_stream(child, pcb);
     listener->pending[listener->status.pending++] = child;
     return stream_connected(child, pcb, ERR_OK);
@@ -346,6 +373,8 @@ static LONG stream_open(LWIP_STREAM_REQUEST *request)
     if (!stream)
         return ENHNDL;
     stream->family = request->family;
+    stream->status.options.send_limit = TCP_SND_BUF;
+    stream->status.options.receive_limit = TCP_WND;
     stream->pcb = tcp_new_ip_type(lwip_socket_ip_type(request->family, FALSE));
     if (!stream->pcb) {
         stream->allocated = FALSE;
@@ -472,6 +501,51 @@ static LONG stream_shutdown(LWIP_STREAM *stream, LONG how)
     return E_OK;
 }
 
+static LONG stream_set_option(LWIP_STREAM *stream, IP_SOCKET_OPTION option, LONG value)
+{
+    IP_SOCKET_OPTIONS *options = &stream->status.options;
+    struct tcp_pcb *pcb = stream->pcb;
+
+    if (option == IP_OPTION_V6ONLY) {
+        if (stream->family != PTOS_AF_INET6)
+            return ENOPROTOOPT;
+        if (stream->status.state != STREAM_NEW || pcb->local_port)
+            return EINVAL;
+        options->v6only = value != 0;
+        IP_SET_TYPE_VAL(pcb->local_ip, lwip_socket_ip_type(stream->family, options->v6only));
+        IP_SET_TYPE_VAL(pcb->remote_ip, lwip_socket_ip_type(stream->family, options->v6only));
+        return E_OK;
+    }
+    if (!pcb)
+        return ENOTCONN;
+    switch (option) {
+    case IP_OPTION_REUSEADDR:
+        if (pcb->local_port)
+            return EINVAL;
+        options->reuseaddr = value != 0;
+        break;
+    case IP_OPTION_KEEPALIVE: options->keepalive = value != 0; break;
+    case IP_OPTION_NODELAY: options->nodelay = value != 0; break;
+    case IP_OPTION_SNDBUF:
+    case IP_OPTION_RCVBUF:
+        if (value <= 0)
+            return EINVAL;
+        if (option == IP_OPTION_SNDBUF) {
+            options->send_limit = LWIP_MIN((ULONG)value, TCP_SND_BUF);
+            publish_send_space(stream, pcb);
+        } else {
+            options->receive_limit = LWIP_MIN(LWIP_MAX((ULONG)value, TCP_MSS), TCP_WND);
+        }
+        return E_OK;
+    default: return ENOPROTOOPT;
+    }
+    apply_tcp_options(options, pcb);
+    if (option == IP_OPTION_NODELAY && options->nodelay &&
+        stream->status.state == STREAM_CONNECTED && !stream->status.write_closed)
+        tcp_output(pcb);
+    return E_OK;
+}
+
 static LONG dispatch_stream(const LWIP_COMMAND_ARGS *args)
 {
     LWIP_STREAM_REQUEST *request = args->context;
@@ -488,28 +562,21 @@ static LONG dispatch_stream(const LWIP_COMMAND_ARGS *args)
     case STREAM_BIND:
         if (stream->status.state != STREAM_NEW || stream->pcb->local_port)
             return EINVAL;
-        if (!lwip_unpack_name(&address, stream->family, stream->status.v6only, &request->name))
+        if (!lwip_unpack_name(&address, stream->family, stream->status.options.v6only, &request->name))
             return EAFNOSUPPORT;
         error = tcp_bind(stream->pcb, &address, request->name.port);
         if (error == ERR_OK)
             lwip_pack_name(&stream->status.local, stream->family, &stream->pcb->local_ip, stream->pcb->local_port);
         return stream_error(error);
     case STREAM_CONNECT:
-        if (!lwip_unpack_name(&address, stream->family, stream->status.v6only, &request->name))
+        if (!lwip_unpack_name(&address, stream->family, stream->status.options.v6only, &request->name))
             return EAFNOSUPPORT;
         return stream_connect(stream, &address, request->name.port);
     case STREAM_LISTEN: return stream_listen(stream, request->count);
     case STREAM_SEND: return stream_send(stream, request);
     case STREAM_SHUTDOWN: return stream_shutdown(stream, request->count);
-    case STREAM_V6ONLY:
-        if (stream->family != PTOS_AF_INET6)
-            return ENOPROTOOPT;
-        if (stream->status.state != STREAM_NEW || stream->pcb->local_port)
-            return EINVAL;
-        stream->status.v6only = request->count != 0;
-        IP_SET_TYPE_VAL(stream->pcb->local_ip, lwip_socket_ip_type(stream->family, stream->status.v6only));
-        IP_SET_TYPE_VAL(stream->pcb->remote_ip, lwip_socket_ip_type(stream->family, stream->status.v6only));
-        return E_OK;
+    case STREAM_SET_OPTION:
+        return stream_set_option(stream, request->option, request->count);
     default: return EINVFN;
     }
 }

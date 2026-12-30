@@ -3,6 +3,7 @@
 #define PTOS_LWIP_UDP_H
 
 #include "ip_socket_name.h"
+#include "ip_socket_options.h"
 
 #define LWIP_UDP_PAYLOAD 1200
 
@@ -18,8 +19,8 @@ LONG lwip_udp_open(ULONG family, LWIP_UDP_SOCKET **udp);
 void lwip_udp_close(LWIP_UDP_SOCKET *udp);
 LONG lwip_udp_bind(LWIP_UDP_SOCKET *udp, const IP_SOCKET_NAME *name);
 LONG lwip_udp_connect(LWIP_UDP_SOCKET *udp, const IP_SOCKET_NAME *name);
-BOOL lwip_udp_v6only(const LWIP_UDP_SOCKET *udp);
-LONG lwip_udp_set_v6only(LWIP_UDP_SOCKET *udp, BOOL enabled);
+const IP_SOCKET_OPTIONS *lwip_udp_options(const LWIP_UDP_SOCKET *udp);
+LONG lwip_udp_set_option(LWIP_UDP_SOCKET *udp, IP_SOCKET_OPTION option, LONG value);
 LONG lwip_udp_name(LWIP_UDP_SOCKET *udp, BOOL peer, IP_SOCKET_NAME *name);
 LONG lwip_udp_send(LWIP_UDP_SOCKET *udp, const IP_SOCKET_NAME *name, const void *payload, ULONG length);
 /* Caller holds the XFS description and does not yield with a record borrowed. */

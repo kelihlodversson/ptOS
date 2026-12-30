@@ -169,8 +169,34 @@ acquires a local port. An IPv6-only wildcard bind can share its port
 with an IPv4 socket. Mapped operations on an IPv6-only socket fail with
 EAFNOSUPPORT.
 
-Scoped link-local addresses, further socket options and interface
-configuration remain part of #1221.
+IP socket options
+-----------------
+
+TCP and UDP support SO_REUSEADDR (2), SO_SNDBUF (7) and SO_RCVBUF (8) at
+SOL_SOCKET level. TCP also supports SO_KEEPALIVE (9) at SOL_SOCKET and
+TCP_NODELAY (1) at IPPROTO_TCP level 6. These options use a native LONG.
+Boolean values are normalized to zero or one. Set SO_REUSEADDR before
+the socket acquires its local port. An overlapping bind requires both
+sockets to opt in. TCP allows one listener for an overlapping address
+and port, including across dual-stack wildcards.
+
+SO_KEEPALIVE enables lwIP's default idle time and probe intervals.
+TCP_NODELAY disables Nagle coalescing. A TCP socket accepted by a
+listener inherits these settings and the listener's buffer limits.
+
+Buffer sizes are in bytes. Zero and negative settings fail with EINVAL.
+TCP's send limit is clamped to 1–1024 bytes of unacknowledged or queued
+data. Its receive limit is clamped to 512–2048 readable bytes. lwIP
+retains receive data under pressure and retries delivery as the socket
+drains its queue. UDP's send limit is clamped to 1–1200 bytes per
+datagram. Its receive limit is clamped to 1–4800 queued payload bytes
+across four datagram slots. Shrinking a buffer preserves data already
+queued. FIONWRITE reports available TCP send space or the UDP payload
+limit.
+
+SO_BROADCAST and SO_LINGER return ENOPROTOOPT in the loopback profile.
+Scoped link-local addresses and interface configuration remain part of
+#1221.
 
 Admission and follow-up
 -----------------------
