@@ -166,7 +166,7 @@ done:
 #if CONF_WITH_LWIP_LOOPBACK_TEST
 #define CHECK(expr) do { if (!(expr)) panic("virtio PCI fixture: %s", #expr); } while (0)
 
-void virtio_probe_pci(void)
+static void probe_rng_config(UWORD index)
 {
     VIRTIO_PCI_DEVICE device;
     UWORD command, queues = 0;
@@ -176,7 +176,7 @@ void virtio_probe_pci(void)
 
     /* A modern QEMU virtio-rng function provides one queue. The probe neither
      * negotiates features nor enables bus mastering or requests entropy. */
-    CHECK(virtio_pci_find(4, 0, &device) == PCI_SUCCESSFUL);
+    CHECK(virtio_pci_find(4, index, &device) == PCI_SUCCESSFUL);
     CHECK(pci_read_config_long(device.handle, PCI_CONFIG_BAR0 + 4U * device.common.bar, &low) == PCI_SUCCESSFUL);
     CHECK((low & 7U) == 4U);
     CHECK(pci_read_config_long(device.handle, PCI_CONFIG_BAR0 + 4U * (device.common.bar + 1U), &high) == PCI_SUCCESSFUL);
@@ -199,5 +199,20 @@ void virtio_probe_pci(void)
     CHECK(bar == saved_bar && offset == saved_offset && length == saved_length);
     kprintf("native virtio PCI firmware BAR %08lx:%08lx and config window: PASS\r\n",
             (unsigned long)high, (unsigned long)(device.common.base & UINT32_MAX));
+}
+
+void virtio_probe_pci(void)
+{
+    PCI_HANDLE bridge;
+    UBYTE secondary;
+
+    probe_rng_config(0);
+    /* QEMU reserves subordinate buses on the first bridge so that the
+     * second bridge's RNG tests discovery beyond the old eight-bus limit. */
+    CHECK(pci_find_device(0x1b36, 0x0001, 1, &bridge) == PCI_SUCCESSFUL);
+    CHECK(pci_read_config_byte(bridge, PCI_CONFIG_SECONDARY_BUS, &secondary) == PCI_SUCCESSFUL);
+    CHECK(secondary >= 8U);
+    probe_rng_config(1);
+    kprintf("native virtio PCI bridge bus %u: PASS\r\n", (unsigned)secondary);
 }
 #endif

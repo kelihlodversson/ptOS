@@ -18,7 +18,8 @@
 #include "string.h"
 
 #define PCI_MAX_DEVICES 64
-#define PCI_MAX_BUSES 8
+#define PCI_AUTO_BUS_LIMIT 8U
+#define PCI_BUS_NUMBERS 256U
 #define PCI_DEVICES_PER_BUS 32
 #define PCI_FUNCTIONS_PER_DEVICE 8
 #define PCI_HEADER_MULTIFUNCTION 0x80U
@@ -53,7 +54,7 @@ typedef struct {
 static const pci_backend_t *pci_backend;
 static pci_device_t pci_devices[PCI_MAX_DEVICES];
 static UWORD pci_device_count;
-static BOOL pci_bus_scanned[PCI_MAX_BUSES];
+static UBYTE pci_bus_scanned[PCI_BUS_NUMBERS / 8U];
 static UBYTE pci_next_bus;
 static BOOL pci_table_full_reported;
 
@@ -155,14 +156,17 @@ static LONG pci_write_config_raw(pci_device_t *device, UWORD reg, UWORD size, UL
 static void pci_scan_bus(UBYTE bus)
 {
     UBYTE dev;
+    UBYTE mask = 1U << (bus % 8U);
+    UBYTE *scanned = &pci_bus_scanned[bus / 8U];
+
     KDEBUG(("pci: scan bus %u\n", bus));
 
-    if (bus >= PCI_MAX_BUSES)
+    if (!pci_backend->config_only && bus >= PCI_AUTO_BUS_LIMIT)
         return;
-    if (pci_bus_scanned[bus])
+    if (*scanned & mask)
         return;
 
-    pci_bus_scanned[bus] = TRUE;
+    *scanned |= mask;
     for (dev = 0; dev < PCI_DEVICES_PER_BUS; dev++) {
         KDEBUG(("pci: probe %u:%u.0\n", bus, dev));
         pci_scan_device(bus, dev);
@@ -237,7 +241,7 @@ static void pci_scan_bridge(pci_device_t *device)
     subordinate = (UBYTE)value;
 
     if ((secondary == 0U) || (subordinate < secondary)) {
-        if (pci_backend->config_only || pci_next_bus >= PCI_MAX_BUSES)
+        if (pci_backend->config_only || pci_next_bus >= PCI_AUTO_BUS_LIMIT)
             return;
         secondary = pci_next_bus++;
         subordinate = secondary;
