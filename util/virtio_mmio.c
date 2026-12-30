@@ -1,5 +1,5 @@
 /*
- * virtio.c - shared virtio-mmio transport (modern/version-2 only)
+ * virtio_mmio.c - modern virtio MMIO transport
  *
  * This file is distributed under the GPL, version 2 or at your
  * option any later version.  See doc/license.txt for details.
@@ -9,6 +9,10 @@
 #include "endian.h"
 #include "string.h"
 #include "virtio_transport.h"
+
+#if CONF_WITH_HIGHER_HALF
+#include "tosvars.h"
+#endif
 
 #if CONF_WITH_LWIP_LOOPBACK_TEST
 #include "biosext.h"
@@ -24,6 +28,7 @@
 #define VIRTIO_MMIO_COUNT   VIRT_VIRTIO_MMIO_COUNT
 #define VIRTIO_PHYS_OFFSET  VIRT_RAM_BASE
 #elif defined(MACHINE_VIRT_M68K)
+#include "../bios/machine/virt-m68k/virt_mmu.h"
 #define VIRTIO_MMIO_BASE    0xff010000UL
 #define VIRTIO_MMIO_STRIDE  0x200UL
 #define VIRTIO_MMIO_COUNT   128
@@ -153,6 +158,16 @@ static BOOL mmio_enable_queue(VIRTIO_DEV *dev)
 
 static BOOL mmio_dma_address(const VIRTIO_DEV *dev, const void *buf, ULONG length, UQUAD *address)
 {
+#if CONF_WITH_HIGHER_HALF
+    uintptr_t start = (uintptr_t)buf;
+    uintptr_t limit = (uintptr_t)phystop;
+
+    /* Check the mapped RAM window before converting. Its first byte can
+     * have physical address zero on virt-m68k. */
+    if (start < VIRT_WINDOW_VBASE || start >= limit || length > limit - start)
+        return FALSE;
+    *address = VIRTIO_PHYS(dev, buf);
+#else
     const UBYTE *last = (const UBYTE *)buf + length - 1U;
     ULONG start = VIRTIO_PHYS(dev, buf);
     ULONG end = VIRTIO_PHYS(dev, last);
@@ -160,6 +175,7 @@ static BOOL mmio_dma_address(const VIRTIO_DEV *dev, const void *buf, ULONG lengt
     if (end < start || end - start != length - 1U)
         return FALSE;
     *address = start;
+#endif
     return TRUE;
 }
 
@@ -235,6 +251,9 @@ void virtio_probe_queues(void)
     static VIRTIO_DEV dev;
     static VIRTIO_QUEUE second;
     ULONG index, length;
+#if CONF_WITH_HIGHER_HALF
+    UQUAD address;
+#endif
     unsigned head;
 
     memset(&regs, 0, sizeof(regs));
@@ -244,6 +263,13 @@ void virtio_probe_queues(void)
     regs.device_features = cpu2le32(1); /* VERSION_1 register bank */
     regs.queue_num_max = cpu2le32(VIRTIO_QUEUE_SIZE);
     CHECK(virtio_probe((ULONG)(uintptr_t)&regs, 1, &dev));
+#if CONF_WITH_HIGHER_HALF
+    CHECK(!virtio_dma_address(&dev, (const void *)(uintptr_t)1, 1, &address));
+    CHECK(!virtio_dma_address(&dev, phystop, 1, &address));
+    CHECK(!virtio_dma_address(&dev, phystop - 1, 2, &address));
+    CHECK(virtio_dma_address(&dev, (const void *)(uintptr_t)VIRT_WINDOW_VBASE, 1, &address));
+    CHECK(address == VIRTIO_PHYS_OFFSET);
+#endif
     CHECK(!virtio_start(&dev));
     CHECK(virtio_attach_queue(&dev, &dev.queue0, 0));
     CHECK(vreg_read(&regs.status) == VIRTIO_READY_STATUS);
