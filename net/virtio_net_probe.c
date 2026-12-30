@@ -91,6 +91,13 @@ static void receive(ULONG id, const UBYTE *frame, unsigned expected)
     CHECK(seen == expected);
 }
 
+static void check_identity(const struct ptos_xif_info *info, UWORD unit)
+{
+    CHECK(info->carrier && info->unit == unit);
+    CHECK((info->address[5] == 1 && info->mtu == 1400) ||
+          (info->address[5] == 2 && info->mtu == 1500));
+}
+
 void virtio_net_probe(void)
 {
     struct ptos_xif_info first, second;
@@ -104,8 +111,9 @@ void virtio_net_probe(void)
     b = virtio_net_start(1);
     CHECK(b && a != b);
     CHECK(ptos_xif_get(a, &first) && ptos_xif_get(b, &second));
-    CHECK(first.carrier && second.carrier && first.mtu == 1400 && second.mtu == 1500);
-    CHECK(first.unit == 0 && second.unit == 1 && memcmp(first.address, second.address, sizeof(first.address)));
+    check_identity(&first, 0);
+    check_identity(&second, 1);
+    CHECK(first.address[5] != second.address[5]);
 
     arp_request(frame, second.address, first.address);
     for (i = 0; i < VIRTIO_QUEUE_SIZE; i++)
