@@ -439,8 +439,8 @@ c.save(sys.argv[1])' "$disk/GEMSYS/FONTS/LIBSANS.TTC" \
                 -device pxb,addr=08,bus_nr=64,id=fixture-root \
                 -device virtio-rng-pci,disable-legacy=on,bus=fixture-root \
                 -netdev hubport,id=xif0,hubid=1 -netdev hubport,id=xif1,hubid=1 \
-                -device virtio-net-pci,disable-legacy=on,netdev=xif0,mac=52:54:00:12:22:01,addr=09,romfile= \
-                -device virtio-net-pci,disable-legacy=on,netdev=xif1,mac=52:54:00:12:22:02,addr=0a,romfile=
+                -device virtio-net-pci,disable-legacy=on,netdev=xif0,mac=52:54:00:12:22:01,bus=pci.0,addr=09,romfile= \
+                -device virtio-net-pci,disable-legacy=on,netdev=xif1,mac=52:54:00:12:22:02,bus=pci.0,addr=0a,romfile=
         fi
         if [ -n "${QEMU_DATA_DIR:-}" ]; then
             set -- "$@" -L "$QEMU_DATA_DIR"
