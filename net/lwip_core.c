@@ -134,6 +134,7 @@ static void core_start(void)
     ip6_addr_t address6;
 
     xif_probe_registry();
+    xif_probe_buffers();
     /* Exercise the 32-bit modular millisecond clock on every test boot. */
     clock_offset = UINT32_MAX - 100U - monotonic_ms();
     lwip_init();

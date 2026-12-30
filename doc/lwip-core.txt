@@ -55,6 +55,35 @@ packet I/O, driver services, administrative state, IP address configuration
 and scoped address resolution are subsequent XIF integration work. The
 private lwIP loopback continues to provide the protocol test fixture.
 
+Native XIF packet storage
+-------------------------
+
+The native driver-facing BUF fields and priority queues follow the
+FreeMiNT source contract in sys/sockets/buf.h and sys/sockets/inet4/if.h.
+Normal and atomic allocation use the same static pool of sixteen buffers,
+each with up to 1600 bytes of data area, including reserved space. Allocation,
+reference counts and queue changes use short, bounded IRQ-masked sections.
+No heap allocation or waiting is required. size includes the requested
+headroom. The implementation rounds headroom up to an even byte offset and
+returns NULL if the requested capacity, including alignment, cannot fit.
+
+A caller owns one reference on allocation or clone. A clone copies the
+payload and packet info. The caller must coordinate payload mutation when
+sharing references. buf_reserve preserves the payload, packet info and
+space at the opposite end. A successful replacement releases the caller's
+reference to the old buffer. A failed reservation leaves ownership and
+contents intact. Both buf_deref and the legacy buf_free release one reference.
+
+Each interface has send and receive queues. Registration starts them empty
+and preserves the limits set by the driver. Enqueue always consumes the
+submitted reference, including on a full queue or a duplicate queue entry.
+One buffer can be linked into one queue at a time. Dequeue transfers the
+queue's reference to its caller. The two classes preserve FIFO order within
+each class and share service in the FreeMiNT round robin. When a quiesced
+driver deregisters, both queues release their references. Ethernet framing
+and the exchange between XIF buffers and the protocol worker follow in the
+next integration stage.
+
 Execution
 ---------
 

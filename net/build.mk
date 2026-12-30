@@ -9,4 +9,4 @@ LWIP_SOURCES := core/def.c core/init.c core/inet_chksum.c core/ip.c \
                 netif/ethernet.c
 LWIP_OBJECTS := $(addprefix lwip_src_,$(notdir $(LWIP_SOURCES:.c=.o)))
 obj-y += lwip_core.o lwip_commands.o lwip_probe.o lwip_udp.o lwip_tcp.o \
-         xif_registry.o xif_probe.o $(LWIP_OBJECTS)
+         xif_registry.o xif_buf.o xif_probe.o $(LWIP_OBJECTS)
