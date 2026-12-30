@@ -69,80 +69,68 @@ static LONG wait_stream(TCP_FILE *file, const SOCKET_ENDPOINT *endpoint, TCP_WAI
 }
 
 static LONG tcp_receive(TCP_FILE *file, const SOCKET_ENDPOINT *endpoint, void *kernel,
-                        ULONG buffer, ULONG length, ULONG flags, ULONG name, ULONG namelen)
+                        const SOCKET_MESSAGE_ARGS *args, BOOL wide)
 {
     const LWIP_STREAM_STATUS *status = lwip_stream_status(file->stream);
-    KPROC_USER_COPY copy = {0};
-    SOCKET_ADDRESS_OUTPUT output = {0};
+    IP_SOCKET_IO io = {0};
     UBYTE staging[LWIP_STREAM_CHUNK];
-    LONG rc;
+    LONG rc = ip_socket_prepare_io(&io, args, file->family, sizeof(staging), FALSE, wide, kernel != NULL);
+    unsigned length = io.payload.length;
 
-    if (flags & ~(PTOS_MSG_PEEK | PTOS_MSG_DONTWAIT))
-        return EOPNOTSUPP;
-    if ((LONG)length < 0)
-        return EINVAL;
-    if (!length)
-        return E_OK;
-    if (length > sizeof(staging))
-        length = sizeof(staging);
-    rc = socket_prepare_address(&output, name, namelen, ip_socket_address_size(file->family));
-    if (rc == E_OK && !kernel)
-        rc = kproc_user_copy_begin(&copy, buffer, length, TRUE);
-    if (rc == E_OK)
-        rc = wait_stream(file, endpoint, TCP_RECEIVE, flags);
-    if (rc == E_OK && (status->state == STREAM_CONNECTED || status->state == STREAM_FAILED)) {
+    if (rc == E_OK && !length && fd_invalid(endpoint))
+        rc = EIHNDL;
+    if (rc == E_OK && length)
+        rc = wait_stream(file, endpoint, TCP_RECEIVE, args->flags);
+    if (rc == E_OK && !length) {
+        rc = ip_socket_finish_receive(&io, file->family, NULL, args->flags, 0);
+    } else if (rc == E_OK && (status->state == STREAM_CONNECTED || status->state == STREAM_FAILED)) {
         if (status->readable) {
             unsigned bytes = length < status->readable ? length : status->readable;
 
             lwip_stream_peek(file->stream, kernel ? kernel : staging, bytes);
-            if (!kernel && !kproc_user_copy_range(&copy, 0, staging, bytes))
+            if (!kernel && !socket_copy_io(&io.payload, NULL, staging, bytes, TRUE))
                 rc = EIMBA;
             if (rc == E_OK)
-                rc = ip_socket_write_name(file->family, &output, &status->peer);
+                rc = ip_socket_finish_receive(&io, file->family, &status->peer, args->flags, 0);
             if (rc == E_OK) {
                 rc = bytes;
-                if (!(flags & PTOS_MSG_PEEK))
+                if (!(args->flags & PTOS_MSG_PEEK))
                     lwip_stream_consume(file->stream, bytes);
             }
         } else if (status->error) {
             rc = status->error;
             lwip_stream_clear_error(file->stream);
+        } else if (status->eof) {
+            rc = ip_socket_finish_receive(&io, file->family, NULL, args->flags, 0);
         } else {
-            rc = status->eof ? E_OK : EAGAIN;
+            rc = EAGAIN;
         }
     } else if (rc == E_OK) {
         rc = ENOTCONN;
     }
-    kproc_user_copy_end(&copy);
-    socket_release_address(&output);
+    ip_socket_release_io(&io);
     return rc;
 }
 
 static LONG tcp_send(TCP_FILE *file, const SOCKET_ENDPOINT *endpoint, const void *kernel,
-                     ULONG buffer, ULONG length, ULONG flags)
+                     const SOCKET_MESSAGE_ARGS *args, BOOL wide)
 {
     const LWIP_STREAM_STATUS *status = lwip_stream_status(file->stream);
     LWIP_STREAM_REQUEST request = {.operation = STREAM_SEND, .stream = file->stream};
+    IP_SOCKET_IO io = {0};
     UBYTE staging[LWIP_STREAM_CHUNK];
-    LONG rc;
+    ULONG flags = args->flags;
+    LONG rc = ip_socket_prepare_io(&io, args, file->family, sizeof(staging), FALSE, wide, kernel != NULL);
 
-    if (flags & ~(PTOS_MSG_DONTWAIT | PTOS_MSG_NOSIGNAL))
-        return EOPNOTSUPP;
-    if ((LONG)length < 0)
-        return EINVAL;
-    if (!length)
-        return E_OK;
-    if (length > sizeof(staging))
-        length = sizeof(staging);
-    if (!ip_socket_can_wait())
-        return EAGAIN;
-    if (!kernel) {
-        rc = socket_copy_user(buffer, staging, length, FALSE);
-        if (rc < 0)
-            return rc;
-    }
     request.payload = kernel ? kernel : staging;
-    request.count = length;
+    request.count = io.payload.length;
+    if (rc == E_OK && !kernel && request.count && !socket_copy_io(&io.payload, NULL, staging, request.count, FALSE))
+        rc = EIMBA;
+    ip_socket_release_io(&io);
+    if (rc != E_OK)
+        return rc;
+    if (!request.count)
+        return fd_invalid(endpoint) ? EIHNDL : E_OK;
     for (;;) {
         rc = wait_stream(file, endpoint, TCP_SEND, flags);
         if (rc != E_OK)
@@ -174,19 +162,25 @@ static LONG tcp_send(TCP_FILE *file, const SOCKET_ENDPOINT *endpoint, const void
 
 static long _cdecl tcp_read(FILEPTR *fp, char *buffer, long length)
 {
-    return tcp_receive((TCP_FILE *)fp, NULL, buffer, 0, length, 0, 0, 0);
+    SOCKET_MESSAGE_ARGS args = {.length = length, .receive = TRUE};
+
+    return tcp_receive((TCP_FILE *)fp, NULL, buffer, &args, FALSE);
 }
 
 static long _cdecl tcp_write(FILEPTR *fp, const char *buffer, long length)
 {
-    return tcp_send((TCP_FILE *)fp, NULL, buffer, 0, length, 0);
+    SOCKET_MESSAGE_ARGS args = {.length = length};
+
+    return tcp_send((TCP_FILE *)fp, NULL, buffer, &args, FALSE);
 }
 
 static long _cdecl tcp_user_transfer(FILEPTR *fp, BOOL write, ULONG address, LONG length)
 {
+    SOCKET_MESSAGE_ARGS args = {.buffer = address, .length = length, .receive = !write};
+
     if (write)
-        return tcp_send((TCP_FILE *)fp, NULL, NULL, address, length, 0);
-    return tcp_receive((TCP_FILE *)fp, NULL, NULL, address, length, 0, 0, 0);
+        return tcp_send((TCP_FILE *)fp, NULL, NULL, &args, FALSE);
+    return tcp_receive((TCP_FILE *)fp, NULL, NULL, &args, FALSE);
 }
 
 static long _cdecl tcp_seek(FILEPTR *fp, long offset, int whence)
@@ -405,13 +399,10 @@ static LONG tcp_call(const SOCKET_ENDPOINT *endpoint, const SOCKET_REQUEST *call
         break;
     case GEMDOS_FACCEPT:
         return tcp_accept_file(file, endpoint, call->arg.name.address, call->arg.name.length, max_fd);
-    case GEMDOS_FSENDTO:
-        if (message->name || message->name_length)
-            return EISCONN;
-        return tcp_send(file, endpoint, NULL, message->buffer, message->length, message->flags);
-    case GEMDOS_FRECVFROM:
-        return tcp_receive(file, endpoint, NULL, message->buffer, message->length,
-                           message->flags, message->name, message->name_length);
+    case GEMDOS_FSENDTO: case GEMDOS_FSENDMSG:
+        return tcp_send(file, endpoint, NULL, message, max_fd > INT16_MAX);
+    case GEMDOS_FRECVFROM: case GEMDOS_FRECVMSG:
+        return tcp_receive(file, endpoint, NULL, message, max_fd > INT16_MAX);
     case GEMDOS_FGETSOCKNAME:
     case GEMDOS_FGETPEERNAME:
         rc = socket_prepare_address(&output, call->arg.name.address, call->arg.name.length,

@@ -133,8 +133,24 @@ still pending. Once FIN is queued, lwIP owns the rest of the close and
 TIME_WAIT. Qualification exhausts the TCP segment pool and checks both
 recovery and expiry, including a deadline across timer wrap.
 
-Vectored socket I/O, extended address modes and options remain part
-of #1221.
+Vectored socket I/O
+-------------------
+
+Fsendmsg and Frecvmsg use the existing FreeMiNT header for both descriptor
+widths. The kernel checks the vector ranges up front and pins the ranges
+it will use before inspecting the receive queue. UDP sends one datagram
+per call, including with an empty vector, and rejects payloads over
+1200 bytes. A short UDP receive sets MSG_TRUNC in the optional result
+word. Input MSG_TRUNC requests the full datagram length as the return
+value. MSG_PEEK leaves the queued datagram available.
+
+TCP gathers or scatters up to 512 stream bytes per call and preserves
+partial I/O, blocking and nonblocking behavior. IP sockets return zero
+ancillary bytes on receive, including when a caller supplies control
+capacity. A send with SCM_RIGHTS fails with EOPNOTSUPP. The raw legacy
+rights fields still require the pTOS opt-in flag.
+
+Extended address modes and options remain part of #1221.
 
 Admission and follow-up
 -----------------------
