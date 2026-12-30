@@ -10,7 +10,8 @@ includes upstream IPv4 and IPv6 input-length fixes, Ethernet ARP validation
 and TCP input fixes. The maintained dual-stack implementation also includes
 NDP and IPv6 multicast alongside IPv4 ARP and IGMP. Using the FreeMiNT IP
 engine would require adding equivalent IPv6 protocol support. FreeMiNT
-remains the driver source contract for the later XIF adapter (#1219).
+remains the driver source contract for native XIF (#1219), which the IP
+engine will use for external interfaces.
 
 The upstream three-clause BSD notice is in lib/lwip/COPYING. The submodule
 contains the upstream sources and their notices. The build selects the
@@ -20,6 +21,39 @@ The build applies net/lwip/ip6-format-bounds.patch to a generated copy
 of the IPv6 formatter to bound its lookahead. It applies
 net/lwip/tcp-dual-stack-bind.patch to enforce wildcard port overlap
 across both families in the pinned TCP bind check.
+
+Native XIF registry
+-------------------
+
+include/ptos_xif.h starts the FreeMiNT source contract with the Ethernet
+registration fields and if_register, if_deregister and if_getfreeunit.
+It uses the native compiler's data model and keeps the m68k registration
+entry points on the stack for drivers in fastcall kernels. Driver code and
+the private lwIP adapter use their respective struct netif declarations in
+separate translation units. This is a source contract.
+
+The registry admits at most eight Ethernet devices. It requires a name
+of 1 to 15 characters, a nonnegative unit, a six-byte hardware address
+and an MTU of 68 to 1500 bytes. The name and unit pair must be unique.
+if_getfreeunit returns one greater than the highest registered unit for
+the name, or zero when that name has no devices. A successful registration
+returns zero. Deregistration returns one if it found and removed the device.
+
+Each registration receives a monotonically increasing 32-bit interface
+ID, with zero reserved. An ID is stable until deregistration and is never
+reassigned during the boot. The registry refuses new registrations when
+the counter is exhausted. Lookup and enumeration copy metadata under local
+IRQ masking and expose no driver pointers. Enumeration advances by ID and
+may continue from a removed ID. A driver reports physical carrier separately
+through ptos_xif_set_carrier, including from an IRQ. The driver owns the
+registration object and quiesces its IRQ source before deregistering.
+
+This registry runs in the isolated native network profile. The profile
+checks capacity, duplicate and malformed registrations, carrier updates,
+deregistration and stale IDs with synthetic Ethernet devices. Ethernet
+packet I/O, driver services, administrative state, IP address configuration
+and scoped address resolution are subsequent XIF integration work. The
+private lwIP loopback continues to provide the protocol test fixture.
 
 Execution
 ---------

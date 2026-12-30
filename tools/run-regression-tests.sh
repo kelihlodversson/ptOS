@@ -718,6 +718,11 @@ fi
 
 # The kernel fixture must complete real protocol exchange and idle timers.
 if grep -q '^#define CONF_WITH_LWIP_LOOPBACK_TEST 1' "$top/obj/autoconf.h"; then
+    if grep -aqF 'native XIF registry and stable interface IDs: PASS' "$suite_log"; then
+        record 'native XIF registry' PASS
+    else
+        record 'native XIF registry' FAIL 'configured interface registry probe did not pass'
+    fi
     if grep -aqF 'native lwIP dual-stack loopback, bounded queues and idle timers: PASS' "$suite_log"; then
         record 'native lwIP loopback' PASS
     else
