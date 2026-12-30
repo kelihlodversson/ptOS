@@ -60,6 +60,18 @@ static LONG send(ULONG id, const UBYTE *frame)
     return ptos_xif_send_frame(id, buf);
 }
 
+static void send_when_writable(ULONG id, const UBYTE *frame)
+{
+    ULONG polls;
+    LONG result = EAGAIN;
+
+    for (polls = 0; polls < TEST_POLLS && result == EAGAIN; polls++) {
+        virtio_net_poll();
+        result = send(id, frame);
+    }
+    CHECK(result == E_OK);
+}
+
 static void receive(ULONG id, const UBYTE *frame, unsigned expected)
 {
     ULONG polls;
@@ -98,6 +110,9 @@ void virtio_net_probe(void)
         CHECK(send(a, frame) == E_OK);
     CHECK(send(a, frame) == EAGAIN);
     receive(b, frame, VIRTIO_QUEUE_SIZE);
+    frame[FRAME_SIZE - 1] = 0x5a;
+    send_when_writable(a, frame);
+    receive(b, frame, 1);
 
     ipv6_multicast(frame, second.address);
     CHECK(send(b, frame) == E_OK);

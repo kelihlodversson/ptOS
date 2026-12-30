@@ -206,14 +206,21 @@ failed:
 BOOL virtio_net_stop(UWORD index)
 {
     struct virtio_net_port *port;
+    BOOL was_running;
 
     if (index >= VIRTIO_NET_PORTS)
         return FALSE;
     port = &ports[index];
+    was_running = port->dev.running;
+    port->faulted = TRUE;
+    port->reset_pending = FALSE;
     if (port->registered)
         ptos_xif_set_carrier(&port->interface, FALSE);
-    if (port->dev.transport && !virtio_reset(&port->dev))
+    if (port->dev.transport && !virtio_reset(&port->dev)) {
+        /* Retry once from the root while keeping this interface offline. */
+        port->reset_pending = was_running;
         return FALSE;
+    }
     if (port->registered && !if_deregister(&port->interface))
         return FALSE;
     port->registered = FALSE;
@@ -278,12 +285,10 @@ BOOL virtio_net_poll(void)
     for (index = 0; index < VIRTIO_NET_PORTS; index++) {
         struct virtio_net_port *port = &ports[index];
 
-        if (port->registered && !port->faulted)
+        if (port->registered && !port->faulted && port->dev.running)
             pending |= poll_port(port);
-        if (port->reset_pending) {
-            port->reset_pending = FALSE;
+        if (port->reset_pending)
             virtio_net_stop(index);
-        }
     }
     return pending;
 }
