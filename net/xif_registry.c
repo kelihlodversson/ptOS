@@ -77,6 +77,8 @@ long _cdecl if_register(struct netif *nif)
     } else if (!next_id) {
         result = EOVERFLOW;
     } else {
+        nif->snd = (struct ifq){.maxqlen = nif->snd.maxqlen};
+        nif->rcv = (struct ifq){.maxqlen = nif->rcv.maxqlen};
         empty->info.id = next_id++;
         empty->info.unit = nif->unit;
         empty->info.mtu = nif->mtu;
@@ -96,8 +98,11 @@ long _cdecl if_deregister(struct netif *nif)
     uintptr_t irq = kowner_irq_save();
     struct xif_entry *entry = find_driver(nif);
 
-    if (entry)
+    if (entry) {
+        if_flushq(&nif->snd);
+        if_flushq(&nif->rcv);
         memset(entry, 0, sizeof(*entry));
+    }
     kowner_irq_restore(irq);
     return entry != NULL;
 }

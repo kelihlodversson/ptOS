@@ -15,10 +15,56 @@
 #define PTOS_XIF_NAME_SIZE 16
 #define PTOS_XIF_MAX_INTERFACES 8
 #define PTOS_XIF_ETH_ADDR_SIZE 6
+#define PTOS_XIF_BUF_COUNT 16
+#define PTOS_XIF_BUF_CAPACITY 1600
 #define HWTYPE_ETH 1
 
+#define BUF_NORMAL 0
+#define BUF_ATOMIC 1
+#define BUF_RESERVE_START 1
+#define BUF_RESERVE_END 2
+#define BUF_LEAD_SPACE(b) ((b)->dstart - (b)->data)
+#define BUF_TRAIL_SPACE(b) ((long)((b)->buflen - sizeof(BUF)) - ((b)->dend - (b)->data))
+#define IF_PRIORITIES 2
+
+typedef struct buf BUF;
+struct ifq;
+
+struct buf {
+    unsigned long buflen;
+    char *dstart, *dend;
+    BUF *next, *prev, *link3;
+    short links;
+    long info;
+    struct ifq *queue;
+    char data[0];
+};
+
+struct ifq {
+    short maxqlen, qlen, curr;
+    BUF *qfirst[IF_PRIORITIES];
+    BUF *qlast[IF_PRIORITIES];
+};
+
+/* Both modes draw from the same bounded pool. size includes headroom. */
+BUF *_cdecl buf_alloc(unsigned long size, unsigned long reserve, short mode);
+/* Clone copies payload/metadata, returning a distinct reference. */
+BUF *_cdecl buf_clone(BUF *buf, short mode);
+/* Success returns the caller's reference, possibly to a replacement. A
+ * failed reservation leaves that reference and its data intact. */
+BUF *_cdecl buf_reserve(BUF *buf, long reserve, short end);
+void _cdecl buf_ref(BUF *buf);
+void _cdecl buf_deref(BUF *buf, short mode);
+void _cdecl buf_free(BUF *buf, short mode);
+
+/* Enqueue consumes one reference on success or error. Dequeue returns the
+ * queue's reference. An intrusive BUF can belong to at most one queue. */
+short _cdecl if_enqueue(struct ifq *queue, BUF *buf, short priority);
+BUF *_cdecl if_dequeue(struct ifq *queue);
+void _cdecl if_flushq(struct ifq *queue);
+
 /* FreeMiNT source fields for Ethernet registration. The driver owns this
- * object and keeps these fields unchanged while it is registered. */
+ * object and keeps its identity fields unchanged while registered. */
 struct hwaddr {
     short len;
     union {
@@ -34,6 +80,7 @@ struct netif {
     short hwtype;
     unsigned long mtu;
     struct hwaddr hwlocal;
+    struct ifq snd, rcv;
 };
 
 /* Kernel snapshot, copied under the registry lock. Scope IDs use id;

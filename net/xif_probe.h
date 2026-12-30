@@ -2,5 +2,6 @@
 #define PTOS_XIF_PROBE_H
 
 void xif_probe_registry(void);
+void xif_probe_buffers(void);
 
 #endif

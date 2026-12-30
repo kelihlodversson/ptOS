@@ -723,6 +723,11 @@ if grep -q '^#define CONF_WITH_LWIP_LOOPBACK_TEST 1' "$top/obj/autoconf.h"; then
     else
         record 'native XIF registry' FAIL 'configured interface registry probe did not pass'
     fi
+    if grep -aqF 'native XIF packet buffers and queue ownership: PASS' "$suite_log"; then
+        record 'native XIF packet buffers' PASS
+    else
+        record 'native XIF packet buffers' FAIL 'configured packet buffer and queue probe did not pass'
+    fi
     if grep -aqF 'native lwIP dual-stack loopback, bounded queues and idle timers: PASS' "$suite_log"; then
         record 'native lwIP loopback' PASS
     else

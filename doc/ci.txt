@@ -50,7 +50,9 @@ builds requires the combined lane.
 The standard native timer profiles on ARM, m68k and x32 enable the
 isolated lwIP loopback fixture. The existing suite log must contain the
 XIF registry receipt for validation, capacity, physical carrier updates,
-deregistration and stable interface IDs across slot reuse. It also requires the
+deregistration and stable interface IDs across slot reuse. A separate XIF
+packet-buffer receipt covers buffer exhaustion, ownership and device queue
+teardown. The log also requires the
 receipt for TCP and UDP over both IP versions, bounded packet allocation,
 THREAD progress before the packet queue drains, and timeout delivery on
 the first worker pass after scheduler idle. A separate receipt covers
