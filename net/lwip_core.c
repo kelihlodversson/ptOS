@@ -16,6 +16,9 @@
 #include "lwip_probe.h"
 #include "lwip_xif.h"
 #include "xif_probe.h"
+#if CONF_WITH_VIRTIO
+#include "virtio_probe.h"
+#endif
 
 #define LOOP_QUEUE_LIMIT 8
 #define LOOP_BATCH_LIMIT 4
@@ -137,6 +140,9 @@ static void core_start(void)
     xif_probe_registry();
     xif_probe_buffers();
     xif_probe_ethernet();
+#if CONF_WITH_VIRTIO
+    virtio_probe_queues();
+#endif
     /* Exercise the 32-bit modular millisecond clock on every test boot. */
     clock_offset = UINT32_MAX - 100U - monotonic_ms();
     lwip_init();

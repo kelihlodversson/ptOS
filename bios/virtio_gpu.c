@@ -83,7 +83,7 @@ static BOOL gpu_wait(ULONG response_type)
     ULONG count;
     for (count = 0; count < VIRTIO_GPU_POLL_LIMIT; count++) {
         virtio_poll(&gpu_dev);
-        if (gpu_dev.done) {
+        if (gpu_dev.queue0.done) {
             gpu_in_flight = FALSE;
             virtio_invalidate_buffer(&gpu_response, sizeof(gpu_response));
             return le2cpu32(gpu_response.hdr.type) == response_type;
@@ -145,7 +145,7 @@ void virtio_gpu_init(void)
     gpu_is_present = gpu_in_flight = gpu_frame_ready = FALSE;
     gpu_present_state = GPU_PRESENT_IDLE;
     gpu_damage = (GPU_AREA){0};
-    if (!virtio_find_device(VIRTIO_ID_GPU, 0, &gpu_dev, &slot) || !virtio_setup_queue(&gpu_dev)) return;
+    if (!virtio_find_device(VIRTIO_ID_GPU, 0, &gpu_dev, &slot) || virtio_setup_queue(&gpu_dev) != VIRTIO_SETUP_OK) return;
     if (!gpu_get_display_info()) { KDEBUG(("virtio_gpu: display query failed at slot %d\n", slot)); return; }
     framebuffer = balloc_stram(gpu_size, TRUE);
     if (!gpu_create_resource(framebuffer)) { KDEBUG(("virtio_gpu: setup failed at slot %d\n", slot)); return; }
@@ -166,7 +166,7 @@ static BOOL gpu_command_complete(void)
 {
     if (gpu_in_flight) {
         virtio_poll(&gpu_dev);
-        if (!gpu_dev.done) return FALSE;
+        if (!gpu_dev.queue0.done) return FALSE;
         gpu_in_flight = FALSE;
     }
     return TRUE;
