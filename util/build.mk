@@ -14,6 +14,7 @@ obj-y += shells.o
 endif
 
 obj-$(CONF_WITH_VIRTIO) += virtio.o
+obj-$(CONF_WITH_PCI_PC) += virtio_pci.o
 
 obj-$(ARCH_M68K) += memset.o stringasm.o
 

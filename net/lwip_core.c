@@ -16,7 +16,7 @@
 #include "lwip_probe.h"
 #include "lwip_xif.h"
 #include "xif_probe.h"
-#if CONF_WITH_VIRTIO
+#if CONF_WITH_VIRTIO || CONF_WITH_PCI_PC
 #include "virtio_probe.h"
 #endif
 
@@ -142,6 +142,9 @@ static void core_start(void)
     xif_probe_ethernet();
 #if CONF_WITH_VIRTIO
     virtio_probe_queues();
+#endif
+#if CONF_WITH_PCI_PC
+    virtio_probe_pci();
 #endif
     /* Exercise the 32-bit modular millisecond clock on every test boot. */
     clock_offset = UINT32_MAX - 100U - monotonic_ms();

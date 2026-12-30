@@ -32,6 +32,7 @@ typedef struct {
     LONG (*phys_to_bus)(ULONG phys_address, BOOL io, ULONG *bus_address);
     LONG (*hook_interrupt)(PCI_HANDLE handle, UBYTE line, pci_interrupt_handler_t handler, void *param);
     LONG (*unhook_interrupt)(PCI_HANDLE handle, UBYTE line);
+    BOOL config_only;       /* preserve firmware routing and BAR assignments */
 } pci_backend_t;
 
 const pci_backend_t *pci_backend_get(void);

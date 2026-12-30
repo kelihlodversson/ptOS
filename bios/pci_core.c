@@ -18,7 +18,8 @@
 #include "string.h"
 
 #define PCI_MAX_DEVICES 64
-#define PCI_MAX_BUSES 8
+#define PCI_AUTO_BUS_LIMIT 8U
+#define PCI_BUS_NUMBERS 256U
 #define PCI_DEVICES_PER_BUS 32
 #define PCI_FUNCTIONS_PER_DEVICE 8
 #define PCI_HEADER_MULTIFUNCTION 0x80U
@@ -53,7 +54,7 @@ typedef struct {
 static const pci_backend_t *pci_backend;
 static pci_device_t pci_devices[PCI_MAX_DEVICES];
 static UWORD pci_device_count;
-static BOOL pci_bus_scanned[PCI_MAX_BUSES];
+static UBYTE pci_bus_scanned[PCI_BUS_NUMBERS / 8U];
 static UBYTE pci_next_bus;
 static BOOL pci_table_full_reported;
 
@@ -155,14 +156,17 @@ static LONG pci_write_config_raw(pci_device_t *device, UWORD reg, UWORD size, UL
 static void pci_scan_bus(UBYTE bus)
 {
     UBYTE dev;
+    UBYTE mask = 1U << (bus % 8U);
+    UBYTE *scanned = &pci_bus_scanned[bus / 8U];
+
     KDEBUG(("pci: scan bus %u\n", bus));
 
-    if (bus >= PCI_MAX_BUSES)
+    if (!pci_backend->config_only && bus >= PCI_AUTO_BUS_LIMIT)
         return;
-    if (pci_bus_scanned[bus])
+    if (*scanned & mask)
         return;
 
-    pci_bus_scanned[bus] = TRUE;
+    *scanned |= mask;
     for (dev = 0; dev < PCI_DEVICES_PER_BUS; dev++) {
         KDEBUG(("pci: probe %u:%u.0\n", bus, dev));
         pci_scan_device(bus, dev);
@@ -237,7 +241,7 @@ static void pci_scan_bridge(pci_device_t *device)
     subordinate = (UBYTE)value;
 
     if ((secondary == 0U) || (subordinate < secondary)) {
-        if (pci_next_bus >= PCI_MAX_BUSES)
+        if (pci_backend->config_only || pci_next_bus >= PCI_AUTO_BUS_LIMIT)
             return;
         secondary = pci_next_bus++;
         subordinate = secondary;
@@ -304,12 +308,13 @@ static pci_device_t *pci_add_function(UBYTE bus, UBYTE dev, UBYTE func)
 
     KDEBUG(("pci: %u:%u.%u class %06lx hdr %02x\n",
        bus, dev, func,
-       device->classcode,
+       (unsigned long)device->classcode,
        device->header_type));
 
     KDEBUG(("pci: decode BARs %u:%u.%u\n", bus, dev, func));
 
-    pci_decode_bars(device);
+    if (!pci_backend->config_only)
+        pci_decode_bars(device);
 
     KDEBUG(("pci: BARs done %u:%u.%u\n", bus, dev, func));
 
@@ -428,6 +433,7 @@ static ULONG pci_bar_size(ULONG mask, BOOL io)
 LONG pci_init(void)
 {
     LONG ret;
+    UWORD bus, buses;
 
     pci_device_count = 0;
     pci_table_full_reported = FALSE;
@@ -443,7 +449,10 @@ LONG pci_init(void)
     if (ret != PCI_SUCCESSFUL)
         return ret;
 
-    pci_scan_bus(0);
+    /* A firmware-configured PC may have independent roots in segment 0. */
+    buses = pci_backend->config_only ? PCI_BUS_NUMBERS : 1U;
+    for (bus = 0; bus < buses; bus++)
+        pci_scan_bus((UBYTE)bus);
     KINFO(("pci: %u device(s) found\n", pci_device_count));
     pci_self_check();
 
@@ -516,33 +525,37 @@ static void pci_self_check(void)
 
     ret = pci_find_device(pci_devices[0].vendor, pci_devices[0].device, 0, &handle);
     if ((ret != PCI_SUCCESSFUL) || (handle != pci_devices[0].handle))
-        KINFO(("pci: self-check exact lookup failed (%ld)\n", ret));
+        KINFO(("pci: self-check exact lookup failed (%ld)\n", (long)ret));
 
     ret = pci_find_device(PCI_ANY_VENDOR, 0, 0, &all_handle);
     if ((ret != PCI_SUCCESSFUL) || (all_handle != pci_devices[0].handle))
-        KINFO(("pci: self-check wildcard lookup failed (%ld)\n", ret));
+        KINFO(("pci: self-check wildcard lookup failed (%ld)\n", (long)ret));
 
     ret = pci_find_classcode(pci_devices[0].classcode, PCI_CLASS_MASK_PROGIF, 0, &handle);
     if (ret != PCI_SUCCESSFUL)
-        KINFO(("pci: self-check class lookup failed (%ld)\n", ret));
+        KINFO(("pci: self-check class lookup failed (%ld)\n", (long)ret));
 
     ret = pci_read_config_long(PCI_HANDLE_NONE, PCI_CONFIG_VENDOR_ID, &value);
     if (ret != PCI_BAD_HANDLE)
-        KINFO(("pci: self-check invalid handle returned %ld\n", ret));
+        KINFO(("pci: self-check invalid handle returned %ld\n", (long)ret));
 
     ret = pci_read_config_word(pci_devices[0].handle, 0xffU, &word);
     if (ret != PCI_BAD_REGISTER_NUMBER)
-        KINFO(("pci: self-check invalid register returned %ld\n", ret));
+        KINFO(("pci: self-check invalid register returned %ld\n", (long)ret));
+
+    if (pci_backend->config_only)
+        return;
 
     ret = pci_hook_interrupt(pci_devices[0].handle, pci_dummy_interrupt, 0);
     if ((ret != PCI_SUCCESSFUL) && (ret != PCI_FUNC_NOT_SUPPORTED))
-        KINFO(("pci: self-check interrupt hook returned %ld\n", ret));
+        KINFO(("pci: self-check interrupt hook returned %ld\n", (long)ret));
     if (ret == PCI_SUCCESSFUL)
         pci_unhook_interrupt(pci_devices[0].handle);
 
     ret = pci_virt_to_bus(pci_devices[0].handle, 0x40000000UL, &mem);
     if ((ret != PCI_SUCCESSFUL) || (mem.address != 0x40000000UL))
-        KINFO(("pci: self-check RAM virt-to-bus failed (%ld, %08lx)\n", ret, mem.address));
+        KINFO(("pci: self-check RAM virt-to-bus failed (%ld, %08lx)\n",
+               (long)ret, (unsigned long)mem.address));
 }
 
 LONG pci_find_classcode(ULONG classcode, ULONG mask, UWORD index, PCI_HANDLE *handle)
@@ -650,6 +663,47 @@ LONG pci_write_config_long(PCI_HANDLE handle, UWORD reg, ULONG value)
     return pci_write_config_raw(device, reg, 4, value);
 }
 
+LONG pci_read_memory_bar(PCI_HANDLE handle, UWORD bar, UQUAD *address)
+{
+    pci_device_t *device = pci_device_from_handle(handle);
+    UWORD slot, limit;
+
+    if (!device)
+        return PCI_BAD_HANDLE;
+    if (!address)
+        return PCI_GENERAL_ERROR;
+    limit = pci_bar_limit(device);
+    if (bar >= limit)
+        return PCI_BAD_RESOURCE;
+    for (slot = 0; slot <= bar; slot++) {
+        UWORD reg = PCI_CONFIG_BAR0 + slot * 4U;
+        ULONG low, high = 0;
+        LONG result = pci_read_config_raw(device, reg, 4, &low);
+        BOOL wide;
+
+        if (result != PCI_SUCCESSFUL)
+            return result;
+        wide = !(low & PCI_BAR_IO) && (low & PCI_BAR_MEM_TYPE_MASK) == PCI_BAR_MEM_TYPE_64;
+        if (slot != bar) {
+            if (wide)
+                slot++;
+            continue;
+        }
+        if ((low & PCI_BAR_IO) || (!wide && (low & PCI_BAR_MEM_TYPE_MASK)))
+            return PCI_BAD_RESOURCE;
+        if (wide) {
+            if (slot + 1U >= limit)
+                return PCI_BAD_RESOURCE;
+            result = pci_read_config_raw(device, reg + 4U, 4, &high);
+            if (result != PCI_SUCCESSFUL)
+                return result;
+        }
+        *address = ((UQUAD)high << 32) | (low & PCI_BAR_MEM_MASK);
+        return *address ? PCI_SUCCESSFUL : PCI_BAD_RESOURCE;
+    }
+    return PCI_BAD_RESOURCE;
+}
+
 LONG pci_get_resource(PCI_HANDLE handle, UWORD bar, pci_resource_t *resource)
 {
     pci_device_t *device;
@@ -717,7 +771,7 @@ static LONG pci_read_bus_byte(PCI_HANDLE handle, ULONG address, BOOL io, UBYTE *
         return PCI_BAD_HANDLE;
     if (pci_find_resource_for_address(device, io, address, 1U, &resource) != PCI_SUCCESSFUL)
         return PCI_BAD_RESOURCE;
-    ptr = (volatile UBYTE *)(address + resource->offset);
+    ptr = (volatile UBYTE *)(uintptr_t)(address + resource->offset);
     *value = *ptr;
     return PCI_SUCCESSFUL;
 }
@@ -735,7 +789,7 @@ static LONG pci_read_bus_word(PCI_HANDLE handle, ULONG address, BOOL io, UWORD *
         return PCI_BAD_HANDLE;
     if (pci_find_resource_for_address(device, io, address, 2U, &resource) != PCI_SUCCESSFUL)
         return PCI_BAD_RESOURCE;
-    ptr = (volatile UWORD *)(address + resource->offset);
+    ptr = (volatile UWORD *)(uintptr_t)(address + resource->offset);
     *value = le2cpu16(*ptr);
     return PCI_SUCCESSFUL;
 }
@@ -753,7 +807,7 @@ static LONG pci_read_bus_long(PCI_HANDLE handle, ULONG address, BOOL io, ULONG *
         return PCI_BAD_HANDLE;
     if (pci_find_resource_for_address(device, io, address, 4U, &resource) != PCI_SUCCESSFUL)
         return PCI_BAD_RESOURCE;
-    ptr = (volatile ULONG *)(address + resource->offset);
+    ptr = (volatile ULONG *)(uintptr_t)(address + resource->offset);
     *value = le2cpu32(*ptr);
     return PCI_SUCCESSFUL;
 }
@@ -769,7 +823,7 @@ static LONG pci_write_bus_byte(PCI_HANDLE handle, ULONG address, BOOL io, UBYTE 
         return PCI_BAD_HANDLE;
     if (pci_find_resource_for_address(device, io, address, 1U, &resource) != PCI_SUCCESSFUL)
         return PCI_BAD_RESOURCE;
-    ptr = (volatile UBYTE *)(address + resource->offset);
+    ptr = (volatile UBYTE *)(uintptr_t)(address + resource->offset);
     *ptr = value;
     return PCI_SUCCESSFUL;
 }
@@ -785,7 +839,7 @@ static LONG pci_write_bus_word(PCI_HANDLE handle, ULONG address, BOOL io, UWORD 
         return PCI_BAD_HANDLE;
     if (pci_find_resource_for_address(device, io, address, 2U, &resource) != PCI_SUCCESSFUL)
         return PCI_BAD_RESOURCE;
-    ptr = (volatile UWORD *)(address + resource->offset);
+    ptr = (volatile UWORD *)(uintptr_t)(address + resource->offset);
     *ptr = cpu2le16(value);
     return PCI_SUCCESSFUL;
 }
@@ -801,7 +855,7 @@ static LONG pci_write_bus_long(PCI_HANDLE handle, ULONG address, BOOL io, ULONG 
         return PCI_BAD_HANDLE;
     if (pci_find_resource_for_address(device, io, address, 4U, &resource) != PCI_SUCCESSFUL)
         return PCI_BAD_RESOURCE;
-    ptr = (volatile ULONG *)(address + resource->offset);
+    ptr = (volatile ULONG *)(uintptr_t)(address + resource->offset);
     *ptr = cpu2le32(value);
     return PCI_SUCCESSFUL;
 }
@@ -940,6 +994,8 @@ LONG pci_virt_to_bus(PCI_HANDLE handle, ULONG address, pci_mem_t *mem)
     device = pci_device_from_handle(handle);
     if (device == 0)
         return PCI_BAD_HANDLE;
+    if (pci_backend->config_only)
+        return PCI_FUNC_NOT_SUPPORTED;
     bus_address = address;
     if ((pci_backend != 0) && (pci_backend->phys_to_bus != 0)) {
         ret = pci_backend->phys_to_bus(address, FALSE, &bus_address);
@@ -964,6 +1020,8 @@ LONG pci_bus_to_virt(PCI_HANDLE handle, ULONG address, pci_mem_t *mem)
     device = pci_device_from_handle(handle);
     if (device == 0)
         return PCI_BAD_HANDLE;
+    if (pci_backend->config_only)
+        return PCI_FUNC_NOT_SUPPORTED;
     phys_address = address;
     if ((pci_backend != 0) && (pci_backend->bus_to_phys != 0)) {
         ret = pci_backend->bus_to_phys(address, FALSE, &phys_address);
@@ -981,6 +1039,8 @@ LONG pci_virt_to_phys(ULONG address, pci_mem_t *mem)
 {
     if (mem == 0)
         return PCI_GENERAL_ERROR;
+    if (pci_backend && pci_backend->config_only)
+        return PCI_FUNC_NOT_SUPPORTED;
     mem->address = address;
     mem->length = 0xffffffffUL - address;
     return PCI_SUCCESSFUL;
@@ -990,6 +1050,8 @@ LONG pci_phys_to_virt(ULONG address, pci_mem_t *mem)
 {
     if (mem == 0)
         return PCI_GENERAL_ERROR;
+    if (pci_backend && pci_backend->config_only)
+        return PCI_FUNC_NOT_SUPPORTED;
     mem->address = address;
     mem->length = 0xffffffffUL - address;
     return PCI_SUCCESSFUL;
