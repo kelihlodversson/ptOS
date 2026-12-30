@@ -8,4 +8,4 @@ LWIP_SOURCES := core/def.c core/init.c core/inet_chksum.c core/ip.c \
                 core/ipv6/ip6.c core/ipv6/ip6_addr.c core/ipv6/mld6.c core/ipv6/nd6.c \
                 netif/ethernet.c
 LWIP_OBJECTS := $(addprefix lwip_src_,$(notdir $(LWIP_SOURCES:.c=.o)))
-obj-y += lwip_core.o lwip_commands.o lwip_probe.o lwip_udp.o $(LWIP_OBJECTS)
+obj-y += lwip_core.o lwip_commands.o lwip_probe.o lwip_udp.o lwip_tcp.o $(LWIP_OBJECTS)

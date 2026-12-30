@@ -268,10 +268,9 @@ void lwip_probe_commands(void)
 
 static void probe_close(LOOP_PROBE *probe)
 {
-    /* Abort established test connections so the fixture leaves no TIME_WAIT
-     * owners. The queue retains any resulting RST until the worker drains it. */
+    /* The FIN probe retired the servers. Abort the clients so the fixture
+     * leaves no TIME_WAIT owners. The worker drains any resulting RST. */
     tcp_abort(probe->client);
-    tcp_abort(probe->server);
     LWIP_ASSERT("close TCP test listener", tcp_close(probe->listener) == ERR_OK);
     udp_remove(probe->udp);
 }
@@ -286,6 +285,7 @@ BOOL lwip_probe_step(void)
     if (!v4.delivered || !v6.delivered || v6.received != 1 || !interleaved || !commands_verified)
         return FALSE;
 
+    lwip_probe_tcp_retirement(v4.server, v6.server);
     probe_close(&v4);
     probe_close(&v6);
     sys_untimeout(probe_deadline, NULL);
