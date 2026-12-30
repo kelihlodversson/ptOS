@@ -1640,7 +1640,7 @@ TEST_SUITES := $(filter-out cdis,$(TEST_SUITES))
 endif
 
 ifneq ($(CONF_WITH_LWIP_LOOPBACK_TEST),y)
-TEST_SUITES := $(filter-out tcp_loopback udp_loopback,$(TEST_SUITES))
+TEST_SUITES := $(filter-out ip_dual_stack tcp_loopback udp_loopback,$(TEST_SUITES))
 endif
 
 # shared_vm tests shared-VM Pexec 4/104, which only m68k MMU kernels with the

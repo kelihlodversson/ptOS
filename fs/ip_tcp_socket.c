@@ -419,6 +419,10 @@ static LONG tcp_call(const SOCKET_ENDPOINT *endpoint, const SOCKET_REQUEST *call
         socket_release_address(&output);
         return rc;
     case GEMDOS_FGETSOCKOPT:
+        if (file->family == PTOS_AF_INET6 && option->level == PTOS_IPPROTO_IPV6 && option->name == PTOS_IPV6_V6ONLY) {
+            value = status->v6only;
+            return socket_write_option(option->value, option->length, &value, sizeof(value));
+        }
         if (option->level != PTOS_SOL_SOCKET)
             return ENOPROTOOPT;
         switch (option->name) {
@@ -431,7 +435,12 @@ static LONG tcp_call(const SOCKET_ENDPOINT *endpoint, const SOCKET_REQUEST *call
         if (rc == E_OK && option->name == PTOS_SO_ERROR && value && value == -status->error)
             lwip_stream_clear_error(file->stream);
         return rc;
-    case GEMDOS_FSETSOCKOPT: return ENOPROTOOPT;
+    case GEMDOS_FSETSOCKOPT:
+        rc = ip_socket_read_v6only(file->family, option, &request.count);
+        if (rc != E_OK)
+            return rc;
+        request.operation = STREAM_V6ONLY;
+        break;
     default: return EOPNOTSUPP;
     }
     if (!ip_socket_can_wait())

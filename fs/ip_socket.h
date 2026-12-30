@@ -9,6 +9,7 @@ BOOL ip_socket_can_wait(void);
 ULONG ip_socket_address_size(ULONG family);
 LONG ip_socket_read_name(ULONG family, ULONG address, ULONG length, BOOL bind, IP_SOCKET_NAME *name);
 LONG ip_socket_write_name(ULONG family, SOCKET_ADDRESS_OUTPUT *out, const IP_SOCKET_NAME *name);
+LONG ip_socket_read_v6only(ULONG family, const SOCKET_OPTION_ARGS *option, LONG *value);
 
 typedef struct {
     SOCKET_IO payload;

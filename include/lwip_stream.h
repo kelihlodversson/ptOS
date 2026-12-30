@@ -14,13 +14,13 @@ typedef enum {
 typedef struct {
     LWIP_STREAM_STATE state;
     unsigned readable, writable, pending;
-    BOOL eof, write_closed;
+    BOOL eof, write_closed, v6only;
     LONG error;
     IP_SOCKET_NAME local, peer;
 } LWIP_STREAM_STATUS;
 
 typedef enum {
-    STREAM_OPEN, STREAM_BIND, STREAM_CONNECT, STREAM_LISTEN, STREAM_SEND, STREAM_SHUTDOWN
+    STREAM_OPEN, STREAM_BIND, STREAM_CONNECT, STREAM_LISTEN, STREAM_SEND, STREAM_SHUTDOWN, STREAM_V6ONLY
 } LWIP_STREAM_OPERATION;
 
 typedef struct {
@@ -29,7 +29,7 @@ typedef struct {
     ULONG family;
     IP_SOCKET_NAME name;
     const void *payload;
-    LONG count; /* Send length, listen backlog, or shutdown mode. */
+    LONG count; /* Send length, listen backlog, shutdown mode, or V6ONLY setting. */
 } LWIP_STREAM_REQUEST;
 
 /* STREAM_SEND with a positive count returns bytes queued. Zero means TCP

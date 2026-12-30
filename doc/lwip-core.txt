@@ -17,8 +17,9 @@ contains the upstream sources and their notices. The build selects the
 raw protocol sources. The port uses freestanding compiler types, ptOS
 string routines and kernel diagnostics.
 The build applies net/lwip/ip6-format-bounds.patch to a generated copy
-of the IPv6 formatter to bound its lookahead. The pinned checkout remains
-clean.
+of the IPv6 formatter to bound its lookahead. It applies
+net/lwip/tcp-dual-stack-bind.patch to enforce wildcard port overlap
+across both families in the pinned TCP bind check.
 
 Execution
 ---------
@@ -96,7 +97,8 @@ the XFS socket dispatcher and both GEMDOS descriptor widths. The native
 address layouts use 16 bytes for IPv4 and 28 for IPv6. Family and IPv6
 scope use native byte order, while port and address use network byte
 order. A bind may use a wildcard or the loopback address. Destinations
-must use 127.0.0.1 or ::1. IPv6 scope and flow information must be zero.
+may use 127.0.0.1, ::1 or ::ffff:127.0.0.1 on an IPv6 socket. IPv6 scope
+and flow information must be zero in the loopback profile.
 Once a UDP socket is connected, getsockname reports its loopback source
 address and local port, including after a wildcard or implicit bind.
 
@@ -150,7 +152,25 @@ ancillary bytes on receive, including when a caller supplies control
 capacity. A send with SCM_RIGHTS fails with EOPNOTSUPP. The raw legacy
 rights fields still require the pTOS opt-in flag.
 
-Extended address modes and options remain part of #1221.
+Dual-stack IPv6 sockets
+-----------------------
+
+AF_INET6 sockets start in dual-stack mode. A bind to :: reserves the
+port on both families. A bind to ::1 selects native IPv6. A bind to
+::ffff:127.0.0.1 or ::ffff:0.0.0.0 selects IPv4 on the IPv6 socket.
+The worker uses native IPv4 addresses for mapped traffic. An AF_INET6
+socket reports IPv4 peers and local endpoints in the 28-byte mapped
+IPv6 form, including on TCP sockets accepted by a dual-stack listener.
+
+IPV6_V6ONLY is option 26 at IPPROTO_IPV6 level 41 in the pTOS socket ABI.
+It takes a native LONG, with zero selecting dual-stack and any nonzero
+value selecting IPv6-only. The value can be changed before the socket
+acquires a local port. An IPv6-only wildcard bind can share its port
+with an IPv4 socket. Mapped operations on an IPv6-only socket fail with
+EAFNOSUPPORT.
+
+Scoped link-local addresses, further socket options and interface
+configuration remain part of #1221.
 
 Admission and follow-up
 -----------------------
