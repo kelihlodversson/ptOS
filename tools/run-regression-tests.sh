@@ -425,7 +425,8 @@ c.save(sys.argv[1])' "$disk/GEMSYS/FONTS/LIBSANS.TTC" \
         set -- qemu-system-x86_64 -machine pc -m 256 -cpu qemu64,+pdpe1gb
         if grep -qx '#define CONF_WITH_PCI_PC 1' "$top/obj/autoconf.h" &&
            grep -qx '#define CONF_WITH_LWIP_LOOPBACK_TEST 1' "$top/obj/autoconf.h"; then
-            set -- "$@" -device virtio-rng-pci,disable-legacy=on,addr=05 \
+            set -- "$@" -object rng-random,id=fixture-dma,filename=/dev/zero \
+                -device virtio-rng-pci,disable-legacy=on,addr=05,rng=fixture-dma \
                 -device pci-bridge,chassis_nr=1,addr=06,bus-reserve=8 \
                 -device pci-bridge,chassis_nr=2,addr=07,id=fixture-bridge \
                 -device virtio-rng-pci,disable-legacy=on,bus=fixture-bridge \
@@ -730,10 +731,11 @@ if grep -q '^#define CONF_WITH_LWIP_LOOPBACK_TEST 1' "$top/obj/autoconf.h"; then
     if grep -qx '#define CONF_WITH_PCI_PC 1' "$top/obj/autoconf.h"; then
         if grep -aqE 'native virtio PCI firmware BAR [0-9a-f]{8}:[0-9a-f]{8} and config window: PASS' "$suite_log" &&
            grep -aqE 'native virtio PCI bridge bus [0-9]+: PASS' "$suite_log" &&
-           grep -aqF 'native virtio PCI independent root: PASS' "$suite_log"; then
+           grep -aqF 'native virtio PCI independent root: PASS' "$suite_log" &&
+           grep -aqF 'native virtio PCI split-ring DMA and reset: PASS' "$suite_log"; then
             record 'native virtio PCI discovery' PASS
         else
-            record 'native virtio PCI discovery' FAIL 'configured PCI capability probe did not pass'
+            record 'native virtio PCI discovery' FAIL 'configured PCI discovery and queue probe did not pass'
         fi
     fi
     if grep -qx '#define CONF_WITH_VIRTIO 1' "$top/obj/autoconf.h"; then

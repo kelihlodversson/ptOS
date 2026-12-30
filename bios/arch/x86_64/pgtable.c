@@ -55,6 +55,8 @@ static pgentry_t physmap_pdpt[512] __attribute__((aligned(4096)));
  * exactly what that window covers. */
 static UQUAD identity_low_base;
 static UQUAD identity_low_end;
+static UQUAD image_phys_start;
+static UQUAD image_phys_end;
 
 /*
  * Converts a pointer to this image's own static data -- as a file-static
@@ -160,9 +162,25 @@ UQUAD x86_64_build_page_tables(UQUAD phys_base, UQUAD span, UQUAD *out_aligned_b
 
     identity_low_base = aligned_base;
     identity_low_end = aligned_end;
+    image_phys_start = phys_base;
+    image_phys_end = phys_base + span;
 
     *out_aligned_base = aligned_base;
     return (UQUAD)(uintptr_t)pml4;
+}
+
+BOOL x86_64_kernel_image_phys(const void *buf, ULONG length, UQUAD *phys)
+{
+    UQUAD va = (uintptr_t)buf;
+    UQUAD address;
+
+    if (va < X86_64_KERNEL_VIRT_BASE || !length || !phys)
+        return FALSE;
+    address = phys_addr_of(buf);
+    if (address < image_phys_start || address >= image_phys_end || length > image_phys_end - address)
+        return FALSE;
+    *phys = address;
+    return TRUE;
 }
 
 static inline void reload_cr3(void)
