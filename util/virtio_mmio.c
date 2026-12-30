@@ -163,9 +163,10 @@ static BOOL mmio_dma_address(const VIRTIO_DEV *dev, const void *buf, ULONG lengt
     return TRUE;
 }
 
-static void mmio_notify(VIRTIO_QUEUE *queue)
+static BOOL mmio_notify(VIRTIO_QUEUE *queue)
 {
     vreg_write(&mmio_regs(queue->owner)->queue_notify, queue->index);
+    return TRUE;
 }
 
 static void mmio_ack_interrupt(VIRTIO_DEV *dev)
@@ -267,8 +268,7 @@ void virtio_probe_queues(void)
     CHECK(!virtio_queue_submit(&dev.queue0, 0) && virtio_queue_submit(&second, 0));
     virtio_notify(&dev);
     CHECK(vreg_read(&regs.queue_notify) == 0);
-    virtio_queue_notify(&second);
-    CHECK(vreg_read(&regs.queue_notify) == 1);
+    CHECK(virtio_queue_notify(&second) && vreg_read(&regs.queue_notify) == 1);
 
     second.used.idx = cpu2le16(2); /* Impossible with one submission. */
     virtio_flush_buffer(&second.used, sizeof(second.used));

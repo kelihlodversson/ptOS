@@ -25,7 +25,7 @@ struct virtio_transport {
     BOOL (*enable_queue)(VIRTIO_DEV *dev);
     BOOL (*finish_reset)(VIRTIO_DEV *dev);
     BOOL (*dma_address)(const VIRTIO_DEV *dev, const void *buf, ULONG length, UQUAD *address);
-    void (*notify)(VIRTIO_QUEUE *queue);
+    BOOL (*notify)(VIRTIO_QUEUE *queue);
     void (*ack_interrupt)(VIRTIO_DEV *dev);
 };
 

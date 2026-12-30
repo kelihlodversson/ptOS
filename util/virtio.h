@@ -164,9 +164,10 @@ BOOL virtio_queue_desc_set(VIRTIO_QUEUE *queue, UWORD index, UQUAD addr, ULONG l
 void virtio_submit(VIRTIO_DEV *dev, UWORD head_index);
 BOOL virtio_queue_submit(VIRTIO_QUEUE *queue, UWORD head_index);
 
-/* Rings the device's doorbell (QueueNotify). */
+/* Rings the device's doorbell (QueueNotify). The checked form reports a
+ * failed doorbell write without returning ownership of a submitted entry. */
 void virtio_notify(VIRTIO_DEV *dev);
-void virtio_queue_notify(VIRTIO_QUEUE *queue);
+BOOL virtio_queue_notify(VIRTIO_QUEUE *queue);
 
 /* Called from the board's IRQ dispatch once it has identified this device
  * as the interrupt source. Acks the device's InterruptStatus and, if the

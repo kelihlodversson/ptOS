@@ -326,12 +326,12 @@ static BOOL pci_dma_address(const VIRTIO_DEV *dev, const void *buf, ULONG length
     return x86_64_kernel_image_phys(buf, length, address);
 }
 
-static void pci_notify_queue(VIRTIO_QUEUE *queue)
+static BOOL pci_notify_queue(VIRTIO_QUEUE *queue)
 {
     const VIRTIO_PCI_DEVICE *pci = &queue->owner->pci;
     ULONG index = queue->index;
 
-    access_region(pci, &pci->notify, queue->notify_offset, 2, TRUE, &index);
+    return access_region(pci, &pci->notify, queue->notify_offset, 2, TRUE, &index) == PCI_SUCCESSFUL;
 }
 
 static void pci_ack_device_interrupt(VIRTIO_DEV *dev)
@@ -435,11 +435,12 @@ static void probe_rng_dma(void)
     memset(buffer, 0xa5, sizeof(buffer));
     CHECK(virtio_queue_desc_set(&dev.queue0, 0, address, sizeof(buffer), VIRTIO_DESC_F_WRITE, 0));
     CHECK(virtio_queue_submit(&dev.queue0, 0));
-    virtio_queue_notify(&dev.queue0);
+    CHECK(virtio_queue_notify(&dev.queue0));
     for (polls = 0; polls < 100000U && !dev.queue0.done; polls++)
         virtio_poll(&dev);
     CHECK(virtio_queue_pop_used(&dev.queue0, &index, &length));
     CHECK(index == 0 && length == sizeof(buffer));
+    virtio_invalidate_buffer(buffer, sizeof(buffer));
     for (i = 0; i < sizeof(buffer); i++)
         CHECK(buffer[i] == 0);
 

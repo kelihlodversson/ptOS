@@ -185,14 +185,14 @@ extern void flush_data_cache(void *start, long size);
 extern void invalidate_data_cache(void *start, long size);
 #endif
 
-void virtio_queue_notify(VIRTIO_QUEUE *queue)
+BOOL virtio_queue_notify(VIRTIO_QUEUE *queue)
 {
     if (!queue->owner || !queue->owner->running)
-        return;
+        return FALSE;
     virtio_flush_buffer(queue->desc, sizeof(queue->desc));
     virtio_flush_buffer(&queue->avail, sizeof(queue->avail));
     __asm__ volatile("" : : : "memory");
-    queue->owner->transport->notify(queue);
+    return queue->owner->transport->notify(queue);
 }
 
 void virtio_notify(VIRTIO_DEV *dev)
@@ -249,6 +249,7 @@ void virtio_invalidate_buffer(void *start, ULONG size)
     UNUSED(start);
     UNUSED(size);
 #endif
+    __asm__ volatile("" : : : "memory");
 }
 
 BOOL virtio_queue_pop_used(VIRTIO_QUEUE *queue, ULONG *out_index, ULONG *out_len)
