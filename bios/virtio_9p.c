@@ -299,7 +299,7 @@ static LONG v9p_transact(ULONG len)
     virtio_notify(&v9p_dev);
 
     start = (ULONG)hz_200;
-    while (!v9p_dev.done)
+    while (!v9p_dev.queue0.done)
     {
         if ((ULONG)hz_200 - start >= V9P_TIMEOUT_TICKS ||
             (polled && polls++ == V9P_POLL_LIMIT))
@@ -318,7 +318,7 @@ static LONG v9p_transact(ULONG len)
 
     if (!virtio_pop_used(&v9p_dev, &idx, &rlen))
     {
-        /* dev->done was set but the used ring had nothing new - do not
+        /* The completion flag was set but the used ring had nothing new - do not
          * trust this state for a follow-up request. */
         v9p_failed = TRUE;
         KDEBUG(("virtio_9p: done set but nothing to pop\n"));

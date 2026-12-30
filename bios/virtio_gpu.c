@@ -83,7 +83,7 @@ static BOOL gpu_wait(ULONG response_type)
     ULONG count;
     for (count = 0; count < VIRTIO_GPU_POLL_LIMIT; count++) {
         virtio_poll(&gpu_dev);
-        if (gpu_dev.done) {
+        if (gpu_dev.queue0.done) {
             gpu_in_flight = FALSE;
             virtio_invalidate_buffer(&gpu_response, sizeof(gpu_response));
             return le2cpu32(gpu_response.hdr.type) == response_type;
@@ -166,7 +166,7 @@ static BOOL gpu_command_complete(void)
 {
     if (gpu_in_flight) {
         virtio_poll(&gpu_dev);
-        if (!gpu_dev.done) return FALSE;
+        if (!gpu_dev.queue0.done) return FALSE;
         gpu_in_flight = FALSE;
     }
     return TRUE;

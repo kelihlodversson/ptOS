@@ -11,6 +11,7 @@
 #include "portab.h"
 
 #define VIRTIO_QUEUE_SIZE  8   /* descriptors/ring slots per queue; power of two */
+#define VIRTIO_MAX_QUEUES 4
 
 /* Conservative upper bound for this port's ARM D-cache line size (also fine
  * as a no-op on m68k, which never invalidates anything). */
@@ -53,14 +54,11 @@ typedef struct
     UWORD avail_event;
 } VIRTIO_USED;
 
+typedef struct virtio_dev VIRTIO_DEV;
+
 typedef struct
 {
-    /* The virtio spec requires the descriptor table to be 16-byte aligned;
-     * it's listed first so the struct's own __attribute__((aligned(16)))
-     * below (which also pads sizeof(VIRTIO_DEV) up to a multiple of 16,
-     * keeping every element of an array of these aligned too) applies to
-     * it directly, rather than to whatever offset it would otherwise land
-     * at behind the smaller fields. */
+    /* A queue owns its DMA rings independently of device transport state. */
     VIRTIO_DESC  desc[VIRTIO_QUEUE_SIZE];
     VIRTIO_AVAIL avail;
     /* The used ring is the only part of this struct the device writes, so
@@ -74,27 +72,21 @@ typedef struct
      * with it. */
     VIRTIO_USED  used __attribute__((aligned(VIRTIO_CACHE_LINE)));
     UBYTE used_pad[VIRTIO_CACHE_LINE - (sizeof(VIRTIO_USED) % VIRTIO_CACHE_LINE)];
-    ULONG base;             /* mmio base address of this device's transport window */
-    ULONG phys_offset;      /* physical_address - virtual(linked)_address, for any
-                             * RAM address associated with this device's virtqueue
-                             * memory (dev->desc/avail/used, and any caller-owned
-                             * buffer descriptors point at).  The device sits
-                             * outside this port's MMU (where one exists) and
-                             * only understands physical addresses; add this
-                             * offset to a linked address to get the physical one.
-                             * 0 on boards with no such aliasing.  virtio_probe()
-                             * zeroes this; the caller sets it once, right after a
-                             * successful virtio_probe(), before calling
-                             * virtio_setup_queue(). */
-    UWORD last_used_idx;    /* used->idx last consumed by virtio_handle_interrupt() */
-    UWORD pop_idx;          /* used->idx last consumed by virtio_pop_used() -- independent
-                             * of last_used_idx: that one tracks "did anything complete"
-                             * for a single synchronous waiter (virtio_blk's model), this
-                             * one tracks "which entries has the caller actually drained"
-                             * for a queue that keeps several buffers in flight at once
-                             * (virtio-input's eventq). */
-    volatile BOOL done;     /* set by virtio_handle_interrupt(), cleared by virtio_submit() */
-} __attribute__((aligned(16))) VIRTIO_DEV;
+    VIRTIO_DEV *owner;
+    UWORD index;
+    UWORD last_used_idx;    /* completion frontier published by IRQ/poll */
+    UWORD pop_idx;          /* completion frontier consumed by the driver */
+    volatile BOOL done;     /* single-request completion for synchronous clients */
+} __attribute__((aligned(16))) VIRTIO_QUEUE;
+
+struct virtio_dev {
+    VIRTIO_QUEUE queue0;    /* storage for the existing one-queue clients */
+    VIRTIO_QUEUE *queues[VIRTIO_MAX_QUEUES];
+    ULONG base;             /* MMIO base address of this device's transport window */
+    ULONG phys_offset;      /* physical address minus linked RAM address */
+    BOOL negotiated;
+    BOOL running;
+};
 
 /* The physical address of a RAM address, for the device to DMA to or from:
  * the address of a ring or of a buffer.  With a flat kernel the difference is
@@ -110,9 +102,9 @@ ULONG virt_to_phys(const void *va);
 #endif
 
 /* Probes one virtio-mmio slot: checks magic/version/device-id, negotiates
- * VIRTIO_F_VERSION_1 only. On success dev->base/last_used_idx/done are
- * initialized, dev->phys_offset is zeroed (the caller must set it before
- * virtio_setup_queue() if this board's RAM is aliased), and the device is
+ * VIRTIO_F_VERSION_1 only. On success the queue bindings are empty,
+ * dev->phys_offset is zeroed (the caller must set it before attaching
+ * queues if this board's RAM is aliased), and the device is
  * left in the FEATURES_OK state (no queue configured yet, DRIVER_OK not
  * set). Returns FALSE if the slot is empty, is a different device type,
  * or isn't version-2 virtio-mmio. */
@@ -123,11 +115,15 @@ BOOL virtio_probe(ULONG base, UWORD want_device_id, VIRTIO_DEV *dev);
  * virt-arm/virt-m68k MMIO map or RAM-address aliasing rules. */
 BOOL virtio_find_device(UWORD want_device_id, WORD nth, VIRTIO_DEV *dev, WORD *slot);
 
-/* Configures queue 0 from dev->desc/avail/used and sets DRIVER_OK.  The
- * three queue base registers are programmed with VIRTIO_PHYS() applied,
- * so the caller must have set dev->phys_offset first where that is used
- * (see virtio_probe()).
- * Must be called exactly once after a successful virtio_probe(). */
+/* Attach zero-initialized queue storage before virtio_start(). The storage
+ * remains owned by the device until a successfully acknowledged reset.
+ * Setup and reset are serialized by the driver with its software IRQ path. */
+BOOL virtio_attach_queue(VIRTIO_DEV *dev, VIRTIO_QUEUE *queue, UWORD index);
+BOOL virtio_start(VIRTIO_DEV *dev);
+/* On timeout, keep all DMA storage and its queue bindings intact. */
+BOOL virtio_reset(VIRTIO_DEV *dev);
+
+/* Configure the embedded queue 0 and start a single-queue device. */
 BOOL virtio_setup_queue(VIRTIO_DEV *dev);
 
 /* Read host-advertised device feature bits 0 through 31. */
@@ -140,16 +136,20 @@ ULONG virtio_features_low(const VIRTIO_DEV *dev);
  * calling this. addr_hi is always 0 (neither virt board needs a 64-bit
  * DMA address). */
 void virtio_desc_set(VIRTIO_DEV *dev, UWORD index, ULONG addr, ULONG len, UWORD flags, UWORD next);
+BOOL virtio_queue_desc_set(VIRTIO_QUEUE *queue, UWORD index, ULONG addr, ULONG len, UWORD flags, UWORD next);
 
-/* Appends head_index to the avail ring and bumps avail->idx. Clears dev->done. */
+/* Append a descriptor head the caller owns. The checked form rejects a
+ * full queue, an out-of-range head or an inactive device. */
 void virtio_submit(VIRTIO_DEV *dev, UWORD head_index);
+BOOL virtio_queue_submit(VIRTIO_QUEUE *queue, UWORD head_index);
 
 /* Rings the device's doorbell (QueueNotify). */
 void virtio_notify(VIRTIO_DEV *dev);
+void virtio_queue_notify(VIRTIO_QUEUE *queue);
 
 /* Called from the board's IRQ dispatch once it has identified this device
  * as the interrupt source. Acks the device's InterruptStatus and, if the
- * used ring advanced, sets dev->done. */
+ * used ring advanced, publishes completion for that queue. */
 void virtio_handle_interrupt(VIRTIO_DEV *dev);
 
 /* Polled equivalent of the interrupt path, for early boot before interrupts
@@ -164,9 +164,9 @@ void virtio_invalidate_buffer(void *start, ULONG size);
 /* Drains one not-yet-consumed used-ring entry: returns TRUE and fills
  * *out_index (the descriptor index the device completed) and *out_len
  * (bytes the device wrote/read), advancing past it; returns FALSE once
- * the caller has caught up with dev->used.idx. Call this after
- * virtio_handle_interrupt() has run (so dev->used is fresh). Unlike
- * dev->done, which a single synchronous waiter clears by re-submitting,
+ * the caller has caught up with its published completion frontier. Call
+ * this after virtio_handle_interrupt() or virtio_poll(). Unlike the done
+ * flag which a single synchronous waiter clears by re-submitting,
  * this lets a caller that keeps several buffers in flight (like
  * virtio-input's eventq) drain them all in one interrupt.
  *
@@ -178,5 +178,6 @@ void virtio_invalidate_buffer(void *start, ULONG size);
  * check. Callers MUST validate *out_index against their queue size
  * themselves before using it as an array/descriptor subscript. */
 BOOL virtio_pop_used(VIRTIO_DEV *dev, ULONG *out_index, ULONG *out_len);
+BOOL virtio_queue_pop_used(VIRTIO_QUEUE *queue, ULONG *out_index, ULONG *out_len);
 
 #endif /* VIRTIO_H */

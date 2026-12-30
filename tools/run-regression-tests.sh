@@ -718,6 +718,13 @@ fi
 
 # The kernel fixture must complete real protocol exchange and idle timers.
 if grep -q '^#define CONF_WITH_LWIP_LOOPBACK_TEST 1' "$top/obj/autoconf.h"; then
+    if grep -qx '#define CONF_WITH_VIRTIO 1' "$top/obj/autoconf.h"; then
+        if grep -aqF 'native virtio MMIO independent queues and reset: PASS' "$suite_log"; then
+            record 'native virtio MMIO queues' PASS
+        else
+            record 'native virtio MMIO queues' FAIL 'configured multi-queue transport probe did not pass'
+        fi
+    fi
     if grep -aqF 'native XIF registry and stable interface IDs: PASS' "$suite_log"; then
         record 'native XIF registry' PASS
     else
