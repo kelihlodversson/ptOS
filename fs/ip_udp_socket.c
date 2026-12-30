@@ -200,7 +200,7 @@ static long _cdecl udp_ioctl(FILEPTR *fp, UWORD command, void *value, ULONG size
         *out = record ? record->length : 0;
         return E_OK;
     case GEMDOS_FIONWRITE:
-        *out = LWIP_UDP_PAYLOAD;
+        *out = lwip_udp_options(((UDP_FILE *)fp)->udp)->send_limit;
         return E_OK;
     case GEMDOS_FIOEXCEPT:
         *out = 0;
@@ -288,6 +288,7 @@ static LONG udp_call(const SOCKET_ENDPOINT *endpoint, const SOCKET_REQUEST *requ
     const SOCKET_MESSAGE_ARGS *message = &request->arg.message;
     const SOCKET_OPTION_ARGS *option = &request->arg.option;
     IP_SOCKET_NAME name;
+    IP_SOCKET_OPTION kind;
     LONG rc, value;
 
     switch (request->op) {
@@ -313,20 +314,16 @@ static LONG udp_call(const SOCKET_ENDPOINT *endpoint, const SOCKET_REQUEST *requ
         return udp_getname(file, endpoint, request->op == GEMDOS_FGETPEERNAME,
                            request->arg.name.address, request->arg.name.length);
     case GEMDOS_FGETSOCKOPT:
-        if (file->family == PTOS_AF_INET6 && option->level == PTOS_IPPROTO_IPV6 && option->name == PTOS_IPV6_V6ONLY) {
-            value = lwip_udp_v6only(file->udp);
-            return socket_write_option(option->value, option->length, &value, sizeof(value));
-        }
         if (option->level != PTOS_SOL_SOCKET)
-            return ENOPROTOOPT;
+            return ip_socket_write_option(file->family, FALSE, option, lwip_udp_options(file->udp));
         switch (option->name) {
         case PTOS_SO_TYPE: value = PTOS_SOCK_DGRAM; break;
         case PTOS_SO_ERROR: case PTOS_SO_ACCEPTCONN: value = 0; break;
-        default: return ENOPROTOOPT;
+        default: return ip_socket_write_option(file->family, FALSE, option, lwip_udp_options(file->udp));
         }
         return socket_write_option(option->value, option->length, &value, sizeof(value));
     case GEMDOS_FSETSOCKOPT:
-        rc = ip_socket_read_v6only(file->family, option, &value);
+        rc = ip_socket_read_option(file->family, FALSE, option, &kind, &value);
         if (rc != E_OK)
             return rc;
         if (!ip_socket_can_wait())
@@ -335,7 +332,7 @@ static LONG udp_call(const SOCKET_ENDPOINT *endpoint, const SOCKET_REQUEST *requ
             return EIHNDL;
         if (ksched_cancellation_pending())
             return EACCDN;
-        return lwip_udp_set_v6only(file->udp, value != 0);
+        return lwip_udp_set_option(file->udp, kind, value);
     default:
         return EOPNOTSUPP;
     }

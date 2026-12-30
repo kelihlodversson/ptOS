@@ -419,27 +419,23 @@ static LONG tcp_call(const SOCKET_ENDPOINT *endpoint, const SOCKET_REQUEST *call
         socket_release_address(&output);
         return rc;
     case GEMDOS_FGETSOCKOPT:
-        if (file->family == PTOS_AF_INET6 && option->level == PTOS_IPPROTO_IPV6 && option->name == PTOS_IPV6_V6ONLY) {
-            value = status->v6only;
-            return socket_write_option(option->value, option->length, &value, sizeof(value));
-        }
         if (option->level != PTOS_SOL_SOCKET)
-            return ENOPROTOOPT;
+            return ip_socket_write_option(file->family, TRUE, option, &status->options);
         switch (option->name) {
         case PTOS_SO_TYPE: value = PTOS_SOCK_STREAM; break;
         case PTOS_SO_ACCEPTCONN: value = status->state == STREAM_LISTENING; break;
         case PTOS_SO_ERROR: value = -status->error; break;
-        default: return ENOPROTOOPT;
+        default: return ip_socket_write_option(file->family, TRUE, option, &status->options);
         }
         rc = socket_write_option(option->value, option->length, &value, sizeof(value));
         if (rc == E_OK && option->name == PTOS_SO_ERROR && value && value == -status->error)
             lwip_stream_clear_error(file->stream);
         return rc;
     case GEMDOS_FSETSOCKOPT:
-        rc = ip_socket_read_v6only(file->family, option, &request.count);
+        rc = ip_socket_read_option(file->family, TRUE, option, &request.option, &request.count);
         if (rc != E_OK)
             return rc;
-        request.operation = STREAM_V6ONLY;
+        request.operation = STREAM_SET_OPTION;
         break;
     default: return EOPNOTSUPP;
     }

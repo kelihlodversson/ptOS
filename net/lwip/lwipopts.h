@@ -49,5 +49,6 @@
 #define TCP_MSS 512
 #define TCP_QUEUE_OOSEQ 0
 #define LWIP_TCP_PCB_NUM_EXT_ARGS 1
+#define SO_REUSE 1
 
 #endif

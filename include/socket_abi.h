@@ -39,6 +39,7 @@ static inline unsigned gemdos_socket_arg_count(unsigned fn)
 #define PTOS_IPPROTO_TCP 6
 #define PTOS_IPPROTO_UDP 17
 #define PTOS_IPPROTO_IPV6 41
+#define PTOS_TCP_NODELAY 1
 #define PTOS_IPV6_V6ONLY 26
 
 /* Family and scope are native-endian. Port, address and flowinfo are

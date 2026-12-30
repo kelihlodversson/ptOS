@@ -29,10 +29,12 @@
 #define PTOS_MSG_EOR           0x0008
 
 #define PTOS_SOL_SOCKET       0xffff
+#define PTOS_SO_REUSEADDR     2
 #define PTOS_SO_TYPE          3
 #define PTOS_SO_ERROR         4
 #define PTOS_SO_SNDBUF        7
 #define PTOS_SO_RCVBUF        8
+#define PTOS_SO_KEEPALIVE     9
 #define PTOS_SO_ACCEPTCONN   30
 #define PTOS_SO_PEERCRED     17
 /* pTOS extension. Returns PROCESS_IDENTITY from the connection handshake. */

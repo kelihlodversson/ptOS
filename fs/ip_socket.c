@@ -71,13 +71,70 @@ LONG ip_socket_read_name(ULONG family, ULONG address, ULONG length, BOOL bind, I
     return name->port || bind ? E_OK : EINVAL;
 }
 
-LONG ip_socket_read_v6only(ULONG family, const SOCKET_OPTION_ARGS *option, LONG *value)
+static LONG decode_option(ULONG family, BOOL stream, const SOCKET_OPTION_ARGS *args,
+                           IP_SOCKET_OPTION *option)
 {
-    if (family != PTOS_AF_INET6 || option->level != PTOS_IPPROTO_IPV6 || option->name != PTOS_IPV6_V6ONLY)
-        return ENOPROTOOPT;
-    if (option->length != sizeof(*value))
+    switch (args->level) {
+    case PTOS_SOL_SOCKET:
+        switch (args->name) {
+        case PTOS_SO_REUSEADDR: *option = IP_OPTION_REUSEADDR; return E_OK;
+        case PTOS_SO_SNDBUF: *option = IP_OPTION_SNDBUF; return E_OK;
+        case PTOS_SO_RCVBUF: *option = IP_OPTION_RCVBUF; return E_OK;
+        case PTOS_SO_KEEPALIVE:
+            if (stream) {
+                *option = IP_OPTION_KEEPALIVE;
+                return E_OK;
+            }
+            break;
+        }
+        break;
+    case PTOS_IPPROTO_TCP:
+        if (stream && args->name == PTOS_TCP_NODELAY) {
+            *option = IP_OPTION_NODELAY;
+            return E_OK;
+        }
+        break;
+    case PTOS_IPPROTO_IPV6:
+        if (family == PTOS_AF_INET6 && args->name == PTOS_IPV6_V6ONLY) {
+            *option = IP_OPTION_V6ONLY;
+            return E_OK;
+        }
+        break;
+    }
+    return ENOPROTOOPT;
+}
+
+LONG ip_socket_read_option(ULONG family, BOOL stream, const SOCKET_OPTION_ARGS *args,
+                           IP_SOCKET_OPTION *option, LONG *value)
+{
+    LONG rc = decode_option(family, stream, args, option);
+
+    if (rc != E_OK)
+        return rc;
+    if (args->length != sizeof(*value))
         return EINVAL;
-    return socket_copy_user(option->value, value, sizeof(*value), FALSE);
+    return socket_copy_user(args->value, value, sizeof(*value), FALSE);
+}
+
+LONG ip_socket_write_option(ULONG family, BOOL stream, const SOCKET_OPTION_ARGS *args,
+                            const IP_SOCKET_OPTIONS *options)
+{
+    IP_SOCKET_OPTION option;
+    LONG value;
+    LONG rc = decode_option(family, stream, args, &option);
+
+    if (rc != E_OK)
+        return rc;
+    switch (option) {
+    case IP_OPTION_REUSEADDR: value = options->reuseaddr; break;
+    case IP_OPTION_KEEPALIVE: value = options->keepalive; break;
+    case IP_OPTION_NODELAY: value = options->nodelay; break;
+    case IP_OPTION_SNDBUF: value = options->send_limit; break;
+    case IP_OPTION_RCVBUF: value = options->receive_limit; break;
+    case IP_OPTION_V6ONLY: value = options->v6only; break;
+    default: return ENOPROTOOPT;
+    }
+    return socket_write_option(args->value, args->length, &value, sizeof(value));
 }
 
 static void pack_name(ULONG family, IP_ADDRESS *value, const IP_SOCKET_NAME *name)

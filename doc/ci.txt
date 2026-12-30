@@ -68,6 +68,8 @@ descriptors, invalid iovecs before consumption, UDP truncation, TCP
 partial writes and IP ancillary-data handling.
 The dual-stack cases require IPv4-mapped TCP and UDP exchange, mapped
 endpoint names and the port sharing rules for IPV6_V6ONLY.
+The IP socket option cases verify reuse and listener conflicts, accepted
+TCP option inheritance, bounded UDP datagrams and TCP buffer backpressure.
 Release presets leave the fixture disabled.
 
 The native QEMU profiles also replace the separate pc-x86_64, virt ARM

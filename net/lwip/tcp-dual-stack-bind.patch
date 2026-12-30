@@ -10,3 +10,14 @@
                  (ip_addr_isany(&cpcb->local_ip) ||
                   ip_addr_isany(ipaddr) ||
                   ip_addr_eq(&cpcb->local_ip, ipaddr))) {
+@@ -871,7 +870,9 @@
+        this port is only used once for every local IP. */
+     for (lpcb = tcp_listen_pcbs.listen_pcbs; lpcb != NULL; lpcb = lpcb->next) {
+       if ((lpcb->local_port == pcb->local_port) &&
+-          ip_addr_eq(&lpcb->local_ip, &pcb->local_ip)) {
++          (IP_IS_ANY_TYPE_VAL(pcb->local_ip) || IP_ADDR_PCB_VERSION_MATCH(lpcb, &pcb->local_ip)) &&
++          (ip_addr_isany(&lpcb->local_ip) || ip_addr_isany(&pcb->local_ip) ||
++           ip_addr_eq(&lpcb->local_ip, &pcb->local_ip))) {
+         /* this address/port is already used */
+         lpcb = NULL;
+         res = ERR_USE;

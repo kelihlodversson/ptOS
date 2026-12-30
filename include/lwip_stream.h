@@ -3,6 +3,7 @@
 #define PTOS_LWIP_STREAM_H
 
 #include "ip_socket_name.h"
+#include "ip_socket_options.h"
 
 #define LWIP_STREAM_CHUNK 512
 
@@ -14,13 +15,14 @@ typedef enum {
 typedef struct {
     LWIP_STREAM_STATE state;
     unsigned readable, writable, pending;
-    BOOL eof, write_closed, v6only;
+    BOOL eof, write_closed;
     LONG error;
     IP_SOCKET_NAME local, peer;
+    IP_SOCKET_OPTIONS options;
 } LWIP_STREAM_STATUS;
 
 typedef enum {
-    STREAM_OPEN, STREAM_BIND, STREAM_CONNECT, STREAM_LISTEN, STREAM_SEND, STREAM_SHUTDOWN, STREAM_V6ONLY
+    STREAM_OPEN, STREAM_BIND, STREAM_CONNECT, STREAM_LISTEN, STREAM_SEND, STREAM_SHUTDOWN, STREAM_SET_OPTION
 } LWIP_STREAM_OPERATION;
 
 typedef struct {
@@ -29,7 +31,8 @@ typedef struct {
     ULONG family;
     IP_SOCKET_NAME name;
     const void *payload;
-    LONG count; /* Send length, listen backlog, shutdown mode, or V6ONLY setting. */
+    LONG count; /* Send length, listen backlog, shutdown mode, or option value. */
+    IP_SOCKET_OPTION option;
 } LWIP_STREAM_REQUEST;
 
 /* STREAM_SEND with a positive count returns bytes queued. Zero means TCP
