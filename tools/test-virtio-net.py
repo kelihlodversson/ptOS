@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise virtio-net and the shared reset path with a hosted transport."""
+"""Exercise virtio-net and the shared virtio code with a hosted transport."""
 
 import os
 from pathlib import Path
@@ -31,7 +31,7 @@ with tempfile.TemporaryDirectory(prefix="ptos-virtio-net-") as directory:
         "-fno-builtin", "-std=gnu90", "-O2", "-Wall", "-Wextra", "-Werror",
         "-ffunction-sections", "-fdata-sections", "-iquote", directory,
         "-iquote", "include", "-Iinclude/arch/x86_64", "-idirafter", "include",
-        "tests/virtio_net_reset.c", "-Wl,--gc-sections",
+        "tests/virtio_net_hosted.c", "-Wl,--gc-sections",
         "-o", str(program),
     ], check=True)
     subprocess.run([str(program)], check=True)

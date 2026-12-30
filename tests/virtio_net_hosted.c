@@ -1,4 +1,4 @@
-/* Test XIF offline transitions with the real shared virtio reset protocol.
+/* Test virtio-net reset ownership and receive validation.
  * GPL version 2 or later. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,6 +22,10 @@
 static BOOL carrier, acknowledge_reset;
 static UBYTE device_status;
 static unsigned reset_requests, detachments, released;
+static unsigned received;
+static ULONG expected_frame_length;
+static char frame_data[VIRTIO_NET_FRAME_MAX];
+static BUF receive_buffer;
 
 static UBYTE read_status(const VIRTIO_DEV *dev)
 {
@@ -47,17 +51,16 @@ static BOOL unexpected_dma(const VIRTIO_DEV *dev, const void *buf, ULONG length,
     abort();
 }
 
-static void unexpected_poll(VIRTIO_DEV *dev)
+static void ack_interrupt(VIRTIO_DEV *dev)
 {
-    UNUSED(dev);
-    abort();
+    CHECK(dev == &ports[0].dev && !(device_status & VIRTIO_STATUS_NEEDS_RESET));
 }
 
 static const struct virtio_transport transport = {
     .read_status = read_status,
     .write_status = write_status,
     .dma_address = unexpected_dma,
-    .ack_interrupt = unexpected_poll,
+    .ack_interrupt = ack_interrupt,
 };
 
 BOOL ptos_xif_set_carrier(const struct netif *nif, BOOL enabled)
@@ -83,17 +86,21 @@ void _cdecl buf_deref(BUF *buf, short mode)
 
 BUF *_cdecl buf_alloc(unsigned long length, unsigned long reserve, short mode)
 {
-    UNUSED(length);
-    UNUSED(reserve);
-    UNUSED(mode);
-    abort();
+    CHECK(expected_frame_length && length == expected_frame_length);
+    CHECK(length <= sizeof(frame_data) && !reserve && mode == BUF_NORMAL);
+    CHECK(!receive_buffer.dstart);
+    receive_buffer.dstart = receive_buffer.dend = frame_data;
+    return &receive_buffer;
 }
 
 LONG ptos_xif_input_frame(struct netif *nif, BUF *buf)
 {
-    UNUSED(nif);
-    UNUSED(buf);
-    abort();
+    CHECK(nif == &ports[0].interface && buf == &receive_buffer);
+    CHECK(buf->dstart == frame_data && buf->dend == frame_data + expected_frame_length);
+    CHECK(!memcmp(frame_data, ports[0].receive[0].frame, expected_frame_length));
+    receive_buffer.dstart = receive_buffer.dend = NULL;
+    received++;
+    return E_OK;
 }
 
 static void seed_running_port(struct virtio_net_port *port)
@@ -126,6 +133,57 @@ static void check_detached(const struct virtio_net_port *port)
     CHECK(!carrier && !port->registered && !port->faulted && !port->reset_pending);
     CHECK(!virtio_owns_queue_storage(&port->dev) && !port->rx.owner && !port->tx.owner);
     CHECK(!port->rx_posted && !port->tx_posted);
+}
+
+static void check_receive_validation(struct virtio_net_port *port)
+{
+    struct wire_packet *packet = &port->receive[0];
+    ULONG minimum = VIRTIO_NET_HEADER_SIZE + PTOS_XIF_ETH_HEADER_SIZE;
+    ULONG maximum = minimum + 1400;
+
+    port->interface.mtu = 1400;
+    receive_frame(port, 0, VIRTIO_NET_HEADER_SIZE - 1);
+    receive_frame(port, 0, minimum - 1);
+    receive_frame(port, 0, maximum + 1);
+    receive_frame(port, 0, VIRTIO_NET_RX_SIZE + 1);
+    packet->header[0] = 1;      /* VIRTIO_NET_HDR_F_NEEDS_CSUM */
+    receive_frame(port, 0, minimum);
+    packet->header[0] = 0;
+    packet->header[1] = 1;      /* VIRTIO_NET_HDR_GSO_TCPV4 */
+    receive_frame(port, 0, minimum);
+    packet->header[1] = 0;
+    CHECK(!received);
+
+    /* Both valid bounds hand XIF the complete frame without its device header. */
+    memset(packet->frame, 0x5a, sizeof(packet->frame));
+    expected_frame_length = minimum - VIRTIO_NET_HEADER_SIZE;
+    receive_frame(port, 0, minimum);
+    expected_frame_length = maximum - VIRTIO_NET_HEADER_SIZE;
+    receive_frame(port, 0, maximum);
+    CHECK(received == 2 && !receive_buffer.dstart);
+    expected_frame_length = 0;
+}
+
+static void check_duplicate_completion(struct virtio_net_port *port)
+{
+    unsigned i, before = reset_requests;
+
+    seed_running_port(port);
+    port->rx_posted = (1U << VIRTIO_QUEUE_SIZE) - 1U;
+    port->rx.avail.idx = cpu2le16(VIRTIO_QUEUE_SIZE);
+    for (i = 0; i < VIRTIO_NET_RX_BATCH; i++)
+        port->rx.used.ring[i].id = cpu2le32(i);
+    port->rx.used.ring[i].id = cpu2le32(0);
+    port->rx.used.idx = cpu2le16(i + 1);
+
+    CHECK(virtio_net_poll() && port->rx.pop_idx == VIRTIO_NET_RX_BATCH);
+    CHECK(le2cpu16(port->rx.avail.idx) == VIRTIO_QUEUE_SIZE && reset_requests == before);
+    CHECK(!virtio_net_poll() && port->rx.pop_idx == VIRTIO_NET_RX_BATCH + 1);
+    CHECK(le2cpu16(port->rx.avail.idx) == VIRTIO_QUEUE_SIZE && reset_requests == before + 1);
+    CHECK(port->registered && port->faulted && !carrier && virtio_owns_queue_storage(&port->dev));
+    acknowledge_reset = TRUE;
+    CHECK(!virtio_net_poll());
+    check_detached(port);
 }
 
 int main(void)
@@ -164,5 +222,8 @@ int main(void)
     check_detached(port);
 
     puts("virtio-net timeout, bounded retry, and device-requested reset: PASS");
+    check_receive_validation(port);
+    check_duplicate_completion(port);
+    puts("virtio-net receive length, header and completion validation: PASS");
     return 0;
 }
