@@ -103,11 +103,24 @@ static BOOL reset_mmio(volatile VIRTIO_MMIO_REGS *regs)
     return FALSE;
 }
 
+BOOL virtio_owns_queue_storage(const VIRTIO_DEV *dev)
+{
+    unsigned i;
+
+    for (i = 0; i < VIRTIO_MAX_QUEUES; i++) {
+        if (dev->queues[i])
+            return TRUE;
+    }
+    return FALSE;
+}
+
 BOOL virtio_probe(ULONG base, UWORD want_device_id, VIRTIO_DEV *dev)
 {
     volatile VIRTIO_MMIO_REGS *regs = (volatile VIRTIO_MMIO_REGS *)base;
     ULONG feat_hi;
 
+    if (virtio_owns_queue_storage(dev))
+        return FALSE;
     if (vreg_read(&regs->magic_value) != VIRTIO_MAGIC)
         return FALSE;
     if (vreg_read(&regs->version) != 2)
@@ -237,15 +250,15 @@ BOOL virtio_reset(VIRTIO_DEV *dev)
     return TRUE;
 }
 
-BOOL virtio_setup_queue(VIRTIO_DEV *dev)
+VIRTIO_SETUP_RESULT virtio_setup_queue(VIRTIO_DEV *dev)
 {
+    if (virtio_owns_queue_storage(dev))
+        return VIRTIO_SETUP_DMA_PENDING;
     if (!virtio_attach_queue(dev, &dev->queue0, 0))
-        return FALSE;
-    if (!virtio_start(dev)) {
-        virtio_reset(dev);
-        return FALSE;
-    }
-    return TRUE;
+        return VIRTIO_SETUP_FAILED;
+    if (virtio_start(dev))
+        return VIRTIO_SETUP_OK;
+    return virtio_reset(dev) ? VIRTIO_SETUP_FAILED : VIRTIO_SETUP_DMA_PENDING;
 }
 
 ULONG virtio_features_low(const VIRTIO_DEV *dev)
@@ -442,8 +455,13 @@ void virtio_probe_queues(void)
     CHECK(vreg_read(&regs.interrupt_ack) == 1 && second.done && !dev.queue0.done);
     CHECK(virtio_queue_pop_used(&second, &index, &length) && index == 0x10000 && length == 32);
     CHECK(!virtio_pop_used(&dev, &index, &length) && !virtio_queue_pop_used(&second, &index, &length));
+    /* A timed-out reset stops submissions but leaves the bindings in place. */
+    dev.running = dev.negotiated = FALSE;
+    CHECK(virtio_owns_queue_storage(&dev) && virtio_setup_queue(&dev) == VIRTIO_SETUP_DMA_PENDING);
+    CHECK(!virtio_probe((ULONG)(uintptr_t)&regs, 1, &dev));
+    CHECK(dev.queue0.owner == &dev && second.owner == &dev && vreg_read(&regs.status) != 0);
     CHECK(virtio_reset(&dev) && !dev.queue0.owner && !second.owner);
-    CHECK(!dev.running && !dev.negotiated && !vreg_read(&regs.status));
+    CHECK(!virtio_owns_queue_storage(&dev) && !dev.running && !dev.negotiated && !vreg_read(&regs.status));
     CHECK(!virtio_queue_submit(&second, 0) && !virtio_start(&dev));
     kprintf("native virtio MMIO independent queues and reset: PASS\r\n");
 }

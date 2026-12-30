@@ -61,7 +61,7 @@ void virtio_desc_set(VIRTIO_DEV *dev, UWORD index, ULONG addr, ULONG len, UWORD 
     (void)dev; (void)index; (void)addr; (void)len; (void)flags; (void)next;
 }
 
-void virtio_submit(VIRTIO_DEV *dev, UWORD index) { CHECK(index == 0); dev->done = FALSE; }
+void virtio_submit(VIRTIO_DEV *dev, UWORD index) { CHECK(index == 0); dev->queue0.done = FALSE; }
 
 void virtio_notify(VIRTIO_DEV *dev)
 {
@@ -76,7 +76,7 @@ void virtio_notify(VIRTIO_DEV *dev)
         v9p_put32(p, 2);  /* ENOENT: the listed name was removed before the walk. */
         reply_size = 11;
         v9p_put32(v9p_rbuf, reply_size);
-        dev->done = TRUE;
+        dev->queue0.done = TRUE;
         return;
     }
     if (v9p_tbuf[4] == P9_TGETATTR) {
@@ -97,7 +97,7 @@ void virtio_notify(VIRTIO_DEV *dev)
         v9p_put64(p + 97, mtime_nsec);
         reply_size = 160;
         v9p_put32(v9p_rbuf, reply_size);
-        dev->done = TRUE;
+        dev->queue0.done = TRUE;
         return;
     }
     CHECK(v9p_tbuf[4] == P9_TREADDIR);
@@ -121,12 +121,12 @@ void virtio_notify(VIRTIO_DEV *dev)
     }
     reply_size = p - v9p_rbuf;
     v9p_put32(v9p_rbuf, reply_size);
-    dev->done = TRUE;
+    dev->queue0.done = TRUE;
 }
 
 BOOL virtio_pop_used(VIRTIO_DEV *dev, ULONG *index, ULONG *bytes)
 {
-    CHECK(dev->done);
+    CHECK(dev->queue0.done);
     *index = 0;
     *bytes = reply_size;
     return TRUE;

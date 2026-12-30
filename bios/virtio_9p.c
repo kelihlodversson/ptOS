@@ -1489,6 +1489,7 @@ void virtio_9p_init(void)
 {
     WORD slot;
     ULONG base;
+    VIRTIO_SETUP_RESULT setup;
 
     v9p_failed = FALSE;
     v9p_attached = FALSE;
@@ -1509,9 +1510,12 @@ void virtio_9p_init(void)
         v9p_dev.phys_offset = 0;
 #endif
 
-        if (!virtio_setup_queue(&v9p_dev))
+        setup = virtio_setup_queue(&v9p_dev);
+        if (setup != VIRTIO_SETUP_OK)
         {
             KDEBUG(("virtio_9p_init: slot %d found but queue setup failed\n", slot));
+            if (setup == VIRTIO_SETUP_DMA_PENDING)
+                return;
             continue;
         }
 

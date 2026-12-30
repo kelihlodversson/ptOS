@@ -145,7 +145,7 @@ void virtio_gpu_init(void)
     gpu_is_present = gpu_in_flight = gpu_frame_ready = FALSE;
     gpu_present_state = GPU_PRESENT_IDLE;
     gpu_damage = (GPU_AREA){0};
-    if (!virtio_find_device(VIRTIO_ID_GPU, 0, &gpu_dev, &slot) || !virtio_setup_queue(&gpu_dev)) return;
+    if (!virtio_find_device(VIRTIO_ID_GPU, 0, &gpu_dev, &slot) || virtio_setup_queue(&gpu_dev) != VIRTIO_SETUP_OK) return;
     if (!gpu_get_display_info()) { KDEBUG(("virtio_gpu: display query failed at slot %d\n", slot)); return; }
     framebuffer = balloc_stram(gpu_size, TRUE);
     if (!gpu_create_resource(framebuffer)) { KDEBUG(("virtio_gpu: setup failed at slot %d\n", slot)); return; }

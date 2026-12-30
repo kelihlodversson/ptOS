@@ -166,6 +166,7 @@ void virtio_blk_init(void)
 {
     WORD slot;
     ULONG base;
+    VIRTIO_SETUP_RESULT setup;
 
     virtio_blk_count = 0;
 
@@ -187,9 +188,12 @@ void virtio_blk_init(void)
         virtio_blk_dev[virtio_blk_count].phys_offset = 0;
 #endif
 
-        if (!virtio_setup_queue(&virtio_blk_dev[virtio_blk_count]))
+        setup = virtio_setup_queue(&virtio_blk_dev[virtio_blk_count]);
+        if (setup != VIRTIO_SETUP_OK)
         {
             KDEBUG(("virtio_blk_init: slot %d found but queue setup failed\n", slot));
+            if (setup == VIRTIO_SETUP_DMA_PENDING)
+                break;
             continue;
         }
 

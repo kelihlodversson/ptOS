@@ -102,7 +102,8 @@ ULONG virt_to_phys(const void *va);
 #endif
 
 /* Probes one virtio-mmio slot: checks magic/version/device-id, negotiates
- * VIRTIO_F_VERSION_1 only. On success the queue bindings are empty,
+ * VIRTIO_F_VERSION_1 only. Initialize dev to zero before first use. A
+ * device object with bound queues must be reset before reuse. On success,
  * dev->phys_offset is zeroed (the caller must set it before attaching
  * queues if this board's RAM is aliased), and the device is
  * left in the FEATURES_OK state (no queue configured yet, DRIVER_OK not
@@ -122,9 +123,17 @@ BOOL virtio_attach_queue(VIRTIO_DEV *dev, VIRTIO_QUEUE *queue, UWORD index);
 BOOL virtio_start(VIRTIO_DEV *dev);
 /* On timeout, keep all DMA storage and its queue bindings intact. */
 BOOL virtio_reset(VIRTIO_DEV *dev);
+BOOL virtio_owns_queue_storage(const VIRTIO_DEV *dev);
 
-/* Configure the embedded queue 0 and start a single-queue device. */
-BOOL virtio_setup_queue(VIRTIO_DEV *dev);
+typedef enum {
+    VIRTIO_SETUP_OK,
+    VIRTIO_SETUP_FAILED,
+    VIRTIO_SETUP_DMA_PENDING,
+} VIRTIO_SETUP_RESULT;
+
+/* Configure the embedded queue 0 and start a single-queue device. DMA_PENDING
+ * retains storage that must stay reserved until a successful reset. */
+VIRTIO_SETUP_RESULT virtio_setup_queue(VIRTIO_DEV *dev);
 
 /* Read host-advertised device feature bits 0 through 31. */
 ULONG virtio_features_low(const VIRTIO_DEV *dev);
