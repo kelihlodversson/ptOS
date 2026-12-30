@@ -1,5 +1,5 @@
 /*
- * virtio.h - shared virtio-mmio transport (modern/version-2 only)
+ * virtio.h - shared modern virtio split-ring transport
  *
  * This file is distributed under the GPL, version 2 or at your
  * option any later version.  See doc/license.txt for details.
@@ -9,6 +9,10 @@
 
 #include "config.h"
 #include "portab.h"
+
+#if CONF_WITH_PCI_PC
+#include "virtio_pci.h"
+#endif
 
 #define VIRTIO_QUEUE_SIZE  8   /* descriptors/ring slots per queue; power of two */
 #define VIRTIO_MAX_QUEUES 4
@@ -55,6 +59,7 @@ typedef struct
 } VIRTIO_USED;
 
 typedef struct virtio_dev VIRTIO_DEV;
+struct virtio_transport;
 
 typedef struct
 {
@@ -73,6 +78,7 @@ typedef struct
     VIRTIO_USED  used __attribute__((aligned(VIRTIO_CACHE_LINE)));
     UBYTE used_pad[VIRTIO_CACHE_LINE - (sizeof(VIRTIO_USED) % VIRTIO_CACHE_LINE)];
     VIRTIO_DEV *owner;
+    ULONG notify_offset;  /* PCI notification offset relative to its BAR region */
     UWORD index;
     UWORD last_used_idx;    /* completion frontier published by IRQ/poll */
     UWORD pop_idx;          /* completion frontier consumed by the driver */
@@ -82,10 +88,17 @@ typedef struct
 struct virtio_dev {
     VIRTIO_QUEUE queue0;    /* storage for the existing one-queue clients */
     VIRTIO_QUEUE *queues[VIRTIO_MAX_QUEUES];
+    const struct virtio_transport *transport;
+    ULONG features_low;
     ULONG base;             /* MMIO base address of this device's transport window */
     ULONG phys_offset;      /* physical address minus linked RAM address */
     BOOL negotiated;
     BOOL running;
+#if CONF_WITH_PCI_PC
+    VIRTIO_PCI_DEVICE pci;
+    UWORD pci_command;
+    BOOL pci_claimed;
+#endif
 };
 
 /* The physical address of a RAM address, for the device to DMA to or from:
@@ -116,8 +129,8 @@ BOOL virtio_probe(ULONG base, UWORD want_device_id, VIRTIO_DEV *dev);
  * virt-arm/virt-m68k MMIO map or RAM-address aliasing rules. */
 BOOL virtio_find_device(UWORD want_device_id, WORD nth, VIRTIO_DEV *dev, WORD *slot);
 
-/* Attach zero-initialized queue storage before virtio_start(). The storage
- * remains owned by the device until a successfully acknowledged reset.
+/* Attach queue storage before virtio_start(). Once bound, storage remains
+ * owned until an acknowledged reset, even if queue enable then fails.
  * Setup and reset are serialized by the driver with its software IRQ path. */
 BOOL virtio_attach_queue(VIRTIO_DEV *dev, VIRTIO_QUEUE *queue, UWORD index);
 BOOL virtio_start(VIRTIO_DEV *dev);
@@ -138,23 +151,23 @@ VIRTIO_SETUP_RESULT virtio_setup_queue(VIRTIO_DEV *dev);
 /* Read host-advertised device feature bits 0 through 31. */
 ULONG virtio_features_low(const VIRTIO_DEV *dev);
 
-/* Writes one descriptor slot (LE-encoded). addr must already be the
- * physical address the device should DMA to/from -- on boards where the
- * kernel's own addresses are not physical addresses, the caller is
- * responsible for the translation (VIRTIO_PHYS()) before
- * calling this. addr_hi is always 0 (neither virt board needs a 64-bit
- * DMA address). */
+/* Translate an entire transport-accessible contiguous kernel DMA buffer. */
+BOOL virtio_dma_address(const VIRTIO_DEV *dev, const void *buf, ULONG length, UQUAD *address);
+
+/* Writes one descriptor slot (LE-encoded) using an already translated
+ * DMA address. The one-queue compatibility wrapper accepts a 32-bit address. */
 void virtio_desc_set(VIRTIO_DEV *dev, UWORD index, ULONG addr, ULONG len, UWORD flags, UWORD next);
-BOOL virtio_queue_desc_set(VIRTIO_QUEUE *queue, UWORD index, ULONG addr, ULONG len, UWORD flags, UWORD next);
+BOOL virtio_queue_desc_set(VIRTIO_QUEUE *queue, UWORD index, UQUAD addr, ULONG len, UWORD flags, UWORD next);
 
 /* Append a descriptor head the caller owns. The checked form rejects a
  * full queue, an out-of-range head or an inactive device. */
 void virtio_submit(VIRTIO_DEV *dev, UWORD head_index);
 BOOL virtio_queue_submit(VIRTIO_QUEUE *queue, UWORD head_index);
 
-/* Rings the device's doorbell (QueueNotify). */
+/* Rings the device's doorbell (QueueNotify). The checked form reports a
+ * failed doorbell write without returning ownership of a submitted entry. */
 void virtio_notify(VIRTIO_DEV *dev);
-void virtio_queue_notify(VIRTIO_QUEUE *queue);
+BOOL virtio_queue_notify(VIRTIO_QUEUE *queue);
 
 /* Called from the board's IRQ dispatch once it has identified this device
  * as the interrupt source. Acks the device's InterruptStatus and, if the

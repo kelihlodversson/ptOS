@@ -136,14 +136,15 @@ the ARP replies and verifies projection and buffer retirement. External
 devices and authorized address configuration require the later production
 network profile and its entropy readiness policy.
 
-PC virtio PCI discovery
------------------------
+PC virtio PCI discovery and split queues
+---------------------------------------
 
 The PC backend uses PCI configuration mechanism 1 after the firmware
 hands over the bus. The common PCI scanner visits each PCI bus number in
 segment zero once, including independent roots.
 This backend leaves BARs and bridge numbering at the firmware's values.
-Direct PCI memory access and DMA mapping are separate transport work.
+It accesses modern virtio registers through the configuration window and
+keeps that window separate from DMA addressing.
 
 The x32 fixture locates modern virtio PCI RNG functions on the root bus,
 behind a bridge whose secondary bus number is at least eight, and on an
@@ -153,7 +154,21 @@ firmware-assigned BAR address, including the upper dword when present.
 The PCI configuration access capability supplies a word read from common
 configuration without mapping the BAR into the kernel. The selector is
 restored before returning. The fixture checks each RNG queue count and
-leaves the devices unstarted.
+leaves the devices unstarted during discovery.
+
+PCI and MMIO use the same split-ring layout, queue ownership and device
+status lifecycle. The PCI transport writes both halves of each ring DMA
+address, computes each queue doorbell from its notification offset and
+multiplier, and enables bus mastering for DRIVER_OK. The x86 DMA address
+translator accepts a contiguous range in the resident higher-half kernel
+image. PCI completion uses polling with INTx disabled. An acknowledged
+reset returns ring ownership to the driver and restores the PCI command
+register.
+
+After discovery, the x32 fixture starts the first RNG queue and verifies
+that a device-writable buffer is filled through DMA, then resets it. The
+fixture gives this device a deterministic zero source for byte-for-byte
+verification. This source is specific to the transport test.
 
 Execution
 ---------

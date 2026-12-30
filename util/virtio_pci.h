@@ -20,4 +20,7 @@ typedef struct {
 LONG virtio_pci_find(UWORD type, UWORD index, VIRTIO_PCI_DEVICE *device);
 LONG virtio_pci_read_common_word(const VIRTIO_PCI_DEVICE *device, ULONG offset, UWORD *value);
 
+struct virtio_dev;
+BOOL virtio_pci_open(UWORD type, UWORD index, struct virtio_dev *dev);
+
 #endif

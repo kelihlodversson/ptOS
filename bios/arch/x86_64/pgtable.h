@@ -62,6 +62,9 @@
  */
 UQUAD x86_64_build_page_tables(UQUAD phys_base, UQUAD span, UQUAD *out_aligned_base);
 
+/* Translate a contiguous range in the resident higher-half kernel image. */
+BOOL x86_64_kernel_image_phys(const void *buf, ULONG length, UQUAD *phys);
+
 /*
  * Translates a low (identity-mapped) address -- one inside the window the
  * most recent x86_64_build_page_tables() call was told to map -- to its
