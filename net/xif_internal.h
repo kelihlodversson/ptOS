@@ -5,5 +5,6 @@
 
 /* Accept only a frame that has passed the Ethernet checks. Always consumes buf. */
 LONG xif_enqueue_frame(struct netif *nif, BUF *buf, unsigned payload_length);
+LONG xif_transmit_frame(ULONG id, BUF *buf, unsigned payload_length);
 
 #endif

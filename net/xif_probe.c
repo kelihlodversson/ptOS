@@ -307,3 +307,94 @@ void xif_probe_ethernet(void)
     check_buffer_exhaustion();
     kprintf("native XIF Ethernet II framing and admission: PASS\r\n");
 }
+
+static struct netif adapter_device;
+static unsigned arp_replies;
+static const UBYTE arp_peer[] = {2, 0, 0, 0, 0, 2};
+
+static void check_arp_reply(struct netif *nif, const BUF *buf, const void *destination, UWORD type)
+{
+    const UBYTE *arp = (const UBYTE *)buf->dstart;
+
+    if (type != PKTYPE_ARP || buf->dend - buf->dstart < 28 || arp[6] != 0 || arp[7] != 2)
+        return;
+    CHECK(!memcmp(destination, arp_peer, sizeof(arp_peer)));
+    CHECK(!memcmp(arp + 8, nif->hwlocal.adr.bytes, PTOS_XIF_ETH_ADDR_SIZE));
+    CHECK(!memcmp(arp + 18, arp_peer, sizeof(arp_peer)) && arp[17] == 1 && arp[27] == 2);
+    CHECK(if_deregister(nif) == 0 && ptos_xif_id(nif));
+    arp_replies++;
+}
+
+static long _cdecl adapter_raw_output(struct netif *nif, BUF *buf)
+{
+    UWORD type;
+
+    CHECK(buf->dend - buf->dstart >= PTOS_XIF_ETH_HEADER_SIZE);
+    CHECK(!memcmp(buf->dstart + PTOS_XIF_ETH_ADDR_SIZE, nif->hwlocal.adr.bytes, PTOS_XIF_ETH_ADDR_SIZE));
+    type = (UWORD)eth_remove_hdr(buf);
+    CHECK(type);
+    check_arp_reply(nif, buf, buf->ethernet_header, type);
+    buf_deref(buf, BUF_NORMAL);
+    return E_OK;
+}
+
+static long _cdecl adapter_legacy_output(struct netif *nif, BUF *buf, const char *destination,
+                                         short length, short type)
+{
+    CHECK(length == PTOS_XIF_ETH_ADDR_SIZE && buf->ethernet_stripped);
+    check_arp_reply(nif, buf, destination, (UWORD)type);
+    buf_deref(buf, BUF_NORMAL);
+    return E_OK;
+}
+
+ULONG xif_probe_adapter_register(BOOL native_output)
+{
+    struct ptos_xif_extensions extensions = {
+        .version = PTOS_XIF_EXT_VERSION,
+        .size = sizeof(extensions),
+        .capabilities = PTOS_XIF_EXT_TX_FRAME,
+        .output_frame = adapter_raw_output,
+    };
+
+    adapter_device = ethernet;
+    adapter_device.rcv.maxqlen = 8;
+    arp_replies = 0;
+    if (native_output) {
+        extensions.version++;
+        CHECK(ptos_xif_register(&adapter_device, &extensions) == EINVAL);
+        extensions.version--;
+        CHECK(ptos_xif_register(&adapter_device, &extensions) == E_OK);
+    } else {
+        adapter_device.output = adapter_legacy_output;
+        CHECK(if_register(&adapter_device) == E_OK);
+    }
+    CHECK(ptos_xif_set_carrier(&adapter_device, TRUE));
+    return ptos_xif_id(&adapter_device);
+}
+
+void xif_probe_adapter_input(const void *frame, unsigned length, BOOL legacy)
+{
+    BUF *buf = buf_alloc(length, 0, BUF_ATOMIC);
+
+    CHECK(buf);
+    memcpy(buf->dstart, frame, length);
+    buf->dend += length;
+    if (legacy) {
+        short type = eth_remove_hdr(buf);
+
+        CHECK(type && if_input(&adapter_device, buf, 0, type) == E_OK);
+    } else {
+        CHECK(ptos_xif_input_frame(&adapter_device, buf) == E_OK);
+    }
+}
+
+unsigned xif_probe_adapter_replies(void)
+{
+    return arp_replies;
+}
+
+void xif_probe_adapter_retire(void)
+{
+    CHECK(if_deregister(&adapter_device) == 1);
+    check_buffer_exhaustion();
+}

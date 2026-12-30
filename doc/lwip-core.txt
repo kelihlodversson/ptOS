@@ -105,9 +105,36 @@ Both receive paths check BUF bounds and registered MTU, consume the input
 reference on error, and place accepted frames in the same IRQ-safe
 receive queue. ptos_xif_recv transfers a reference by active XIF ID.
 Deregistration drains pending frames, and stale IDs cannot receive from
-another interface. The probe tests the queue boundary with synthetic
-frames. The lwIP Ethernet adapter and driver transmit callbacks follow
-in the next integration stage.
+another interface. A synthetic frame probe tests the queue boundary.
+
+XIF protocol adapter
+--------------------
+
+The protocol worker attaches a private lwIP netif to an active XIF ID.
+This projection uses the registered MTU, Ethernet address and carrier
+state. The XIF registry retains driver objects and callbacks. The worker
+mirrors physical carrier independently of the netif administrative state
+and removes the projection when the XIF ID retires.
+
+The worker rotates among attached interfaces and drains at most four
+received frames per pass. It copies each frame into a bounded lwIP pool
+pbuf and releases the XIF BUF before invoking ethernet_input. It drops
+the frame if the netif is down or the pbuf pool is exhausted. Driver IRQs
+admit frames through XIF without calling lwIP.
+
+For transmission the worker copies lwIP's pbuf chain into one bounded XIF
+BUF. A size- and version-checked registration extension can supply a
+raw-frame output callback. The legacy output callback receives the payload,
+destination address length and EtherType. Each callback consumes the BUF
+even when it reports an error. XIF calls drivers with the registry lock
+released and defers deregistration while an output callback is running.
+
+The isolated regression profile attaches synthetic devices only. It feeds
+the real lwIP handlers Ethernet ARP requests and checksum-validated IPv6
+UDP datagrams through both native and legacy XIF entry points, captures
+the ARP replies and verifies projection and buffer retirement. External
+devices and authorized address configuration require the later production
+network profile and its entropy readiness policy.
 
 Execution
 ---------
