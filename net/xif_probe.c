@@ -196,3 +196,114 @@ void xif_probe_buffers(void)
     check_buffer_exhaustion();
     kprintf("native XIF packet buffers and queue ownership: PASS\r\n");
 }
+
+/* IPv6 multicast Ethernet header, IPv6 header and Ethernet padding. */
+static const UBYTE incoming[60] = {
+    0x33, 0x33, 0, 0, 0, 1, 2, 0, 0, 0, 0, 2, 0x86, 0xdd,
+    0x60, 0, 0, 0, 0, 0, 59, 64, 0xfe, 0x80,
+    [37] = 2, [38] = 0xff, [39] = 2, [53] = 1,
+};
+
+static BUF *make_frame(void)
+{
+    BUF *buf = buf_alloc(sizeof(incoming) + 1, 0, BUF_ATOMIC);
+
+    CHECK(buf);
+    /* A native driver can supply an unaligned wire header. */
+    buf->dstart++;
+    memcpy(buf->dstart, incoming, sizeof(incoming));
+    buf->dend = buf->dstart + sizeof(incoming);
+    return buf;
+}
+
+static void check_received_frame(BUF *buf)
+{
+    CHECK(buf && !buf->ethernet_stripped);
+    CHECK(buf->dend - buf->dstart == sizeof(incoming));
+    CHECK(!memcmp(buf->dstart, incoming, sizeof(incoming)));
+    buf_deref(buf, BUF_NORMAL);
+}
+
+static void check_header_build(struct netif *nif)
+{
+    BUF *buf = buf_alloc(1, 0, BUF_NORMAL);
+
+    CHECK(buf);
+    *buf->dend++ = 'A';
+    buf = eth_build_hdr(buf, nif, (const char *)incoming, (short)PKTYPE_IPV6);
+    CHECK(buf && buf->dend - buf->dstart == PTOS_XIF_ETH_HEADER_SIZE + 1);
+    CHECK(!memcmp(buf->dstart, incoming, PTOS_XIF_ETH_ADDR_SIZE));
+    CHECK(!memcmp(buf->dstart + PTOS_XIF_ETH_ADDR_SIZE, nif->hwlocal.adr.bytes, PTOS_XIF_ETH_ADDR_SIZE));
+    CHECK((UBYTE)buf->dstart[12] == 0x86 && (UBYTE)buf->dstart[13] == 0xdd && buf->dstart[14] == 'A');
+    CHECK((UWORD)eth_remove_hdr(buf) == PKTYPE_IPV6 && *buf->dstart == 'A');
+    buf_ref(buf);
+    CHECK(!eth_build_hdr(buf, nif, (const char *)incoming, 1500) && buf->links == 1);
+    buf_deref(buf, BUF_NORMAL);
+}
+
+static void check_frame_drop(struct netif *nif, LONG error, BUF *buf)
+{
+    buf_ref(buf);
+    CHECK(ptos_xif_input_frame(nif, buf) == error && buf->links == 1);
+    buf_deref(buf, BUF_NORMAL);
+}
+
+void xif_probe_ethernet(void)
+{
+    struct netif nif = ethernet;
+    BUF *buf, *clone;
+    ULONG id;
+    short type;
+    uintptr_t irq;
+
+    nif.mtu = 1280;
+    nif.rcv.maxqlen = 1;
+    CHECK(if_register(&nif) == E_OK && (id = ptos_xif_id(&nif)) != 0);
+    check_header_build(&nif);
+    CHECK(!ptos_xif_recv(id));
+
+    buf = make_frame();
+    irq = kowner_irq_save();
+    CHECK(ptos_xif_input_frame(&nif, buf) == E_OK);
+    kowner_irq_restore(irq);
+    check_frame_drop(&nif, ENSMEM, make_frame());
+    check_received_frame(ptos_xif_recv(id));
+
+    buf = make_frame();
+    type = eth_remove_hdr(buf);
+    CHECK((UWORD)type == PKTYPE_IPV6 && buf->dend - buf->dstart == sizeof(incoming) - PTOS_XIF_ETH_HEADER_SIZE);
+    clone = buf_clone(buf, BUF_ATOMIC);
+    CHECK(clone);
+    buf_deref(buf, BUF_ATOMIC);
+    clone = buf_reserve(clone, 24, BUF_RESERVE_START);
+    CHECK(clone && BUF_LEAD_SPACE(clone) >= 24);
+    irq = kowner_irq_save();
+    CHECK(if_input(&nif, clone, 0, type) == E_OK);
+    kowner_irq_restore(irq);
+    check_received_frame(ptos_xif_recv(id));
+
+    buf = make_frame();
+    CHECK((UWORD)eth_remove_hdr(buf) == PKTYPE_IPV6);
+    buf_ref(buf);
+    CHECK(if_input(&nif, buf, 0, PKTYPE_IP) == EINVAL && buf->links == 1);
+    check_frame_drop(&nif, EINVAL, buf);
+    buf = make_frame();
+    buf->dend = buf->dstart + PTOS_XIF_ETH_HEADER_SIZE - 1;
+    CHECK(eth_remove_hdr(buf) == 0 && !buf->ethernet_stripped);
+    check_frame_drop(&nif, EINVAL, buf);
+    buf = make_frame();
+    buf->dstart[12] = 0;
+    check_frame_drop(&nif, EOPNOTSUPP, buf);
+    buf = buf_alloc(nif.mtu + PTOS_XIF_ETH_HEADER_SIZE + 1, 0, BUF_ATOMIC);
+    CHECK(buf);
+    memcpy(buf->dstart, incoming, PTOS_XIF_ETH_HEADER_SIZE);
+    buf->dend = buf->dstart + nif.mtu + PTOS_XIF_ETH_HEADER_SIZE + 1;
+    check_frame_drop(&nif, EMSGSIZE, buf);
+
+    CHECK(!ptos_xif_recv(id));
+    CHECK(ptos_xif_input_frame(&nif, make_frame()) == E_OK);
+    CHECK(if_deregister(&nif) == 1 && !ptos_xif_recv(id));
+    check_frame_drop(&nif, EUNDEV, make_frame());
+    check_buffer_exhaustion();
+    kprintf("native XIF Ethernet II framing and admission: PASS\r\n");
+}

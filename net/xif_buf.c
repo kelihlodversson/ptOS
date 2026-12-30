@@ -59,6 +59,9 @@ static BUF *copy_buffer(const BUF *source, unsigned long capacity, unsigned long
         memcpy(buf->dstart, source->dstart, used);
         buf->dend += used;
         buf->info = source->info;
+        buf->ethernet_stripped = source->ethernet_stripped;
+        if (buf->ethernet_stripped)
+            memcpy(buf->ethernet_header, source->ethernet_header, sizeof(buf->ethernet_header));
     }
     return buf;
 }

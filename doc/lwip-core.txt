@@ -50,10 +50,10 @@ registration object and quiesces its IRQ source before deregistering.
 
 This registry runs in the isolated native network profile. The profile
 checks capacity, duplicate and malformed registrations, carrier updates,
-deregistration and stale IDs with synthetic Ethernet devices. Ethernet
-packet I/O, driver services, administrative state, IP address configuration
-and scoped address resolution are subsequent XIF integration work. The
-private lwIP loopback continues to provide the protocol test fixture.
+deregistration and stale IDs with synthetic Ethernet devices. Driver
+services, administrative state, IP address configuration and scoped
+address resolution are subsequent XIF integration work. The private
+lwIP loopback continues to provide the protocol test fixture.
 
 Native XIF packet storage
 -------------------------
@@ -80,9 +80,34 @@ submitted reference, including on a full queue or a duplicate queue entry.
 One buffer can be linked into one queue at a time. Dequeue transfers the
 queue's reference to its caller. The two classes preserve FIFO order within
 each class and share service in the FreeMiNT round robin. When a quiesced
-driver deregisters, both queues release their references. Ethernet framing
-and the exchange between XIF buffers and the protocol worker follow in the
-next integration stage.
+driver deregisters, both queues release their references.
+
+Native XIF Ethernet framing
+---------------------------
+
+Native drivers submit an Ethernet II frame without FCS through
+ptos_xif_input_frame. Legacy-style drivers can use eth_build_hdr to
+prepend an Ethernet II header with the interface's source address and
+the supplied destination and EtherType. This helper consumes a buffer
+on failure. eth_remove_hdr advances the payload cursor and saves the
+exact wire header. It returns zero for invalid or unsupported framing.
+Header removal leaves padding in place. BUF cloning and reservation carry
+the saved header even when they relocate the payload.
+
+if_input consumes a stripped buffer and restores its saved Ethernet
+header. Its type argument must match the saved EtherType. It preserves
+the source and destination, including multicast and broadcast addresses.
+The legacy delay argument is accepted and queue admission is immediate.
+This profile expects a buffer for each submission. IEEE 802.3 length
+framing and bare payloads without a saved header return errors.
+
+Both receive paths check BUF bounds and registered MTU, consume the input
+reference on error, and place accepted frames in the same IRQ-safe
+receive queue. ptos_xif_recv transfers a reference by active XIF ID.
+Deregistration drains pending frames, and stale IDs cannot receive from
+another interface. The probe tests the queue boundary with synthetic
+frames. The lwIP Ethernet adapter and driver transmit callbacks follow
+in the next integration stage.
 
 Execution
 ---------
