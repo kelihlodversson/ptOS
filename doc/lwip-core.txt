@@ -50,10 +50,9 @@ registration object and quiesces its IRQ source before deregistering.
 
 This registry runs in the isolated native network profile. The profile
 checks capacity, duplicate and malformed registrations, carrier updates,
-deregistration and stale IDs with synthetic Ethernet devices. Driver
-services, administrative state, IP address configuration and scoped
-address resolution are subsequent XIF integration work. The private
-lwIP loopback continues to provide the protocol test fixture.
+deregistration and stale IDs with synthetic Ethernet devices. The IP
+worker owns administrative state and address configuration. The private
+lwIP loopback provides the socket protocol test fixture.
 
 Native XIF packet storage
 -------------------------
