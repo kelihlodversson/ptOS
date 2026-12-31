@@ -57,6 +57,55 @@ static void check_buffer_ioctl(long fd, short command, long expected)
     CHECK(Fcntl(fd, (long)&bytes, command) == 0 && bytes == expected);
 }
 
+static void check_bind_privilege(int family, int type)
+{
+    union {
+        PTOS_SOCKADDR_IN v4;
+        PTOS_SOCKADDR_IN6 v6;
+        struct sockaddr address;
+    } local = {.v4 = loopback};
+    socklen_t length = sizeof(local.v4), reported_length;
+    UBYTE *port = local.v4.port;
+    long fd = socket(family, type, 0), ephemeral = socket(family, type, 0);
+
+    if (family == PTOS_AF_INET6) {
+        local.v6 = loopback6;
+        length = sizeof(local.v6);
+        port = local.v6.port;
+    }
+    CHECK(fd >= 0 && fd <= INT16_MAX && ephemeral >= 0);
+    if (fd < 0 || fd > INT16_MAX || ephemeral < 0) {
+        close_fd(ephemeral);
+        close_fd(fd);
+        return;
+    }
+    CHECK(Pseteuid(123) == 123 && Pgetuid() == 0 && Pgeteuid() == 123);
+    port[1] = 1;
+    CHECK(bind(fd, &local.address, length) == -1 && errno == EACCES);
+    port[0] = 3;
+    port[1] = 255;
+    CHECK(trap_1_wwll(GEMDOS_FBIND, (short)fd, (long)(uintptr_t)&local, (long)length) == GEMDOS_ACCESS_DENIED);
+    port[0] = 4;
+    port[1] = 0;
+    CHECK(bind(fd, &local.address, length) == 0);
+    port[0] = 0;
+    CHECK(bind(ephemeral, &local.address, length) == 0);
+    reported_length = length;
+    CHECK(getsockname(ephemeral, &local.address, &reported_length) == 0 && reported_length == length && port[0] >= 4);
+    CHECK(Pseteuid(0) == 0 && Pgeteuid() == 0);
+    close_fd(ephemeral);
+    close_fd(fd);
+
+    fd = socket(family, type, 0);
+    CHECK(fd >= 0);
+    if (fd >= 0) {
+        port[0] = 3;
+        port[1] = 255;
+        CHECK(bind(fd, &local.address, length) == 0);
+        close_fd(fd);
+    }
+}
+
 static void check_reuse(int type)
 {
     PTOS_SOCKADDR_IN6 any = {.family = PTOS_AF_INET6}, exact = loopback6;
@@ -336,6 +385,12 @@ done:
 
 void test_ip_socket_options(void)
 {
+    ptest_begin("IP privileged bind policy");
+    check_bind_privilege(PTOS_AF_INET, SOCK_DGRAM);
+    check_bind_privilege(PTOS_AF_INET, SOCK_STREAM);
+    check_bind_privilege(PTOS_AF_INET6, SOCK_DGRAM);
+    check_bind_privilege(PTOS_AF_INET6, SOCK_STREAM);
+    ptest_pass();
     ptest_begin("UDP socket options");
     check_reuse(SOCK_DGRAM);
     udp_buffers();

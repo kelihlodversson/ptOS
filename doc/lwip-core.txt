@@ -448,6 +448,11 @@ EAFNOSUPPORT.
 IP socket options
 -----------------
 
+Explicit TCP and UDP binds to ports 1–1023 require a live PROCESS with
+effective UID zero. Other callers receive EACCES. Port zero requests an
+ephemeral port, and ports 1024 and above are available to ordinary callers.
+The legacy and native trap paths enforce the same policy for both families.
+
 TCP and UDP support SO_REUSEADDR (2), SO_SNDBUF (7) and SO_RCVBUF (8) at
 SOL_SOCKET level. TCP also supports SO_KEEPALIVE (9) at SOL_SOCKET and
 TCP_NODELAY (1) at IPPROTO_TCP level 6. These options use a native LONG.

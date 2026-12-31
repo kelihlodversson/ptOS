@@ -1497,6 +1497,10 @@ if grep -qx '#define CONF_WITH_LWIP_LOOPBACK_TEST 1' "$top/obj/autoconf.h" &&
    ! grep -aqF 'native lwIP malformed frame disposal: PASS' "$suite_log"; then
     record "native lwIP malformed frames" FAIL "missing input validation and disposal receipt"
 fi
+if grep -qx '#define CONF_WITH_LWIP_LOOPBACK_TEST 1' "$top/obj/autoconf.h" &&
+   ! grep -aqF '  IP privileged bind policy... PASS' "$suite_log"; then
+    record "native IP privileged bind" FAIL "missing effective UID bind policy receipt"
+fi
 
 # -- the verdict ----------------------------------------------------------------
 

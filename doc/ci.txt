@@ -131,6 +131,9 @@ The dual-stack cases require IPv4-mapped TCP and UDP exchange, mapped
 endpoint names and the port sharing rules for IPV6_V6ONLY.
 The IP socket option cases verify reuse and listener conflicts, accepted
 TCP option inheritance, bounded UDP datagrams and TCP buffer backpressure.
+The isolated profiles require the privileged bind receipt. It covers
+legacy and native TCP and UDP binds on both families, effective UID with
+real UID zero, and unprivileged use of port zero and port 1024.
 Release presets leave the fixture disabled.
 
 The eager x32 run, ARM Pexec staging run and virt m68k descriptor run
