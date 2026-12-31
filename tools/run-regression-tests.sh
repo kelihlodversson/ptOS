@@ -758,7 +758,6 @@ done
 suite_log=$log
 finish_cuis_input
 finish_ip_peer
-check_ip_socket_lifetime
 
 if [ "${machine#raspi}" = "$machine" ] && grep -aq 'All tests passed\.' "$suite_log" && ! grep -aq 'FAIL' "$suite_log"; then
     if [ "$machine" = pc-x86_64 ] && [ "$autorun" = true ]; then
@@ -1477,6 +1476,8 @@ if [ "$native_ip" = true ]; then
         record "unseeded native IP admission" FAIL "IP socket operations must stay unavailable"
     fi
 fi
+
+check_ip_socket_lifetime
 
 # -- the verdict ----------------------------------------------------------------
 

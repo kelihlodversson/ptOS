@@ -149,7 +149,7 @@ static void descriptor_lifetime(unsigned family, int type)
     const char *role = type == SOCK_STREAM ? "--ip-exec-tcp" : "--ip-exec-udp";
     long peer = -1, original = -1, duplicate = -1, replacement = -1, child, status, flags;
     POLLFD empty[] = {
-        {.fd = KEEP_FD, .events = POLLIN},
+        {.fd = EXEC_FD, .events = POLLIN},
         {.fd = FORK_FD, .events = POLLIN},
     };
     LOOPBACK address, udp_name;
@@ -254,15 +254,29 @@ static void descriptor_lifetime(unsigned family, int type)
     replacement = socket(family, type, 0);
     CHECK(replacement >= 0);
     if (replacement >= 0) {
-        if (type == SOCK_DGRAM)
-            CHECK(bind(replacement, &udp_name.generic, udp_length) == 0);
-        CHECK(Fforce(KEEP_FD, replacement) == 0);
-        CHECK(Fforce(FORK_FD, replacement) == 0);
-        flags = Fcntl(KEEP_FD, 0, F_GETFL);
+        if (type == SOCK_DGRAM && bind(replacement, &udp_name.generic, udp_length)) {
+            ptest_assert_msg(0, "the released UDP endpoint could not be rebound");
+            goto done;
+        }
+        if (Fforce(EXEC_FD, replacement) || Fforce(FORK_FD, replacement)) {
+            ptest_assert_msg(0, "the fresh socket could not reuse the flagged descriptors");
+            goto done;
+        }
+        CHECK(Fcntl(EXEC_FD, 0, F_GETFD) == 0 && Fcntl(FORK_FD, 0, F_GETFD) == 0);
+        flags = Fcntl(EXEC_FD, 0, F_GETFL);
         CHECK(flags >= 0 && !(flags & O_NONBLOCK));
         length = sizeof(address);
-        CHECK(getpeername(KEEP_FD, &address.generic, &length) == -1 && errno == ENOTCONN);
+        CHECK(getpeername(EXEC_FD, &address.generic, &length) == -1 && errno == ENOTCONN);
         CHECK(Fpoll_time64(empty, sizeof(empty) / sizeof(empty[0]), 0) == 0);
+        if (type == SOCK_DGRAM) {
+            char value;
+
+            CHECK(send(peer, "N", 1, MSG_NOSIGNAL | MSG_DONTWAIT) == 1);
+            CHECK(Fpoll_time64(empty, sizeof(empty) / sizeof(empty[0]), WAIT_MS) == 2 &&
+                  empty[0].revents == POLLIN && empty[1].revents == POLLIN);
+            CHECK(recv(FORK_FD, &value, 1, MSG_DONTWAIT) == 1 && value == 'N');
+            CHECK(Fpoll_time64(empty, sizeof(empty) / sizeof(empty[0]), 0) == 0);
+        }
     }
 done:
     close(KEEP_FD);
