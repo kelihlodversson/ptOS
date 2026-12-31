@@ -1,4 +1,4 @@
-/* XFS descriptions for isolated TCP streams. GPL version 2 or later. */
+/* XFS descriptions for native TCP streams. GPL version 2 or later. */
 #include "emutos.h"
 #include "bdosstub.h"
 #include "fpipe.h"
@@ -7,6 +7,7 @@
 #include "ip_socket.h"
 #include "ksched.h"
 #include "ksched_sequence.h"
+#include "lwip_core.h"
 #include "ksignal.h"
 #include "lwip_stream.h"
 #include "string.h"
@@ -35,7 +36,7 @@ static BOOL stream_ready(void *argument)
     const TCP_WAIT *wait = argument;
     const LWIP_STREAM_STATUS *status = lwip_stream_status(wait->file->stream);
 
-    if (fd_invalid(wait->endpoint) || (wait->file->file.fp.flags & GEMDOS_O_NDELAY))
+    if (lwip_core_status() != E_OK || fd_invalid(wait->endpoint) || (wait->file->file.fp.flags & GEMDOS_O_NDELAY))
         return TRUE;
     switch (wait->op) {
     case TCP_RECEIVE: return status->readable || status->eof || status->state != STREAM_CONNECTED;
@@ -58,6 +59,8 @@ static LONG wait_stream(TCP_FILE *file, const SOCKET_ENDPOINT *endpoint, TCP_WAI
             return EACCDN;
         if (fd_invalid(endpoint))
             return EIHNDL;
+        if (lwip_core_status() != E_OK)
+            return EACCDN;
         if (stream_ready(&wait))
             return E_OK;
         if ((flags & PTOS_MSG_DONTWAIT) || !ip_socket_can_wait())
@@ -206,6 +209,8 @@ static long _cdecl tcp_ready(const FILEPTR *fp, UWORD events)
     const LWIP_STREAM_STATUS *status = lwip_stream_status(((const TCP_FILE *)fp)->stream);
     UWORD ready = 0;
 
+    if (lwip_core_status() != E_OK)
+        return FS_READY_ERROR | FS_READY_HANGUP;
     if (status->readable || status->eof || status->pending)
         ready |= events & FS_READY_READ;
     if (status->writable || status->write_closed || status->state == STREAM_FAILED)

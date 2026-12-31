@@ -1,4 +1,4 @@
-/* XFS descriptions for the isolated UDP engine. GPL version 2 or later. */
+/* XFS descriptions for native UDP sockets. GPL version 2 or later. */
 #include "emutos.h"
 #include "bdosstub.h"
 #include "fpipe.h"
@@ -7,6 +7,7 @@
 #include "ip_socket.h"
 #include "ksched.h"
 #include "ksched_sequence.h"
+#include "lwip_core.h"
 #include "lwip_udp.h"
 #include "socket_dispatch.h"
 #include "string.h"
@@ -32,7 +33,7 @@ static BOOL receive_ready(void *argument)
 {
     const UDP_WAIT *wait = argument;
 
-    return fd_invalid(wait->endpoint) || lwip_udp_peek(wait->file->udp) ||
+    return lwip_core_status() != E_OK || fd_invalid(wait->endpoint) || lwip_udp_peek(wait->file->udp) ||
         (wait->file->file.fp.flags & GEMDOS_O_NDELAY);
 }
 
@@ -48,6 +49,8 @@ static LONG receive_wait(UDP_WAIT *wait, ULONG flags)
             return EACCDN;
         if (fd_invalid(wait->endpoint))
             return EIHNDL;
+        if (lwip_core_status() != E_OK)
+            return EACCDN;
         if (lwip_udp_peek(wait->file->udp))
             return E_OK;
         if ((flags & PTOS_MSG_DONTWAIT) || (wait->file->file.fp.flags & GEMDOS_O_NDELAY) ||
@@ -159,6 +162,8 @@ static long _cdecl udp_ready(const FILEPTR *fp, UWORD events)
     const UDP_FILE *file = (const UDP_FILE *)fp;
     UWORD ready = FS_READY_WRITE;
 
+    if (lwip_core_status() != E_OK)
+        return FS_READY_ERROR | FS_READY_HANGUP;
     if (lwip_udp_peek(file->udp))
         ready |= FS_READY_READ;
     return ready & events;

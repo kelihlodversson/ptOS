@@ -51,6 +51,10 @@ if [ "${LWIP_CORE_TEST:-0}" = 1 ] &&
     echo "$0: LWIP_CORE_TEST=1 requires CONF_WITH_LWIP_LOOPBACK_TEST in the built kernel." >&2
     exit 1
 fi
+native_ip=false
+if grep -qx '#define CONF_WITH_NATIVE_IP 1' "$top/obj/autoconf.h"; then
+    native_ip=true
+fi
 virtio_entropy=false
 if grep -qx '#define CONF_WITH_TRUSTED_VIRTIO_RNG 1' "$top/obj/autoconf.h"; then
     virtio_entropy=true
@@ -229,6 +233,11 @@ for character in sys.argv[1] + "\r":
 # EmuCON prompt on C:, or to the desktop's INF autorun.
 start_vm() {
     label=$1
+    suite_network=false
+    case $label in
+        suite) suite_network=true ;;
+        cuis | sysfont) suite_network=$native_ip ;;
+    esac
     stop_vm
     log=$work/$label.log
     echo "$log" >>"$logs"
@@ -340,9 +349,15 @@ c.save(sys.argv[1])' "$disk/GEMSYS/FONTS/LIBSANS.TTC" \
             set -- qemu-system-m68k -M virt -cpu m68040 -m 128 \
                 -kernel "$top/virt-m68k.elf"
         fi
-        if [ "$label" = suite ] && [ "$virtio_entropy" = true ]; then
+        if [ "$suite_network" = true ] && [ "$virtio_entropy" = true ]; then
             set -- "$@" -object rng-random,id=trusted-entropy,filename=/dev/urandom \
                 -device virtio-rng-device,rng=trusted-entropy,max-bytes=16,period=10
+        fi
+        if [ "$native_ip" = true ] && { [ "$suite_network" = true ] || [ "$label" = coldboot ]; }; then
+            set -- "$@" -netdev hubport,id=production,hubid=1 \
+                -device virtio-net-device,netdev=production,mac=52:54:00:12:24:01 \
+                -netdev hubport,id=production-other,hubid=2 \
+                -device virtio-net-device,netdev=production-other,mac=52:54:00:12:24:02
         fi
         if [ "$label" = suite ] &&
            grep -qx '#define CONF_WITH_VIRTIO 1' "$top/obj/autoconf.h" &&
@@ -441,9 +456,15 @@ c.save(sys.argv[1])' "$disk/GEMSYS/FONTS/LIBSANS.TTC" \
         fi
         rm -f "$work/mon.sock"
         set -- qemu-system-x86_64 -machine pc -m 256 -cpu qemu64,+pdpe1gb
-        if [ "$label" = suite ] && [ "$virtio_entropy" = true ]; then
+        if [ "$suite_network" = true ] && [ "$virtio_entropy" = true ]; then
             set -- "$@" -object rng-random,id=trusted-entropy,filename=/dev/urandom \
                 -device virtio-rng-pci,disable-legacy=on,addr=04,rng=trusted-entropy,max-bytes=16,period=10
+        fi
+        if [ "$native_ip" = true ] && { [ "$suite_network" = true ] || [ "$label" = coldboot ]; }; then
+            set -- "$@" -netdev hubport,id=production,hubid=1 \
+                -device virtio-net-pci,disable-legacy=on,netdev=production,mac=52:54:00:12:24:01,addr=09,romfile= \
+                -netdev hubport,id=production-other,hubid=2 \
+                -device virtio-net-pci,disable-legacy=on,netdev=production-other,mac=52:54:00:12:24:02,addr=0a,romfile=
         fi
         if [ "$label" = suite ] &&
            grep -qx '#define CONF_WITH_PCI_PC 1' "$top/obj/autoconf.h" &&
@@ -1367,6 +1388,21 @@ if [ "$virtio_entropy" = true ]; then
         record "native virtio entropy absent device" PASS
     else
         record "native virtio entropy absent device" FAIL "cold boot without the device did not stay unseeded"
+    fi
+fi
+
+if [ "$native_ip" = true ]; then
+    if grep -aqF 'native IP core: online with 2 virtio Ethernet interfaces' "$suite_log" &&
+       grep -aqF 'native IP interface admission... PASS' "$suite_log"; then
+        record "seeded native IP admission" PASS
+    else
+        record "seeded native IP admission" FAIL "the kernel or user-space interface receipt is missing"
+    fi
+    if grep -aqF 'native IP without trusted entropy: PASS' "$work/coldboot.log" &&
+       ! grep -aqF 'native IP core: online' "$work/coldboot.log"; then
+        record "unseeded native IP admission" PASS
+    else
+        record "unseeded native IP admission" FAIL "IP socket operations must stay unavailable"
     fi
 fi
 

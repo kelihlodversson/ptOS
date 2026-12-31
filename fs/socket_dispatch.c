@@ -9,7 +9,7 @@
 #include "string.h"
 
 extern const SOCKET_BACKEND unix_socket_backend;
-#if CONF_WITH_LWIP_LOOPBACK_TEST
+#if CONF_WITH_LWIP
 extern const SOCKET_BACKEND inet_socket_backend;
 extern const SOCKET_BACKEND inet6_socket_backend;
 extern const SOCKET_BACKEND inet_tcp_socket_backend;
@@ -20,7 +20,7 @@ extern const SOCKET_BACKEND inet6_tcp_socket_backend;
  * operations on open sockets select by the trusted XFS device driver. */
 static const SOCKET_BACKEND *const socket_backends[] = {
     &unix_socket_backend,
-#if CONF_WITH_LWIP_LOOPBACK_TEST
+#if CONF_WITH_LWIP
     &inet_socket_backend, &inet6_socket_backend,
     &inet_tcp_socket_backend, &inet6_tcp_socket_backend,
 #endif

@@ -4,6 +4,8 @@
 #include "lwip_core.h"
 #include "lwip/nd6.h"
 #include "lwip/netif.h"
+#include "lwip/prot/ip4.h"
+#include "lwip/prot/ip6.h"
 #include "lwip/stats.h"
 #include "lwip/tcp.h"
 #include "ptos_xif_core.h"
@@ -195,6 +197,47 @@ static void check_tcp_isolation(BOOL legacy)
     CHECK(tcp_close(listener) == ERR_OK);
 }
 
+static void check_loopback_frame(const UBYTE *frame, unsigned length, BOOL legacy)
+{
+    STAT_COUNTER ipv4_received = lwip_stats.ip.recv;
+    STAT_COUNTER ipv6_received = lwip_stats.ip6.recv;
+
+    xif_probe_adapter_input(frame, length, legacy);
+    CHECK(!lwip_xif_run());
+    CHECK(lwip_stats.ip.recv == ipv4_received && lwip_stats.ip6.recv == ipv6_received);
+}
+
+static void check_wire_loopback_admission(BOOL legacy)
+{
+    static const UBYTE ip4_frame[] = {
+        2, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 2, 0x08, 0x00,
+        0x45, 0, 0, 28, 0, 0, 0, 0, 64, 17, 0xf6, 0xcd,
+        192, 0, 2, 2, 192, 0, 2, 1, 0xa0, 0x28, 0xa0, 0x29, 0, 8, 0, 0,
+    };
+    static const UBYTE loop4[4] = {127, 0, 0, 1};
+    static const UBYTE loop6[16] = {[15] = 1};
+    UBYTE frame4[sizeof(ip4_frame)];
+    UBYTE frame6[sizeof(ipv6_udp)];
+
+    /* Only the Ethernet admission filter may consume these frames before
+     * the IP layer counts them. The remaining header checks run later. */
+    memcpy(frame4, ip4_frame, sizeof(frame4));
+    memcpy(frame4 + PTOS_XIF_ETH_HEADER_SIZE + offsetof(struct ip_hdr, src), loop4, sizeof(loop4));
+    check_loopback_frame(frame4, sizeof(frame4), legacy);
+
+    memcpy(frame4, ip4_frame, sizeof(frame4));
+    memcpy(frame4 + PTOS_XIF_ETH_HEADER_SIZE + offsetof(struct ip_hdr, dest), loop4, sizeof(loop4));
+    check_loopback_frame(frame4, sizeof(frame4), legacy);
+
+    memcpy(frame6, ipv6_udp, sizeof(frame6));
+    memcpy(frame6 + PTOS_XIF_ETH_HEADER_SIZE + offsetof(struct ip6_hdr, src), loop6, sizeof(loop6));
+    check_loopback_frame(frame6, sizeof(frame6), legacy);
+
+    memcpy(frame6, ipv6_udp, sizeof(frame6));
+    memcpy(frame6 + PTOS_XIF_ETH_HEADER_SIZE + offsetof(struct ip6_hdr, dest), loop6, sizeof(loop6));
+    check_loopback_frame(frame6, sizeof(frame6), legacy);
+}
+
 static void check_adapter(BOOL native_output)
 {
     ULONG id = xif_probe_adapter_register(native_output);
@@ -213,6 +256,7 @@ static void check_adapter(BOOL native_output)
     CHECK(!lwip_xif_run() && !received);
     udp_bind_netif(socket, netif);
     check_tcp_isolation(!native_output);
+    check_wire_loopback_admission(!native_output);
     xif_probe_adapter_input(arp_request, sizeof(arp_request), !native_output);
     xif_probe_adapter_input(ipv6_udp, sizeof(ipv6_udp), !native_output);
     CHECK(!lwip_xif_run() && received == 1 && xif_probe_adapter_replies() == 1);

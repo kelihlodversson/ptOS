@@ -460,22 +460,49 @@ across four datagram slots. Shrinking a buffer preserves data already
 queued. FIONWRITE reports available TCP send space or the UDP payload
 limit.
 
-SO_BROADCAST and SO_LINGER return ENOPROTOOPT in the loopback profile.
+SO_BROADCAST and SO_LINGER return ENOPROTOOPT. The native IP profile
+rejects IPv4 UDP broadcast sends with EINVAL, including mapped IPv6
+destinations. TCP accepts only unicast destinations.
 Scoped link-local addresses and interface configuration remain part of
 #1221.
 
 Admission and follow-up
 -----------------------
 
+CONF_WITH_NATIVE_IP enables the native IPv4 and IPv6 BSD socket worker
+on process address-space or pc-x86_64 kernels. It defaults off. AF_INET
+and AF_INET6 socket creation returns EAGAIN until the kernel CSPRNG
+is seeded. AF_UNIX and local boot are independent of that gate.
+On supported QEMU platforms, enable CONF_WITH_TRUSTED_VIRTIO_RNG and
+supply the trusted boot device as described in doc/kernel-randomness.txt.
+Trust requires a cold boot under the configured host RNG policy.
+
+After seeding, the scheduler initializes lwIP with real monotonic
+time and CSPRNG output, configures loopback and discovers modern
+virtio Ethernet. A discovered interface stays administratively down
+until configured through the existing privileged XIF Fcntl controls.
+The registry releases incoming frames while the interface is down and
+flushes its receive queue when it is brought down.
+This profile accepts configured IPv4 and IPv6 addresses, wildcard binds
+and nonlocal peers. Binding an unassigned address is denied. Scoped
+IPv6 endpoints require stable XIF IDs and are tracked by #1221.
+TCP uses a bounded 512-byte MSS, a 2048-byte receive window and a
+1024-byte send buffer, without window scaling, timestamps, SACK or
+out-of-order queuing. IP fragmentation and reassembly remain disabled.
+Packets for configured local addresses take precedence over
+overlapping subnet routes and use the same bounded software queue as
+private loopback. The sender can bind an address on a different local
+interface. Each packet retains the destination's stable XIF ID.
+Connections between private loopback and an assigned interface address
+stay on the software path. Ethernet rejects loopback addresses on the wire. Shutdown retries failed Ethernet
+resets once, clears the TCP ISN key and invalidates the CSPRNG. An
+unconfirmed reset halts the kernel with queue storage still reserved.
+
 CONF_WITH_LWIP_LOOPBACK_TEST defaults off and is selectable for virt ARM,
-virt m68k and the x86-64 kernel. The fixed random seed is part of this
-isolated test fixture. Its only interface and route are private loopback.
-Socket and XIF consumers will connect lwIP to the production startup and
-shutdown path. The production protocol RNG and external
-admission depend on the trusted kernel CSPRNG (#1226) and entropy provider.
-#1221 owns BSD socket and
-XFS integration. #1224 owns external-traffic qualification and security
-policy.
+virt m68k and the x86-64 kernel when native IP is disabled. It uses a
+fixed protocol seed for the isolated test and restricts user sockets
+to its private loopback route. Synthetic XIF probes exercise Ethernet
+separately. #1224 tracks external peer qualification.
 
 Validation
 ----------
@@ -486,6 +513,16 @@ virt-m68k-aspace, virt-m68k-aspace-fastcall or pc-x86_64. The standard
 native timer CI profiles use this switch and require the lwIP pass receipts
 in their existing run logs. Their main regression suite also exercises
 TCP and UDP through both GEMDOS descriptor widths for IPv4 and IPv6.
+
+NATIVE_IP_TEST=1 runs tools/ci-regression.sh with the production
+IP configuration and trusted virtio RNG on the same native platforms.
+The production pass checks seeded loopback TCP/UDP, the discovered
+Ethernet interface's down-to-configured transition, IPv6 DAD and
+the selected local addresses and own-address traffic on UDP sockets. The cold-boot
+VM has the same Ethernet device without the trusted RNG. It verifies
+that IPv4 and IPv6 socket creation still returns EAGAIN and that local
+sockets still work. The eager x32, ARM staging and m68k descriptor
+CI profiles reuse their existing boots for these checks.
 
 The port and upstream objects in the qualification build contribute
 approximately 97 KiB of code and read-only sections on ARM, 95 KiB on

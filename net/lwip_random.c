@@ -19,6 +19,14 @@ static uint8_t isn_key[BLAKE2S_HASH_BYTES];
 static ULONG key_epoch;
 static UQUAD previous_clock;
 
+#if CONF_WITH_NATIVE_IP
+void lwip_random_forget_isn(void)
+{
+    krandom_erase(isn_key, sizeof(isn_key));
+    key_epoch = 0;
+}
+#endif
+
 static void encode_endpoint(uint8_t *out, const ip_addr_t *address, u16_t port)
 {
     if (IP_IS_V6(address)) {
@@ -72,12 +80,17 @@ u32_t ptos_lwip_tcp_isn(const ip_addr_t *local, u16_t local_port,
     if (clock <= previous_clock)
         clock = previous_clock + 1;
     previous_clock = clock;
+#if CONF_WITH_LWIP_LOOPBACK_TEST
     if (!key_epoch) {
         /* This profile keeps application PCBs on the isolated loopback netif. */
         if (!ip_addr_isloopback(local) || !ip_addr_isloopback(remote))
             panic("TCP ISN requested outside isolated loopback before entropy readiness");
         return (u32_t)clock;
     }
+#else
+    if (!key_epoch)
+        panic("lwIP: TCP ISN requested before trusted entropy");
+#endif
     return (u32_t)clock + tuple_mask(isn_key, local, local_port, remote, remote_port);
 }
 
@@ -135,9 +148,11 @@ err_t lwip_tcp_bind_port(struct tcp_pcb *pcb, const ip_addr_t *ip, u16_t port)
 {
     if (port)
         return tcp_bind(pcb, ip, port);
+#if CONF_WITH_LWIP_LOOPBACK_TEST
     if (!krandom_ready())
         return pcb->netif_idx == netif_get_index(lwip_test_loopback()) ?
                tcp_bind(pcb, ip, 0) : ERR_RTE;
+#endif
     port = ephemeral_port(tcp_port_used);
     return port ? tcp_bind(pcb, ip, port) : ERR_BUF;
 }
@@ -146,13 +161,16 @@ err_t lwip_udp_bind_port(struct udp_pcb *pcb, const ip_addr_t *ip, u16_t port)
 {
     if (port)
         return udp_bind(pcb, ip, port);
+#if CONF_WITH_LWIP_LOOPBACK_TEST
     if (!krandom_ready())
         return pcb->netif_idx == netif_get_index(lwip_test_loopback()) ?
                udp_bind(pcb, ip, 0) : ERR_RTE;
+#endif
     port = ephemeral_port(udp_port_used);
     return port ? udp_bind(pcb, ip, port) : ERR_BUF;
 }
 
+#if CONF_WITH_LWIP_LOOPBACK_TEST
 void lwip_random_probe(void)
 {
     uint8_t key[BLAKE2S_HASH_BYTES];
@@ -212,3 +230,4 @@ void lwip_random_probe(void)
     if (secure)
         kprintf("native lwIP trusted transport randomness: PASS\r\n");
 }
+#endif
