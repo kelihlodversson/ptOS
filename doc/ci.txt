@@ -25,12 +25,12 @@ runner jobs. The overall target requires further consolidation.
 The native QEMU timer lane also runs executable replacement and PROCESS
 descriptor tests. On ARM virt and x32, it enables the same Fpoll provider
 fixture as the former descriptor jobs and runs the shared suite once per
-architecture. The eager x32 sub-run restores its previous test settings.
-On virt m68k, the standard timer run uses the staging configuration with
-image-policy, private-snapshot and Fpoll provider probes. A separately
-logged descriptor run retains the base configuration without those
-additions. Combining the m68k staging and
-standard timer profiles saves a full-suite boot.
+architecture. The eager x32 sub-run keeps fork enabled and disables
+demand paging and the fork test transports. On virt m68k, the standard
+timer run uses the staging configuration with image-policy,
+private-snapshot and Fpoll provider probes. A separately logged
+descriptor run omits the staging-specific probes. Combining the m68k
+staging and standard timer profiles saves a full-suite boot.
 ARM and x32 each retain a clean Pexec staging build with separate logs and
 effective configurations for the image-policy and private-snapshot probes.
 Moving the three staging profiles into the timer jobs removed three runner
@@ -59,7 +59,9 @@ deregistration and stable interface IDs across slot reuse. A separate XIF
 packet-buffer receipt covers buffer exhaustion, ownership and device queue
 teardown. The Ethernet receipt covers full frame and stripped-header receive,
 IPv6 EtherType and multicast addresses, length and MTU checks, queue overflow
-and deregistration. The rebuilt FreeMiNT dummyeth receipt requires
+and deregistration. The adapter probes reject IPv4 and IPv6 loopback sources
+and destinations before IP processing, through both receive entry points.
+The registry drains receive buffers when an interface is disabled. The rebuilt FreeMiNT dummyeth receipt requires
 local-unicast and broadcast loopback, queue saturation and ownership
 through deregistration and restart. The XIF lwIP adapter receipt requires
 IPv4 ARP responses
@@ -125,6 +127,23 @@ endpoint names and the port sharing rules for IPV6_V6ONLY.
 The IP socket option cases verify reuse and listener conflicts, accepted
 TCP option inheritance, bounded UDP datagrams and TCP buffer backpressure.
 Release presets leave the fixture disabled.
+
+The eager x32 run, ARM Pexec staging run and virt m68k descriptor run
+enable CONF_WITH_NATIVE_IP and CONF_WITH_TRUSTED_VIRTIO_RNG. These
+profiles use the existing runner jobs and regression boots. Each
+requires the trusted RNG's initial seed from two partial completions,
+startup with two modern virtio Ethernet interfaces, and the userspace
+interface admission receipt. The tests configure both interfaces with
+overlapping prefixes and exercise routed UDP source selection,
+same-host traffic and TCP between private loopback and assigned
+interface addresses. Any additional full-suite graphics boots in
+these profiles also receive the trusted RNG and both interfaces.
+The cold-boot check keeps the Ethernet devices present without the
+trusted RNG. The runner requires the unseeded admission receipt for
+AF_INET and AF_INET6 returning EAGAIN and for AF_UNIX still opening.
+It fails if the production IP worker reports going online in that
+boot. The three standard timer profiles keep the isolated loopback
+qualification described above.
 
 The native QEMU profiles also replace the separate pc-x86_64, virt ARM
 and stack-ABI virt m68k runs of the main regression suite. The retained
