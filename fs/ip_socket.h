@@ -2,10 +2,19 @@
 #ifndef PTOS_IP_SOCKET_H
 #define PTOS_IP_SOCKET_H
 
+#include "ip_interface_abi.h"
 #include "ip_socket_name.h"
+#include "ptos_xfs.h"
 #include "ip_socket_options.h"
 #include "socket_dispatch.h"
 
+static inline BOOL ip_socket_interface_ioctl(UWORD command)
+{
+    return command == PTOS_IP_IF_GET || command == PTOS_IP_IF_SET || command == PTOS_IP_IF_NEXT;
+}
+
+long _cdecl ip_socket_ioctl_spec(const FILEPTR *fp, UWORD command, XFS_IOCTL_SPEC *spec);
+LONG ip_socket_configure_interface(UWORD command, void *value, ULONG size);
 BOOL ip_socket_can_wait(void);
 ULONG ip_socket_address_size(ULONG family);
 LONG ip_socket_read_name(ULONG family, ULONG address, ULONG length, BOOL bind, IP_SOCKET_NAME *name);

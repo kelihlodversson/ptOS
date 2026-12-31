@@ -3,6 +3,9 @@
 #include "bdosstub.h"
 #include "gemerror.h"
 #include "ip_socket.h"
+#include "fpipe.h"
+#include "../net/lwip_commands.h"
+#include "../net/lwip_xif.h"
 #include "kheap.h"
 #include "ksched.h"
 #include "string.h"
@@ -21,6 +24,57 @@ BOOL ip_socket_can_wait(void)
         return FALSE;
 #endif
     return ksched_spawn_allowed() && ksched_exit_thread(run);
+}
+
+long _cdecl ip_socket_ioctl_spec(const FILEPTR *fp, UWORD command, XFS_IOCTL_SPEC *spec)
+{
+    UNUSED(fp);
+    if (ip_socket_interface_ioctl(command)) {
+        spec->kind = command == PTOS_IP_IF_SET ? XFS_IOCTL_IN : XFS_IOCTL_INOUT;
+        spec->size = sizeof(PTOS_IP_IF_CONFIG);
+        return E_OK;
+    }
+    switch (command) {
+    case GEMDOS_F_SETFL:
+        spec->kind = XFS_IOCTL_SCALAR;
+        spec->size = 0;
+        return E_OK;
+    case GEMDOS_FIONREAD:
+    case GEMDOS_FIONWRITE:
+    case GEMDOS_FIOEXCEPT:
+        spec->kind = XFS_IOCTL_OUT;
+        spec->size = sizeof(LONG);
+        return E_OK;
+    default:
+        return EINVFN;
+    }
+}
+
+struct interface_ioctl {
+    UWORD command;
+    PTOS_IP_IF_CONFIG *config; /* Kernel-owned XFS staging. */
+};
+
+static LONG interface_command(const LWIP_COMMAND_ARGS *args)
+{
+    const struct interface_ioctl *request = args->context;
+
+    return lwip_xif_configure(request->command, request->config);
+}
+
+LONG ip_socket_configure_interface(UWORD command, void *value, ULONG size)
+{
+    struct interface_ioctl request = {command, value};
+    KPROC_CREDENTIALS credentials;
+
+    if (size != sizeof(PTOS_IP_IF_CONFIG) || !value)
+        return EINVAL;
+    if (command == PTOS_IP_IF_SET &&
+        (!kproc_credentials(run, &credentials) || credentials.user.effective))
+        return EACCDN;
+    if (!ip_socket_can_wait())
+        return EACCDN;
+    return lwip_command_call(interface_command, &request);
 }
 
 ULONG ip_socket_address_size(ULONG family)

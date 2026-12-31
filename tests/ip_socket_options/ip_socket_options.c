@@ -7,12 +7,16 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include "../../include/ip_interface_abi.h"
 #include "../../include/socket_abi.h"
 #include "../../include/unix_socket_abi.h"
 
 #define CHECK(expr) ptest_assert_msg((expr), #expr)
 #define FIONREAD_COMMAND 0x4601
 #define FIONWRITE_COMMAND 0x4602
+#define GEMDOS_INVALID_ARG (-25L)
+#define GEMDOS_BAD_ADDRESS (-40L)
+#define GEMDOS_ACCESS_DENIED (-36L)
 
 static const PTOS_SOCKADDR_IN loopback = {.family = PTOS_AF_INET, .address = {127, 0, 0, 1}};
 static const PTOS_SOCKADDR_IN6 loopback6 = {.family = PTOS_AF_INET6, .address = {[15] = 1}};
@@ -202,6 +206,47 @@ done:
     close_fd(listener);
 }
 
+static void check_interface_configuration(void)
+{
+    long udp = socket(PTOS_AF_INET, SOCK_DGRAM, 0);
+    long tcp = socket(PTOS_AF_INET6, SOCK_STREAM, 0);
+    PTOS_IP_IF_CONFIG info = {.version = PTOS_IP_IF_VERSION, .size = sizeof(info)};
+    PTOS_IP_IF_CONFIG config = {
+        .version = PTOS_IP_IF_VERSION, .size = sizeof(config), .flags = PTOS_IP_IF_UP,
+        .ipv4 = {198, 51, 100, 1}, .mask = {255, 255, 255, 0},
+        .ipv6 = {0x20, 1, 0x0d, 0xb8, [15] = 2},
+    };
+
+    CHECK(udp >= 0 && tcp >= 0);
+    if (udp < 0 || tcp < 0)
+        goto done;
+    CHECK(Fcntl(tcp, 0x100, PTOS_IP_IF_NEXT) == GEMDOS_BAD_ADDRESS);
+    CHECK(Fcntl(udp, 0x100, PTOS_IP_IF_SET) == GEMDOS_BAD_ADDRESS);
+    CHECK(Fcntl(tcp, (long)&info, PTOS_IP_IF_NEXT) == 0);
+    CHECK(info.id && !strcmp(info.name, "cfg") && info.mtu == 1500 && !info.flags);
+    config.id = info.id;
+    config.size--;
+    CHECK(Fcntl(tcp, (long)&config, PTOS_IP_IF_SET) == GEMDOS_INVALID_ARG);
+    config.size++;
+    CHECK(Fcntl(tcp, (long)&config, PTOS_IP_IF_SET) == 0);
+    CHECK(Fcntl(udp, (long)&info, PTOS_IP_IF_GET) == 0 && info.flags == PTOS_IP_IF_UP);
+    CHECK(!memcmp(info.ipv4, config.ipv4, sizeof(info.ipv4)));
+    CHECK(!memcmp(info.ipv6, config.ipv6, sizeof(info.ipv6)));
+
+    CHECK(Pseteuid(123) == 123 && Pgetuid() == 0 && Pgeteuid() == 123);
+    config.ipv4[3] = 2;
+    CHECK(Fcntl(udp, (long)&config, PTOS_IP_IF_SET) == GEMDOS_ACCESS_DENIED);
+    CHECK(Fcntl(tcp, (long)&info, PTOS_IP_IF_GET) == 0 && info.ipv4[3] == 1);
+    CHECK(Pseteuid(0) == 0 && Pgeteuid() == 0);
+    config = (PTOS_IP_IF_CONFIG){.version = PTOS_IP_IF_VERSION, .size = sizeof(config), .id = info.id};
+    CHECK(Fcntl(udp, (long)&config, PTOS_IP_IF_SET) == 0);
+    CHECK(Fcntl(udp, (long)&info, PTOS_IP_IF_GET) == 0 && !info.flags && !info.ipv4[0] && !info.ipv6[0]);
+
+done:
+    close_fd(tcp);
+    close_fd(udp);
+}
+
 void test_ip_socket_options(void)
 {
     ptest_begin("UDP socket options");
@@ -211,5 +256,8 @@ void test_ip_socket_options(void)
     ptest_begin("TCP socket options");
     check_reuse(SOCK_STREAM);
     tcp_options();
+    ptest_pass();
+    ptest_begin("IP interface configuration controls");
+    check_interface_configuration();
     ptest_pass();
 }
