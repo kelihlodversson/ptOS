@@ -1489,6 +1489,15 @@ fi
 
 check_ip_socket_lifetime
 
+if grep -qx '#define CONF_WITH_LWIP 1' "$top/obj/autoconf.h" &&
+   ! grep -aqF '  UDP PCB exhaustion and reuse... PASS' "$suite_log"; then
+    record "native UDP PCB bounds" FAIL "missing exhaustion and reuse receipt"
+fi
+if grep -qx '#define CONF_WITH_LWIP_LOOPBACK_TEST 1' "$top/obj/autoconf.h" &&
+   ! grep -aqF 'native lwIP malformed frame disposal: PASS' "$suite_log"; then
+    record "native lwIP malformed frames" FAIL "missing input validation and disposal receipt"
+fi
+
 # -- the verdict ----------------------------------------------------------------
 
 # Final kernel panic guard: every console and QEMU diagnostic log, including

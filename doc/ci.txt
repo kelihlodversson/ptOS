@@ -119,6 +119,11 @@ when the profile supports signals, including progress for two writers on
 the same backpressured socket.
 A FIN retirement receipt covers successful FIN retry and bounded close
 under TCP segment pool exhaustion.
+The isolated XIF adapter must report malformed-frame disposal after
+truncated IPv4 and IPv6 input, checksum failures and valid recovery on
+both native and legacy receive. IP socket suites require the mixed-family
+UDP PCB exhaustion and reuse receipt. The TCP round trip checks EPIPE and,
+on signal profiles, queued SIGPIPE delivery and MSG_NOSIGNAL suppression.
 The same socket cases cover vectored I/O through legacy and native
 descriptors, invalid iovecs before consumption, UDP truncation, TCP
 partial writes and IP ancillary-data handling.
