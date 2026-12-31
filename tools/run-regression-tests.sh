@@ -270,7 +270,7 @@ start_vm() {
     production_net=hubport,id=production,hubid=1
     if [ "$label" = suite ] && [ "$native_ip" = true ]; then
         start_ip_peer
-        production_net=user,id=production,net=192.0.2.0/24,host=192.0.2.2,ipv6-prefix=2001:db8::/64,ipv6-host=2001:db8::2
+        production_net=user,id=production,net=192.0.2.0/24,host=192.0.2.2,ipv6-prefix=2001:db8::,ipv6-prefixlen=64,ipv6-host=2001:db8::2
     fi
     if [ "$label" = cuis ]; then
         harness=runtests.tos
