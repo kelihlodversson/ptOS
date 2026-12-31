@@ -10,8 +10,6 @@
 #include "lwip_udp.h"
 #include "lwip/init.h"
 #include "lwip/ip.h"
-#include "lwip/prot/ip4.h"
-#include "lwip/prot/ip6.h"
 #include "lwip/memp.h"
 #include "lwip/netif.h"
 #include "lwip/stats.h"
@@ -182,52 +180,60 @@ err_t lwip_local_enqueue(struct pbuf *packet, ULONG interface_id)
 
 static err_t loop_output4(struct netif *dev, struct pbuf *packet, const ip4_addr_t *dest)
 {
+#if CONF_WITH_NATIVE_IP
+    ULONG id;
+#endif
+
     LWIP_UNUSED_ARG(dev);
-    return ip4_addr_isloopback(dest) ? lwip_local_enqueue(packet, 0) : ERR_RTE;
+    if (ip4_addr_isloopback(dest))
+        return lwip_local_enqueue(packet, 0);
+#if CONF_WITH_NATIVE_IP
+    id = lwip_xif_local_id4(dest);
+    if (id)
+        return lwip_local_enqueue(packet, id);
+#endif
+    return ERR_RTE;
 }
 
 static err_t loop_output6(struct netif *dev, struct pbuf *packet, const ip6_addr_t *dest)
 {
+#if CONF_WITH_NATIVE_IP
+    ULONG id;
+#endif
+
     LWIP_UNUSED_ARG(dev);
-    return ip6_addr_isloopback(dest) ? lwip_local_enqueue(packet, 0) : ERR_RTE;
-}
-
-int ptos_lwip_ip6_input(struct pbuf *packet, struct netif *input)
-{
-    const struct ip6_hdr *header = packet->payload;
-
-    /* lwIP has checked that the fixed header fits the first pbuf. */
-    if (input == &loopback ||
-        (!ip6_addr_isloopback(&header->src) && !ip6_addr_isloopback(&header->dest)))
-        return 0;
-    pbuf_free(packet);
-    return 1;
+    if (ip6_addr_isloopback(dest))
+        return lwip_local_enqueue(packet, 0);
+#if CONF_WITH_NATIVE_IP
+    id = lwip_xif_local_id6(dest);
+    if (id)
+        return lwip_local_enqueue(packet, id);
+#endif
+    return ERR_RTE;
 }
 
 #if CONF_WITH_NATIVE_IP
-int ptos_lwip_ip4_input(struct pbuf *packet, struct netif *input)
-{
-    const struct ip_hdr *header = packet->payload;
-
-    /* lwIP calls this after validating that the fixed header fits. */
-    if (input == &loopback ||
-        (!ip4_addr_isloopback(&header->src) && !ip4_addr_isloopback(&header->dest)))
-        return 0;
-    pbuf_free(packet);
-    return 1;
-}
-
 struct netif *ptos_lwip_ip4_route(const ip4_addr_t *source, const ip4_addr_t *destination)
 {
-    if (ip4_addr_isloopback(destination))
+    struct netif *netif;
+
+    if (source && ip4_addr_isloopback(source))
         return &loopback;
+    if (ip4_addr_isloopback(destination)) {
+        netif = lwip_xif_local_route4(NULL, source);
+        return netif ? netif : &loopback;
+    }
     return lwip_xif_local_route4(source, destination);
 }
 
 struct netif *ptos_lwip_ip6_route(const ip6_addr_t *source, const ip6_addr_t *destination)
 {
-    if (ip6_addr_isloopback(destination))
-        return &loopback;
+    struct netif *netif;
+
+    if (ip6_addr_isloopback(destination)) {
+        netif = lwip_xif_local_route6(NULL, source);
+        return netif ? netif : &loopback;
+    }
     return lwip_xif_local_route6(source, destination);
 }
 #endif

@@ -207,7 +207,7 @@ static void check_ipv6_loopback_admission(BOOL legacy)
     memcpy(frame + PTOS_XIF_ETH_HEADER_SIZE + 8, loopback_address, sizeof(loopback_address));
     xif_probe_adapter_input(frame, sizeof(frame), legacy);
     CHECK(!lwip_xif_run());
-    CHECK(lwip_stats.ip6.recv == ipv6_received + 1 && lwip_stats.udp.recv == received);
+    CHECK(lwip_stats.ip6.recv == ipv6_received && lwip_stats.udp.recv == received);
 }
 
 static void check_adapter(BOOL native_output)

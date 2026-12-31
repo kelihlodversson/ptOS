@@ -434,6 +434,10 @@ static LONG stream_connect(LWIP_STREAM *stream, const ip_addr_t *address, UWORD 
     }
     if (!IP_ADDR_PCB_VERSION_MATCH(pcb, address))
         return EAFNOSUPPORT;
+#if CONF_WITH_NATIVE_IP
+    if (ip_addr_isloopback(&pcb->local_ip) && !lwip_socket_local_address(address))
+        return EACCDN;
+#endif
     old_local = pcb->local_ip;
     old_remote = pcb->remote_ip;
     old_local_port = pcb->local_port;

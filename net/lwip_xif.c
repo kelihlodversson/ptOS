@@ -6,10 +6,9 @@
 #include "lwip/etharp.h"
 #include "lwip/ethip6.h"
 #include "lwip/netif.h"
-#if CONF_WITH_NATIVE_IP
 #include "lwip/ip.h"
 #include "lwip/prot/ip4.h"
-#endif
+#include "lwip/prot/ip6.h"
 #include "lwip/sys.h"
 #include "netif/ethernet.h"
 #include "lwip_local.h"
@@ -95,6 +94,20 @@ static struct xif_port *local_port6(const ip6_addr_t *address)
     return NULL;
 }
 
+ULONG lwip_xif_local_id4(const ip4_addr_t *address)
+{
+    const struct xif_port *port = local_port4(address);
+
+    return port ? port->id : 0;
+}
+
+ULONG lwip_xif_local_id6(const ip6_addr_t *address)
+{
+    const struct xif_port *port = local_port6(address);
+
+    return port ? port->id : 0;
+}
+
 struct netif *lwip_xif_local_route4(const ip4_addr_t *source, const ip4_addr_t *destination)
 {
     struct xif_port *target = local_port4(destination);
@@ -124,10 +137,12 @@ static err_t port_output4(struct netif *netif, struct pbuf *packet, const ip4_ad
     const struct xif_port *target = local_port4(destination);
     ip4_addr_t source;
 
+    if (ip4_addr_isloopback(destination))
+        return lwip_local_enqueue(packet, 0);
     if (target)
         return lwip_local_enqueue(packet, target->id);
     if (pbuf_copy_partial(packet, &source.addr, sizeof(source.addr), offsetof(struct ip_hdr, src)) !=
-        sizeof(source.addr) || ip4_addr_isloopback(&source) || ip4_addr_isloopback(destination))
+        sizeof(source.addr) || ip4_addr_isloopback(&source))
         return ERR_RTE;
     return etharp_output(netif, packet, destination);
 }
@@ -136,6 +151,8 @@ static err_t port_output6(struct netif *netif, struct pbuf *packet, const ip6_ad
 {
     const struct xif_port *target = local_port6(destination);
 
+    if (ip6_addr_isloopback(destination))
+        return lwip_local_enqueue(packet, 0);
     if (target)
         return lwip_local_enqueue(packet, target->id);
     return ethip6_output(netif, packet, destination);
@@ -360,12 +377,33 @@ LONG lwip_xif_configure(UWORD command, PTOS_IP_IF_CONFIG *config)
     return E_OK;
 }
 
+static BOOL ethernet_has_loopback_address(const BUF *buf, unsigned length)
+{
+    static const UBYTE ipv6_loopback[16] = {[15] = 1};
+    const UBYTE *frame = (const UBYTE *)buf->dstart;
+    const UBYTE *ip;
+    const unsigned type_offset = 2 * PTOS_XIF_ETH_ADDR_SIZE;
+    UWORD type;
+
+    if (length < PTOS_XIF_ETH_HEADER_SIZE)
+        return FALSE;
+    length -= PTOS_XIF_ETH_HEADER_SIZE;
+    ip = frame + PTOS_XIF_ETH_HEADER_SIZE;
+    type = ((UWORD)frame[type_offset] << 8) | frame[type_offset + 1];
+    if (type == PKTYPE_IP && length >= IP_HLEN)
+        return ip[offsetof(struct ip_hdr, src)] == 127 || ip[offsetof(struct ip_hdr, dest)] == 127;
+    if (type == PKTYPE_IPV6 && length >= IP6_HLEN)
+        return !memcmp(ip + offsetof(struct ip6_hdr, src), ipv6_loopback, sizeof(ipv6_loopback)) ||
+               !memcmp(ip + offsetof(struct ip6_hdr, dest), ipv6_loopback, sizeof(ipv6_loopback));
+    return FALSE;
+}
+
 static void receive(struct netif *netif, BUF *buf)
 {
     struct pbuf *packet = NULL;
     u16_t length = buf->dend - buf->dstart;
 
-    if (netif_is_up(netif) && netif_is_link_up(netif)) {
+    if (netif_is_up(netif) && netif_is_link_up(netif) && !ethernet_has_loopback_address(buf, length)) {
         packet = pbuf_alloc(PBUF_RAW, length, PBUF_POOL);
         if (packet && pbuf_take(packet, buf->dstart, length) != ERR_OK) {
             pbuf_free(packet);

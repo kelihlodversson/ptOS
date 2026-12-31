@@ -490,8 +490,9 @@ out-of-order queuing. IP fragmentation and reassembly remain disabled.
 Packets for configured local addresses take precedence over
 overlapping subnet routes and use the same bounded software queue as
 private loopback. The sender can bind an address on a different local
-interface. Each packet retains the destination's stable XIF ID. Ethernet drops IP packets carrying loopback
-source or destination addresses. Shutdown retries failed Ethernet
+interface. Each packet retains the destination's stable XIF ID.
+Connections between private loopback and an assigned interface address
+stay on the software path. Ethernet rejects loopback addresses on the wire. Shutdown retries failed Ethernet
 resets once, clears the TCP ISN key and invalidates the CSPRNG. An
 unconfirmed reset halts the kernel with queue storage still reserved.
 

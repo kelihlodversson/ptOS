@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <mint/mintbind.h>
 #include <mint/poll.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -36,6 +37,48 @@ static void own_address_datagram(long sender, IP_ADDRESS destination, socklen_t 
     CHECK(Fpoll_time64(&event, 1, 1000) == 1 && event.revents == POLLIN);
     CHECK(recv(receiver, &result, 1, MSG_DONTWAIT) == 1 && result == 'L');
     close(receiver);
+}
+
+static void mixed_address_stream(const IP_ADDRESS *source, IP_ADDRESS destination, socklen_t size)
+{
+    POLLFD event = {.events = POLLIN};
+    socklen_t length = size;
+    char payload;
+    long result, accepted = -1;
+    long listener = socket(destination.v4.family, SOCK_STREAM, 0);
+    long client = socket(source->v4.family, SOCK_STREAM, 0);
+
+    CHECK(listener >= 0 && client >= 0);
+    if (listener < 0 || client < 0)
+        goto done;
+    CHECK(bind(listener, &destination.sa, size) == 0);
+    CHECK(listen(listener, 1) == 0);
+    CHECK(getsockname(listener, &destination.sa, &length) == 0 && length == size);
+    CHECK(bind(client, &source->sa, size) == 0);
+    CHECK(Fcntl(client, O_NONBLOCK, F_SETFL) == 0);
+    result = connect(client, &destination.sa, size);
+    CHECK(result == 0 || (result == -1 && errno == EINPROGRESS));
+
+    event.fd = listener;
+    if (Fpoll_time64(&event, 1, 1000) != 1 || event.revents != POLLIN) {
+        ptest_assert_msg(0, "mixed loopback and Ethernet addresses did not complete the local handshake");
+        goto done;
+    }
+    accepted = accept(listener, NULL, NULL);
+    CHECK(accepted >= 0);
+    if (accepted < 0)
+        goto done;
+    CHECK(send(accepted, "S", 1, 0) == 1);
+    event.fd = client;
+    CHECK(Fpoll_time64(&event, 1, 1000) == 1 && event.revents == POLLIN);
+    CHECK(recv(client, &payload, 1, MSG_DONTWAIT) == 1 && payload == 'S');
+done:
+    if (accepted >= 0)
+        close(accepted);
+    if (client >= 0)
+        close(client);
+    if (listener >= 0)
+        close(listener);
 }
 
 static int ipv6_ready(long fd, PTOS_IP_IF_CONFIG *info)
@@ -131,6 +174,9 @@ void test_native_ip(void)
         close(bound);
     }
 
+    source = (IP_ADDRESS){.v4 = {.family = AF_INET, .address = {127, 0, 0, 1}}};
+    mixed_address_stream(&source, own, sizeof(own.v4));
+
     own = source = (IP_ADDRESS){.v6 = {.family = PTOS_AF_INET6}};
     memcpy(own.v6.address, config.ipv6, sizeof(config.ipv6));
     memcpy(source.v6.address, other.ipv6, sizeof(other.ipv6));
@@ -142,6 +188,9 @@ void test_native_ip(void)
         own_address_datagram(bound, own, sizeof(own.v6));
         close(bound);
     }
+
+    source = (IP_ADDRESS){.v6 = {.family = PTOS_AF_INET6, .address = {[15] = 1}}};
+    mixed_address_stream(&source, own, sizeof(own.v6));
 
     other = (PTOS_IP_IF_CONFIG){.version = PTOS_IP_IF_VERSION, .size = sizeof(other), .id = other.id};
     CHECK(Fcntl(udp4, (long)&other, PTOS_IP_IF_SET) == 0);
