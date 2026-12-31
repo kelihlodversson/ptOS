@@ -33,21 +33,30 @@ static int wait_read(long fd)
     return Fpoll_time64(&event, 1, WAIT_MS) == 1 && (event.revents & POLLIN);
 }
 
+static long poll_child(long child, unsigned timeout_ms)
+{
+    unsigned elapsed;
+
+    for (elapsed = 0;; elapsed += 50) {
+        long result = Pwaitpid(child, 1, 0);
+
+        if (result || elapsed >= timeout_ms)
+            return result;
+        Fpoll_time64(NULL, 0, 50);
+    }
+}
+
 static long wait_child(long child, unsigned timeout_ms)
 {
-    unsigned attempt;
     long result;
 
     if (child <= 0)
         return child;
-    for (attempt = 0; attempt < timeout_ms / 50; attempt++) {
-        result = Pwaitpid(child, 1, 0);
-        if (result)
-            return result;
-        Fpoll_time64(NULL, 0, 50);
-    }
+    result = poll_child(child, timeout_ms);
+    if (result)
+        return result;
     Pkill(child, MINT_SIGKILL);
-    Pwaitpid(child, 0, 0);
+    poll_child(child, 1000);
     return -ETIMEDOUT;
 }
 
@@ -69,7 +78,7 @@ int ip_socket_lifetime_exec(int type)
         Fcntl(KEEP_FD, 0, F_GETFD) != 0)
         return 1;
     flags = Fcntl(KEEP_FD, 0, F_GETFL);
-    if (flags < 0 || (flags & O_NONBLOCK))
+    if (flags < 0 || !(flags & O_NONBLOCK) || Fcntl(KEEP_FD, 0, F_SETFL))
         return 2;
     if (getsockopt(KEEP_FD, SOL_SOCKET, SO_TYPE, &socket_type, &length) ||
         length != sizeof(socket_type) || socket_type != type)
@@ -134,8 +143,8 @@ static void descriptor_lifetime(unsigned family, int type)
     const char *role = type == SOCK_STREAM ? "--ip-exec-tcp" : "--ip-exec-udp";
     long peer = -1, original = -1, duplicate = -1, replacement = -1, child, status, flags;
     POLLFD empty = {.fd = KEEP_FD, .events = POLLIN};
-    LOOPBACK address;
-    socklen_t length;
+    LOOPBACK address, udp_name;
+    socklen_t length, udp_length = sizeof(udp_name);
 
     if (!connect_pair(family, type, &peer, &original)) {
         ptest_assert_msg(0, "could not connect a loopback socket pair");
@@ -157,6 +166,8 @@ static void descriptor_lifetime(unsigned family, int type)
     CHECK(Fcntl(duplicate, O_NONBLOCK, F_SETFL) == 0);
     flags = Fcntl(KEEP_FD, 0, F_GETFL);
     CHECK(flags >= 0 && (flags & O_NONBLOCK));
+    flags = Fcntl(original, 0, F_GETFL);
+    CHECK(flags >= 0 && (flags & O_NONBLOCK));
     CHECK(close(duplicate) == 0);
     duplicate = -1;
     CHECK(close(original) == 0);
@@ -169,17 +180,18 @@ static void descriptor_lifetime(unsigned family, int type)
         if (Fcntl(FORK_FD, 0, F_GETFD) != -EBADF ||
             Fcntl(EXEC_FD, 0, F_GETFD) != FD_CLOEXEC || Fcntl(KEEP_FD, 0, F_GETFD) != 0)
             Pterm(10);
-        if (Fcntl(EXEC_FD, 0, F_SETFL))
+        flags = Fcntl(EXEC_FD, 0, F_GETFL);
+        if (flags < 0 || !(flags & O_NONBLOCK))
             Pterm(11);
         test_launch(200, "C:\\RUNTESTS.TOS", role);
         Pterm(12);
     }
     status = wait_child(child, WAIT_MS);
-    if (child <= 0 || status != (child << 16)) {
+    if (child <= 0 || status != (long)((unsigned long)child << 16)) {
         static const char *const errors[] = {
             "socket worker failed to exit cleanly",
             "close-on-fork or close-on-exec binding survived exec",
-            "shared socket status changed across exec",
+            "nonblocking status did not survive exec or could not be cleared",
             "inherited descriptor did not retain its socket type",
             "the new image could not receive the queued payload",
             "the new image could not send through the inherited socket",
@@ -201,14 +213,28 @@ static void descriptor_lifetime(unsigned family, int type)
     CHECK(receive_byte(KEEP_FD, 'B'));
     CHECK(send(peer, "R", 1, MSG_NOSIGNAL | MSG_DONTWAIT) == 1);
     CHECK(wait_read(KEEP_FD));
+    if (type == SOCK_DGRAM && getsockname(KEEP_FD, &udp_name.generic, &udp_length)) {
+        ptest_assert_msg(0, "could not obtain the original UDP endpoint");
+        goto done;
+    }
 
     CHECK(close(KEEP_FD) == 0);
     CHECK(close(EXEC_FD) == 0);
     CHECK(close(FORK_FD) == 0);
+    if (type == SOCK_STREAM) {
+        char value;
+        long received;
+
+        CHECK(wait_read(peer));
+        received = recv(peer, &value, 1, MSG_DONTWAIT);
+        CHECK(received == 0 || (received == -1 && errno == ECONNRESET));
+    }
     replacement = socket(family, type, 0);
     CHECK(replacement >= 0);
     if (replacement >= 0) {
         CHECK(Fforce(KEEP_FD, replacement) == 0);
+        if (type == SOCK_DGRAM)
+            CHECK(bind(KEEP_FD, &udp_name.generic, udp_length) == 0);
         flags = Fcntl(KEEP_FD, 0, F_GETFL);
         CHECK(flags >= 0 && !(flags & O_NONBLOCK));
         length = sizeof(address);
@@ -257,6 +283,6 @@ void test_ip_socket_lifetime(void)
     child = test_launch(100, "C:\\RUNTESTS.TOS", "--ip-lifetime");
     status = wait_child(child, 30000);
     ptest_begin("IP socket lifetime worker");
-    CHECK(child > 0 && status == (child << 16));
+    CHECK(child > 0 && status == (long)((unsigned long)child << 16));
     ptest_pass();
 }
