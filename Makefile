@@ -407,7 +407,7 @@ bdos_copts = -Ifs
 # private headers.  virtio_9p_xfs.c similarly wraps bios/virtio_9p.c's
 # fid-level API, needing -Ibios.
 fs_copts = -Ibdos -Ibios
-net_copts = -Inet/lwip -Ilib/lwip/src/include -idirafter lib/pt-libc/include
+net_copts = -Inet -Inet/lwip -Iutil -Ilib/lwip/src/include -idirafter lib/pt-libc/include
 
 # emutos.ld places the variables of obj/lowstram.o in low ST-RAM by object
 # file name; LTO would move them into its own generated objects.

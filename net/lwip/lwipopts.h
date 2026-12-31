@@ -24,6 +24,8 @@
 #define LWIP_RAW 1
 #define LWIP_TCP 1
 #define LWIP_UDP 1
+#define LWIP_HOOK_FILENAME "lwip_random.h"
+#define LWIP_HOOK_TCP_ISN ptos_lwip_tcp_isn
 #define LWIP_DHCP 0
 #define LWIP_DNS 0
 #define LWIP_AUTOIP 0

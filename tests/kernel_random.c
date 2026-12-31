@@ -62,6 +62,7 @@ static void assert_unseeded(void)
     ULONG uniform = 0xa5;
 
     assert(!krandom_ready());
+    assert(krandom_epoch() == 0);
     assert(krandom_read(&actual, sizeof(actual)) == EAGAIN);
     assert(actual == 0xa5);
     assert(krandom_uniform(7, &uniform) == EAGAIN);
@@ -71,7 +72,7 @@ static void assert_unseeded(void)
 int main(void)
 {
     uint8_t sample[128], actual[KRANDOM_MAX_READ];
-    ULONG uniform;
+    ULONG uniform, epoch;
     unsigned i;
 
     assert(krandom_known_answers());
@@ -95,12 +96,15 @@ int main(void)
     assert_unseeded();
     assert(krandom_mix(sample + 72, 1, 1) == E_OK);
     assert(krandom_ready());
+    epoch = krandom_epoch();
+    assert(epoch != 0);
     assert(krandom_read(actual, sizeof(actual)) == E_OK);
     assert(!memcmp(actual, first_read, sizeof(first_read)));
     assert(krandom_read(actual, sizeof(next_read)) == E_OK);
     assert(!memcmp(actual, next_read, sizeof(next_read)));
 
     assert(krandom_mix(sample + 96, 32, 256) == E_OK);
+    assert(krandom_epoch() == epoch);
     assert(krandom_read(actual, sizeof(after_reseed)) == E_OK);
     assert(!memcmp(actual, after_reseed, sizeof(after_reseed)));
 
@@ -112,6 +116,8 @@ int main(void)
     krandom_invalidate();
     assert(krandom_mix(sample, 1, 8) == E_OK);
     assert_unseeded();
+    assert(krandom_mix(sample + 1, 31, 248) == E_OK);
+    assert(krandom_ready() && krandom_epoch() != epoch);
     assert(!irq_locked);
     puts("Kernel randomness known answers, readiness and key erasure passed.");
     return 0;

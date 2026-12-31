@@ -6,6 +6,7 @@
 #include "lwip_commands.h"
 #include "lwip_core.h"
 #include "lwip_probe.h"
+#include "lwip_random.h"
 #include "lwip_stream.h"
 #include "lwip/memp.h"
 #include "lwip/priv/tcp_priv.h"
@@ -380,6 +381,7 @@ static LONG stream_open(LWIP_STREAM_REQUEST *request)
         stream->allocated = FALSE;
         return ENSMEM;
     }
+    tcp_bind_netif(stream->pcb, lwip_test_loopback());
     lwip_pack_name(&stream->status.local, stream->family, &stream->pcb->local_ip, 0);
     request->stream = stream;
     return E_OK;
@@ -394,7 +396,7 @@ static LONG stream_listen(LWIP_STREAM *stream, LONG backlog)
         return EINVAL;
     if (stream->status.state == STREAM_NEW) {
         if (!stream->pcb->local_port) {
-            error = tcp_bind(stream->pcb, &stream->pcb->local_ip, 0);
+            error = lwip_tcp_bind_port(stream->pcb, &stream->pcb->local_ip, 0);
             if (error != ERR_OK)
                 return stream_error(error);
             lwip_pack_name(&stream->status.local, stream->family, &stream->pcb->local_ip, stream->pcb->local_port);
@@ -416,6 +418,7 @@ static LONG stream_connect(LWIP_STREAM *stream, const ip_addr_t *address, UWORD 
     struct tcp_pcb *pcb = stream->pcb;
     ip_addr_t old_local, old_remote;
     u16_t old_local_port, old_remote_port;
+    BOOL staged_bind;
     err_t error;
 
     switch (stream->status.state) {
@@ -431,10 +434,18 @@ static LONG stream_connect(LWIP_STREAM *stream, const ip_addr_t *address, UWORD 
     old_remote = pcb->remote_ip;
     old_local_port = pcb->local_port;
     old_remote_port = pcb->remote_port;
+    staged_bind = !old_local_port;
+    if (staged_bind) {
+        error = lwip_tcp_bind_port(pcb, &old_local, 0);
+        if (error != ERR_OK)
+            return stream_error(error);
+    }
     error = tcp_connect(pcb, address, port, stream_connected);
     if (error != ERR_OK) {
-        /* lwIP selects a source and port before allocating the SYN.
-         * Preserve the socket's binding if admission to TCP failed. */
+        /* A successfully queued SYN moves a bound PCB into the active
+         * list. Before that commit, roll back a staged ephemeral bind. */
+        if (staged_bind)
+            TCP_RMV(&tcp_bound_pcbs, pcb);
         pcb->local_ip = old_local;
         pcb->remote_ip = old_remote;
         pcb->local_port = old_local_port;
@@ -445,6 +456,30 @@ static LONG stream_connect(LWIP_STREAM *stream, const ip_addr_t *address, UWORD 
     stream->status.state = STREAM_CONNECTING;
     lwip_pack_name(&stream->status.local, stream->family, &pcb->local_ip, pcb->local_port);
     return E_OK;
+}
+
+void lwip_probe_tcp_bind_rollback(void)
+{
+    LWIP_STREAM_REQUEST request = {.family = PTOS_AF_INET};
+    struct tcp_pcb *bound_before = tcp_bound_pcbs;
+    void *held[MEMP_NUM_TCP_SEG];
+    ip_addr_t peer;
+    unsigned count = 0;
+
+    LWIP_ASSERT("open a stream for ephemeral rollback", stream_open(&request) == E_OK);
+    while (count < ARRAY_SIZE(held) && (held[count] = memp_malloc(MEMP_TCP_SEG)) != NULL)
+        count++;
+    IP_ADDR4(&peer, 127, 0, 0, 1);
+    LWIP_ASSERT("SYN allocation fails with exhausted segments",
+                stream_connect(request.stream, &peer, 443) == EAGAIN);
+    LWIP_ASSERT("failed connect removed its temporary binding",
+                request.stream->status.state == STREAM_NEW && !request.stream->pcb->local_port &&
+                ip_addr_isany(&request.stream->pcb->local_ip) && tcp_bound_pcbs == bound_before);
+    while (count)
+        memp_free(MEMP_TCP_SEG, held[--count]);
+    tcp_abort(request.stream->pcb);
+    request.stream->pcb = NULL;
+    release_stream(request.stream);
 }
 
 static LONG stream_send(LWIP_STREAM *stream, const LWIP_STREAM_REQUEST *request)
@@ -564,7 +599,7 @@ static LONG dispatch_stream(const LWIP_COMMAND_ARGS *args)
             return EINVAL;
         if (!lwip_unpack_name(&address, stream->family, stream->status.options.v6only, &request->name))
             return EAFNOSUPPORT;
-        error = tcp_bind(stream->pcb, &address, request->name.port);
+        error = lwip_tcp_bind_port(stream->pcb, &address, request->name.port);
         if (error == ERR_OK)
             lwip_pack_name(&stream->status.local, stream->family, &stream->pcb->local_ip, stream->pcb->local_port);
         return stream_error(error);

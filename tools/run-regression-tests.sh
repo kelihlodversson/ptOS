@@ -823,6 +823,20 @@ if grep -q '^#define CONF_WITH_LWIP_LOOPBACK_TEST 1' "$top/obj/autoconf.h"; then
     else
         record 'native kernel randomness primitives' FAIL 'configured known-answer probe did not pass'
     fi
+    if grep -aqF 'native lwIP wildcard ingress isolation: PASS' "$suite_log"; then
+        record 'native lwIP wildcard ingress isolation' PASS
+    else
+        record 'native lwIP wildcard ingress isolation' FAIL 'the XIF frames were not isolated from loopback sockets'
+    fi
+    if grep -aqF 'native lwIP transport randomness policy: PASS' "$suite_log"; then
+        record 'native lwIP transport randomness' PASS
+    else
+        record 'native lwIP transport randomness' FAIL 'configured sequence, port and rollback checks did not pass'
+    fi
+    if [ "$virtio_entropy" = true ] &&
+       ! grep -aqF 'native lwIP trusted transport randomness: PASS' "$suite_log"; then
+        record 'native lwIP trusted transport randomness' FAIL 'sequence and port probes did not use trusted kernel randomness'
+    fi
     if grep -aqF 'native lwIP dual-stack loopback, bounded queues and idle timers: PASS' "$suite_log"; then
         record 'native lwIP loopback' PASS
     else
@@ -1347,8 +1361,9 @@ if [ "$virtio_entropy" = true ]; then
     fi
     if grep -aqF 'virtio-rng: no usable device' "$work/coldboot.log" &&
        { ! grep -qx '#define CONF_WITH_LWIP_LOOPBACK_TEST 1' "$top/obj/autoconf.h" ||
-         grep -aqF 'native kernel randomness primitives: PASS' "$work/coldboot.log"; } &&
-       ! grep -aqF 'virtio-rng: CSPRNG ready' "$work/coldboot.log"; then
+         { grep -aqF 'native lwIP transport randomness policy: PASS' "$work/coldboot.log" &&
+           grep -aqF 'native lwIP wildcard ingress isolation: PASS' "$work/coldboot.log"; }; } &&
+       ! grep -aqE 'virtio-rng: CSPRNG ready|native lwIP trusted transport randomness' "$work/coldboot.log"; then
         record "native virtio entropy absent device" PASS
     else
         record "native virtio entropy absent device" FAIL "cold boot without the device did not stay unseeded"

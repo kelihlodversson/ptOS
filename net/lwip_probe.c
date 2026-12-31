@@ -8,6 +8,8 @@
 #include "lwip/timeouts.h"
 #include "lwip/udp.h"
 #include "lwip_commands.h"
+#include "lwip_core.h"
+#include "lwip_random.h"
 #include "lwip_probe.h"
 
 #define UDP_PORT 40218
@@ -117,6 +119,7 @@ static void tcp_prepare(LOOP_PROBE *probe)
     struct tcp_pcb *bound = tcp_new_ip_type(type);
 
     LWIP_ASSERT("allocate TCP test listener", bound != NULL);
+    tcp_bind_netif(bound, lwip_test_loopback());
     LWIP_ASSERT("bind TCP test listener", tcp_bind(bound, &probe->address, TCP_PORT) == ERR_OK);
     probe->listener = tcp_listen(bound);
     LWIP_ASSERT("listen TCP test PCB", probe->listener != NULL);
@@ -124,6 +127,9 @@ static void tcp_prepare(LOOP_PROBE *probe)
     tcp_accept(probe->listener, tcp_accept_probe);
     probe->client = tcp_new_ip_type(type);
     LWIP_ASSERT("allocate TCP test client", probe->client != NULL);
+    tcp_bind_netif(probe->client, lwip_test_loopback());
+    LWIP_ASSERT("bind TCP test client port",
+                lwip_tcp_bind_port(probe->client, &probe->address, 0) == ERR_OK);
     tcp_arg(probe->client, probe);
     LWIP_ASSERT("connect TCP test PCB", tcp_connect(probe->client, &probe->address, TCP_PORT,
                                                    tcp_connected_probe) == ERR_OK);

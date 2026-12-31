@@ -12,5 +12,6 @@ void lwip_probe_observe_thread(unsigned queued);
 void lwip_probe_commands(void);
 BOOL lwip_probe_step(void);
 void lwip_probe_tcp_retirement(struct tcp_pcb *retry, struct tcp_pcb *expire);
+void lwip_probe_tcp_bind_rollback(void);
 
 #endif
