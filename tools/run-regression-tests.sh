@@ -780,6 +780,11 @@ if grep -q '^#define CONF_WITH_LWIP_LOOPBACK_TEST 1' "$top/obj/autoconf.h"; then
     else
         record 'native XIF Ethernet' FAIL 'configured Ethernet ingress probe did not pass'
     fi
+    if grep -aqF 'native XIF FreeMiNT dummyeth loopback: PASS' "$suite_log"; then
+        record 'native XIF FreeMiNT dummyeth' PASS
+    else
+        record 'native XIF FreeMiNT dummyeth' FAIL 'rebuilt dummy Ethernet driver did not pass'
+    fi
     if grep -aqF 'native XIF lwIP Ethernet ARP and IPv6 UDP: PASS' "$suite_log"; then
         record 'native XIF lwIP adapter' PASS
     else

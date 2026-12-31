@@ -141,6 +141,7 @@ static void core_start(void)
     xif_probe_registry();
     xif_probe_buffers();
     xif_probe_ethernet();
+    xif_probe_dummyeth();
 #if CONF_WITH_VIRTIO
     virtio_probe_queues();
 #endif
