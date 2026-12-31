@@ -17,6 +17,7 @@
 #define GEMDOS_INVALID_ARG (-25L)
 #define GEMDOS_BAD_ADDRESS (-40L)
 #define GEMDOS_ACCESS_DENIED (-36L)
+#define GEMDOS_NO_SUCH_FILE (-33L)
 
 static const PTOS_SOCKADDR_IN loopback = {.family = PTOS_AF_INET, .address = {127, 0, 0, 1}};
 static const PTOS_SOCKADDR_IN6 loopback6 = {.family = PTOS_AF_INET6, .address = {[15] = 1}};
@@ -247,6 +248,83 @@ done:
     close_fd(udp);
 }
 
+static long legacy_if_ioctl(long fd, UWORD command, PTOS_MINT_IFREQ *interface)
+{
+    return (long)trap_1_wwlw(0x104, (short)fd, (long)(uintptr_t)interface, (short)command);
+}
+
+static void check_legacy_interface_configuration(void)
+{
+    static const UBYTE address[4] = {198, 51, 100, 1};
+    static const UBYTE subnet[4] = {255, 255, 255, 128};
+    static const UBYTE broadcast[4] = {198, 51, 100, 127};
+    static const UBYTE mac[6] = {2, 0, 0, 0, 0, 1};
+    long udp = socket(PTOS_AF_INET, SOCK_DGRAM, 0);
+    long tcp = socket(PTOS_AF_INET, SOCK_STREAM, 0);
+    PTOS_MINT_IFREQ request = {.name = "CFg000"};
+    PTOS_IP_IF_CONFIG native = {.version = PTOS_IP_IF_VERSION, .size = sizeof(native)};
+    ULONG id;
+
+    CHECK(udp >= 0 && udp <= INT16_MAX && tcp >= 0);
+    if (udp < 0 || udp > INT16_MAX || tcp < 0)
+        goto done;
+    CHECK(Fcntl(tcp, (long)&native, PTOS_IP_IF_NEXT) == 0 && !strcmp(native.name, "cfg"));
+    id = native.id;
+    CHECK(legacy_if_ioctl(udp, GEMDOS_SIOCGIFMTU, (PTOS_MINT_IFREQ *)0x100) == GEMDOS_BAD_ADDRESS);
+    CHECK(legacy_if_ioctl(udp, GEMDOS_SIOCSIFFLAGS, (PTOS_MINT_IFREQ *)0x100) == GEMDOS_BAD_ADDRESS);
+    CHECK(legacy_if_ioctl(udp, GEMDOS_SIOCGIFMTU, &request) == 0 && request.value.mtu == 1500);
+    CHECK(legacy_if_ioctl(udp, GEMDOS_SIOCGIFHWADDR, &request) == 0);
+    CHECK(request.value.link.family == PTOS_MINT_AF_LINK && request.value.link.type == 1 &&
+          request.value.link.length == sizeof(mac) && !memcmp(request.value.link.address, mac, sizeof(mac)));
+    CHECK(legacy_if_ioctl(udp, GEMDOS_SIOCGIFFLAGS, &request) == 0 &&
+          request.value.flags == PTOS_MINT_IFF_BROADCAST);
+    request.value.ipv4.family = PTOS_AF_INET;
+    CHECK(legacy_if_ioctl(udp, GEMDOS_SIOCGIFADDR, &request) == GEMDOS_INVALID_ARG);
+
+    native = (PTOS_IP_IF_CONFIG){
+        .version = PTOS_IP_IF_VERSION, .size = sizeof(native), .id = id,
+        .ipv6 = {0x20, 1, 0x0d, 0xb8, [15] = 3},
+    };
+    CHECK(Fcntl(tcp, (long)&native, PTOS_IP_IF_SET) == 0);
+    request.value.ipv4 = (PTOS_SOCKADDR_IN){.family = PTOS_AF_INET};
+    memcpy(request.value.ipv4.address, address, sizeof(address));
+    CHECK(legacy_if_ioctl(udp, GEMDOS_SIOCSIFADDR, &request) == 0);
+    CHECK(Fcntl(tcp, (long)&native, PTOS_IP_IF_GET) == 0 && !memcmp(native.ipv4, address, sizeof(address)));
+    CHECK(native.mask[0] == 255 && native.mask[1] == 255 && native.mask[2] == 255 && !native.mask[3]);
+
+    memcpy(request.value.ipv4.address, subnet, sizeof(subnet));
+    CHECK(legacy_if_ioctl(udp, GEMDOS_SIOCSIFNETMASK, &request) == 0);
+    CHECK(legacy_if_ioctl(udp, GEMDOS_SIOCGIFNETMASK, &request) == 0 &&
+          !memcmp(request.value.ipv4.address, subnet, sizeof(subnet)));
+    CHECK(legacy_if_ioctl(udp, GEMDOS_SIOCGIFBRDADDR, &request) == 0 &&
+          !memcmp(request.value.ipv4.address, broadcast, sizeof(broadcast)));
+    request.value.flags = PTOS_MINT_IFF_UP | PTOS_MINT_IFF_BROADCAST;
+    CHECK(legacy_if_ioctl(udp, GEMDOS_SIOCSIFFLAGS, &request) == 0);
+    CHECK(legacy_if_ioctl(udp, GEMDOS_SIOCGIFFLAGS, &request) == 0 &&
+          request.value.flags == (PTOS_MINT_IFF_UP | PTOS_MINT_IFF_BROADCAST));
+    CHECK(Fcntl(tcp, (long)&native, PTOS_IP_IF_GET) == 0 && native.flags == PTOS_IP_IF_UP && native.ipv6[15] == 3);
+
+    CHECK(Pseteuid(123) == 123 && Pgetuid() == 0);
+    request.value.ipv4 = (PTOS_SOCKADDR_IN){.family = PTOS_AF_INET, .address = {198, 51, 100, 2}};
+    CHECK(legacy_if_ioctl(udp, GEMDOS_SIOCSIFADDR, &request) == GEMDOS_ACCESS_DENIED);
+    CHECK(legacy_if_ioctl(udp, GEMDOS_SIOCGIFADDR, &request) == 0 &&
+          !memcmp(request.value.ipv4.address, address, sizeof(address)));
+    CHECK(Pseteuid(0) == 0 && Pgeteuid() == 0);
+
+    strcpy(request.name, "cfg1");
+    CHECK(legacy_if_ioctl(udp, GEMDOS_SIOCGIFMTU, &request) == GEMDOS_NO_SUCH_FILE);
+    strcpy(request.name, "cfg32768");
+    CHECK(legacy_if_ioctl(udp, GEMDOS_SIOCGIFMTU, &request) == GEMDOS_INVALID_ARG);
+    memset(request.name, 'c', sizeof(request.name));
+    CHECK(legacy_if_ioctl(udp, GEMDOS_SIOCGIFMTU, &request) == GEMDOS_INVALID_ARG);
+    native = (PTOS_IP_IF_CONFIG){.version = PTOS_IP_IF_VERSION, .size = sizeof(native), .id = id};
+    CHECK(Fcntl(tcp, (long)&native, PTOS_IP_IF_SET) == 0);
+
+done:
+    close_fd(tcp);
+    close_fd(udp);
+}
+
 void test_ip_socket_options(void)
 {
     ptest_begin("UDP socket options");
@@ -259,5 +337,8 @@ void test_ip_socket_options(void)
     ptest_pass();
     ptest_begin("IP interface configuration controls");
     check_interface_configuration();
+    ptest_pass();
+    ptest_begin("FreeMiNT IPv4 interface controls");
+    check_legacy_interface_configuration();
     ptest_pass();
 }
