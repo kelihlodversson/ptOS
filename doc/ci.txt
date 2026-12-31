@@ -54,7 +54,10 @@ deregistration and stable interface IDs across slot reuse. A separate XIF
 packet-buffer receipt covers buffer exhaustion, ownership and device queue
 teardown. The Ethernet receipt covers full frame and stripped-header receive,
 IPv6 EtherType and multicast addresses, length and MTU checks, queue overflow
-and deregistration. The XIF lwIP adapter receipt requires IPv4 ARP responses
+and deregistration. The rebuilt FreeMiNT dummyeth receipt requires
+local-unicast and broadcast loopback, queue saturation and ownership
+through deregistration and restart. The XIF lwIP adapter receipt requires
+IPv4 ARP responses
 and checksum-validated IPv6 UDP input through both synthetic driver paths,
 including projection cleanup after deregistration. The IP configuration
 receipt also checks IPv4 and IPv6 address assignment, carrier independent

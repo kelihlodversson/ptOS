@@ -134,6 +134,26 @@ and legacy synthetic XIF devices. It captures the ARP replies and verifies
 projection and buffer retirement. External socket traffic requires the
 production network profile and its entropy readiness policy.
 
+FreeMiNT dummy Ethernet source port
+-----------------------------------
+
+The qualification kernel builds Kay Roemer's dummy Ethernet driver
+from FreeMiNT at 7bc14ebbb4cf8723bbb5402984aa97a6983471fa as a native
+XIF driver. The port keeps the original local-unicast and broadcast
+loopback algorithm. It builds an Ethernet header with the native helper,
+strips it and submits the BUF through the legacy if_input entry point.
+
+The native registration owns interface identity and carrier metadata.
+The split start and stop calls replace the FreeMiNT module entry point.
+The software-only device marks carrier when registered and uses a local
+unicast MAC. It uses the native fixed Ethernet broadcast address and a
+bounded receive queue. Loader bookkeeping, driver ioctl hooks, packet
+filter callbacks and private counters are outside this fixture.
+
+The existing ARM, m68k and x32 boots verify both accepted destinations,
+nonmatching unicast, queue saturation and FIFO order, buffer ownership,
+and a new XIF ID after restart. The fixture runs without link hardware.
+
 IP interface configuration
 --------------------------
 

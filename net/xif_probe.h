@@ -8,6 +8,7 @@ ULONG xif_probe_projection_register(unsigned slot);
 void xif_probe_projection_retire(unsigned slot);
 void xif_probe_buffers(void);
 void xif_probe_ethernet(void);
+void xif_probe_dummyeth(void);
 ULONG xif_probe_adapter_register(BOOL native_output);
 void xif_probe_adapter_set_carrier(BOOL carrier);
 void xif_probe_adapter_input(const void *frame, unsigned length, BOOL legacy);

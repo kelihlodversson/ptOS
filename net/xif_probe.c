@@ -5,6 +5,7 @@
 #include "kowner.h"
 #include "ptos_xif.h"
 #include "string.h"
+#include "xif_dummyeth.h"
 #include "xif_probe.h"
 
 #define CHECK(expr) do { if (!(expr)) panic("XIF fixture: %s", #expr); } while (0)
@@ -323,6 +324,62 @@ void xif_probe_ethernet(void)
     check_frame_drop(&nif, EUNDEV, make_frame());
     check_buffer_exhaustion();
     kprintf("native XIF Ethernet II framing and admission: PASS\r\n");
+}
+
+static BUF *dummyeth_frame(const UBYTE *destination, const UBYTE *source, UBYTE marker)
+{
+    BUF *buf = make_frame();
+
+    memcpy(buf->dstart, destination, PTOS_XIF_ETH_ADDR_SIZE);
+    memcpy(buf->dstart + PTOS_XIF_ETH_ADDR_SIZE, source, PTOS_XIF_ETH_ADDR_SIZE);
+    buf->dend[-1] = marker;
+    return buf;
+}
+
+static void check_dummyeth_frame(ULONG id, const UBYTE *destination, const UBYTE *source, UBYTE marker)
+{
+    BUF *buf = ptos_xif_recv(id);
+    unsigned offset = 2 * PTOS_XIF_ETH_ADDR_SIZE;
+
+    CHECK(buf && buf->links == 1 && !buf->ethernet_stripped);
+    CHECK(buf->dend - buf->dstart == sizeof(incoming));
+    CHECK(!memcmp(buf->dstart, destination, PTOS_XIF_ETH_ADDR_SIZE));
+    CHECK(!memcmp(buf->dstart + PTOS_XIF_ETH_ADDR_SIZE, source, PTOS_XIF_ETH_ADDR_SIZE));
+    CHECK(!memcmp(buf->dstart + offset, incoming + offset, sizeof(incoming) - offset - 1));
+    CHECK((UBYTE)buf->dend[-1] == marker);
+    buf_deref(buf, BUF_NORMAL);
+}
+
+void xif_probe_dummyeth(void)
+{
+    static const UBYTE broadcast[] = {255, 255, 255, 255, 255, 255};
+    static const UBYTE other[] = {2, 0, 0, 0, 0, 2};
+    struct ptos_xif_info info;
+    ULONG id = xif_dummyeth_start(), replacement;
+    unsigned i;
+
+    CHECK(id && xif_dummyeth_start() == id);
+    CHECK(ptos_xif_get(id, &info) && !strcmp(info.name, "en") && info.carrier);
+    CHECK(ptos_xif_send_frame(id, dummyeth_frame(info.address, info.address, 0x81)) == E_OK);
+    check_dummyeth_frame(id, info.address, info.address, 0x81);
+    CHECK(ptos_xif_send_frame(id, dummyeth_frame(other, info.address, 0x82)) == E_OK);
+    CHECK(!ptos_xif_recv(id));
+
+    for (i = 0; i < XIF_DUMMYETH_QUEUE_LIMIT; i++)
+        CHECK(ptos_xif_send_frame(id, dummyeth_frame(broadcast, info.address, i)) == E_OK);
+    CHECK(ptos_xif_send_frame(id, dummyeth_frame(broadcast, info.address, i)) == ENSMEM);
+    for (i = 0; i < XIF_DUMMYETH_QUEUE_LIMIT; i++)
+        check_dummyeth_frame(id, broadcast, info.address, i);
+    CHECK(!ptos_xif_recv(id));
+
+    CHECK(ptos_xif_send_frame(id, dummyeth_frame(broadcast, info.address, 0x83)) == E_OK);
+    CHECK(xif_dummyeth_stop() && !ptos_xif_get(id, &info) && !ptos_xif_recv(id));
+    replacement = xif_dummyeth_start();
+    CHECK(replacement > id && ptos_xif_get(replacement, &info) && info.carrier);
+    CHECK(ptos_xif_send_frame(id, dummyeth_frame(broadcast, info.address, 0x84)) == EUNDEV);
+    CHECK(!ptos_xif_recv(replacement) && xif_dummyeth_stop());
+    check_buffer_exhaustion();
+    kprintf("native XIF FreeMiNT dummyeth loopback: PASS\r\n");
 }
 
 static struct netif adapter_device;
