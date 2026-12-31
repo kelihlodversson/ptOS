@@ -14,6 +14,9 @@
 #define EXEC_FD 0x8001L
 #define FORK_FD 0x8002L
 #define WAIT_MS 5000
+#ifndef ECONNRESET
+#define ECONNRESET 316  /* GEMDOS socket error, missing in the current ptLibc header. */
+#endif
 #define CHECK(expr) ptest_assert_msg((expr), #expr)
 
 typedef union {
