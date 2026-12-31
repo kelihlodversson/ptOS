@@ -501,9 +501,9 @@ unicast and interface-local or link-local multicast need a scope. Global,
 loopback, wildcard and IPv4-mapped addresses use zero. An invalid scope
 in the address layout returns EINVAL. A missing or unavailable interface,
 or mismatched source and destination zones, returns EACCES. Retiring a
-XIF removes scoped PCBs before lwIP can reuse the zone. Existing UDP
-descriptions wake with a socket error and TCP streams fail through their
-normal readiness and error path.
+XIF removes scoped PCBs before lwIP can reuse the zone. Poll waiters on
+UDP and TCP see the loss, and SO_ERROR reports and consumes EACCES.
+An affected UDP description continues returning EACCES on I/O.
 
 Connections between private loopback and an assigned interface address
 stay on the software path. Ethernet rejects loopback addresses on the wire. Shutdown retries failed Ethernet

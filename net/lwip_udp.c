@@ -20,7 +20,8 @@ struct lwip_udp {
     struct udp_pcb *pcb;
     ULONG family;
     unsigned head, queued, queued_bytes;
-    BOOL retiring, scope_lost;
+    BOOL retiring;
+    enum { UDP_SCOPE_LIVE, UDP_SCOPE_FAILED, UDP_SCOPE_LOST } scope;
     IP_SOCKET_OPTIONS options;
     LWIP_UDP_RECORD records[UDP_RECEIVE_LIMIT];
 };
@@ -83,7 +84,7 @@ static LONG udp_allocate(UDP_REQUEST *request)
     for (i = 0; i < ARRAY_SIZE(sockets); i++) {
         LWIP_UDP_SOCKET *udp = &sockets[i];
 
-        if (udp->pcb || udp->scope_lost)
+        if (udp->pcb || udp->scope != UDP_SCOPE_LIVE)
             continue;
         udp->pcb = udp_new_ip_type(lwip_socket_ip_type(request->family, FALSE));
         if (!udp->pcb)
@@ -180,7 +181,7 @@ static LONG dispatch_udp(const LWIP_COMMAND_ARGS *args)
     ptos_lwip_assert_core();
     if (request->operation == UDP_OPEN)
         return udp_allocate(request);
-    if (udp->scope_lost)
+    if (udp->scope != UDP_SCOPE_LIVE)
         return EACCDN;
     if (udp->retiring || !udp->pcb)
         return EIHNDL;
@@ -281,7 +282,7 @@ void lwip_udp_retire(void)
             if (udp->pcb)
                 udp_remove(udp->pcb);
             udp->pcb = NULL;
-            udp->scope_lost = FALSE;
+            udp->scope = UDP_SCOPE_LIVE;
             udp->head = udp->queued = udp->queued_bytes = 0;
             udp->retiring = FALSE;
         }
@@ -335,7 +336,20 @@ LONG lwip_udp_send(LWIP_UDP_SOCKET *udp, const IP_SOCKET_NAME *name, const void 
 
 BOOL lwip_udp_scope_lost(const LWIP_UDP_SOCKET *udp)
 {
-    return udp->scope_lost;
+    return udp->scope != UDP_SCOPE_LIVE;
+}
+
+LONG lwip_udp_scope_error(const LWIP_UDP_SOCKET *udp)
+{
+    return udp->scope == UDP_SCOPE_FAILED ? EACCDN : E_OK;
+}
+
+void lwip_udp_clear_scope_error(LWIP_UDP_SOCKET *udp)
+{
+    if (udp->scope == UDP_SCOPE_FAILED) {
+        udp->scope = UDP_SCOPE_LOST;
+        fpoll_notify();
+    }
 }
 
 #if CONF_WITH_NATIVE_IP
@@ -354,7 +368,7 @@ void lwip_udp_retire_scope(unsigned zone)
         udp_remove(pcb);
         udp->pcb = NULL;
         udp->head = udp->queued = udp->queued_bytes = 0;
-        udp->scope_lost = TRUE;
+        udp->scope = UDP_SCOPE_FAILED;
         fpoll_notify();
     }
 }
