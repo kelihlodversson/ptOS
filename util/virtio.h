@@ -89,7 +89,7 @@ struct virtio_dev {
     VIRTIO_QUEUE queue0;    /* storage for the existing one-queue clients */
     VIRTIO_QUEUE *queues[VIRTIO_MAX_QUEUES];
     const struct virtio_transport *transport;
-    ULONG features_low;
+    ULONG features_low, accepted_features;
     ULONG base;             /* MMIO base address of this device's transport window */
     ULONG phys_offset;      /* physical address minus linked RAM address */
     BOOL negotiated;
@@ -129,11 +129,20 @@ BOOL virtio_probe(ULONG base, UWORD want_device_id, VIRTIO_DEV *dev);
  * virt-arm/virt-m68k MMIO map or RAM-address aliasing rules. */
 BOOL virtio_find_device(UWORD want_device_id, WORD nth, VIRTIO_DEV *dev, WORD *slot);
 
+/* Open the nth modern device using the platform transport. The required
+ * low feature bits must be present. Accept the offered optional bits. */
+BOOL virtio_open(UWORD type, UWORD index, ULONG required, ULONG optional, VIRTIO_DEV *dev);
+/* Read byte fields or one little-endian word in a consistent config generation. */
+BOOL virtio_read_device_bytes(const VIRTIO_DEV *dev, ULONG offset, UBYTE *data, UWORD length);
+BOOL virtio_read_device_word(const VIRTIO_DEV *dev, ULONG offset, UWORD *value);
+
 /* Attach queue storage before virtio_start(). Once bound, storage remains
  * owned until an acknowledged reset, even if queue enable then fails.
  * Setup and reset are serialized by the driver with its software IRQ path. */
 BOOL virtio_attach_queue(VIRTIO_DEV *dev, VIRTIO_QUEUE *queue, UWORD index);
 BOOL virtio_start(VIRTIO_DEV *dev);
+/* True while the running device retains DRIVER_OK and permits queue I/O. */
+BOOL virtio_device_healthy(const VIRTIO_DEV *dev);
 /* On timeout, keep all DMA storage and its queue bindings intact. */
 BOOL virtio_reset(VIRTIO_DEV *dev);
 BOOL virtio_owns_queue_storage(const VIRTIO_DEV *dev);
@@ -200,6 +209,8 @@ void virtio_invalidate_buffer(void *start, ULONG size);
  * check. Callers MUST validate *out_index against their queue size
  * themselves before using it as an array/descriptor subscript. */
 BOOL virtio_pop_used(VIRTIO_DEV *dev, ULONG *out_index, ULONG *out_len);
+/* True if the published completion frontier still has entries to consume. */
+BOOL virtio_queue_has_used(const VIRTIO_QUEUE *queue);
 BOOL virtio_queue_pop_used(VIRTIO_QUEUE *queue, ULONG *out_index, ULONG *out_len);
 
 #endif /* VIRTIO_H */

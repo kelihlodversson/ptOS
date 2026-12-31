@@ -39,6 +39,7 @@
 #define PCI_COMMON_DRIVER_FEATURE        12U
 #define PCI_COMMON_NUM_QUEUES            18U
 #define PCI_COMMON_DEVICE_STATUS         20U
+#define PCI_COMMON_CONFIG_GENERATION     21U
 #define PCI_COMMON_QUEUE_SELECT          22U
 #define PCI_COMMON_QUEUE_SIZE            24U
 #define PCI_COMMON_QUEUE_ENABLE          28U
@@ -289,6 +290,16 @@ static BOOL pci_write_driver_features(VIRTIO_DEV *dev, UWORD word, ULONG feature
            common_write(dev, PCI_COMMON_DRIVER_FEATURE, 4, features);
 }
 
+static BOOL pci_read_generation(const VIRTIO_DEV *dev, ULONG *generation)
+{
+    return common_read(dev, PCI_COMMON_CONFIG_GENERATION, 1, generation);
+}
+
+static BOOL pci_read_device_config(const VIRTIO_DEV *dev, ULONG offset, UWORD width, ULONG *value)
+{
+    return access_region(&dev->pci, &dev->pci.device, offset, width, FALSE, value) == PCI_SUCCESSFUL;
+}
+
 static BOOL pci_prepare_queue(VIRTIO_DEV *dev, VIRTIO_QUEUE *queue, const VIRTIO_RING_ADDRESSES *address)
 {
     ULONG count, enabled, size, off;
@@ -348,6 +359,8 @@ static const struct virtio_transport pci_transport = {
     .write_status = pci_write_device_status,
     .read_features = pci_read_device_features,
     .write_features = pci_write_driver_features,
+    .read_generation = pci_read_generation,
+    .read_config = pci_read_device_config,
     .prepare_queue = pci_prepare_queue,
     .enable_queue = pci_enable_queue,
     .finish_reset = pci_finish_device_reset,
@@ -356,7 +369,7 @@ static const struct virtio_transport pci_transport = {
     .ack_interrupt = pci_ack_device_interrupt,
 };
 
-BOOL virtio_pci_open(UWORD type, UWORD index, VIRTIO_DEV *dev)
+BOOL virtio_pci_open(UWORD type, UWORD index, ULONG required, ULONG optional, VIRTIO_DEV *dev)
 {
     VIRTIO_PCI_DEVICE pci;
     UWORD command;
@@ -370,7 +383,7 @@ BOOL virtio_pci_open(UWORD type, UWORD index, VIRTIO_DEV *dev)
     dev->pci = pci;
     dev->pci_command = command;
     dev->transport = &pci_transport;
-    return virtio_negotiate(dev);
+    return virtio_negotiate(dev, required, optional);
 }
 
 #if CONF_WITH_LWIP_LOOPBACK_TEST
@@ -422,7 +435,7 @@ static void probe_rng_dma(void)
     ULONG index, length;
     unsigned polls, i;
 
-    CHECK(virtio_pci_open(4, 0, &dev));
+    CHECK(virtio_pci_open(4, 0, 0, 0, &dev));
     CHECK(!virtio_start(&dev));
     CHECK(!virtio_attach_queue(&dev, &second, 1));
     CHECK(!virtio_dma_address(&dev, (const void *)(uintptr_t)1, sizeof(buffer), &address));

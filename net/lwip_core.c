@@ -17,6 +17,7 @@
 #include "lwip_xif.h"
 #include "xif_probe.h"
 #if CONF_WITH_VIRTIO || CONF_WITH_PCI_PC
+#include "virtio_net.h"
 #include "virtio_probe.h"
 #endif
 
@@ -206,6 +207,9 @@ BOOL lwip_core_run(BOOL after_idle)
     }
     if (core_state == CORE_DRAINING && !queued) {
         lwip_xif_probe();
+#if CONF_WITH_VIRTIO || CONF_WITH_PCI_PC
+        virtio_net_probe();
+#endif
         LWIP_ASSERT("loopback released packet storage", !lwip_stats.mem.used &&
                     !MEMP_STATS_GET(used, MEMP_PBUF_POOL));
         LWIP_ASSERT("loopback released transport PCBs", !MEMP_STATS_GET(used, MEMP_UDP_PCB) &&

@@ -333,6 +333,13 @@ c.save(sys.argv[1])' "$disk/GEMSYS/FONTS/LIBSANS.TTC" \
             set -- qemu-system-m68k -M virt -cpu m68040 -m 128 \
                 -kernel "$top/virt-m68k.elf"
         fi
+        if [ "$label" = suite ] &&
+           grep -qx '#define CONF_WITH_VIRTIO 1' "$top/obj/autoconf.h" &&
+           grep -qx '#define CONF_WITH_LWIP_LOOPBACK_TEST 1' "$top/obj/autoconf.h"; then
+            set -- "$@" -netdev hubport,id=xif0,hubid=1 -netdev hubport,id=xif1,hubid=1 \
+                -device virtio-net-device,netdev=xif0,mac=52:54:00:12:22:01,host_mtu=1400 \
+                -device virtio-net-device,netdev=xif1,mac=52:54:00:12:22:02
+        fi
         if [ -n "${QEMU_DATA_DIR:-}" ]; then
             set -- "$@" -L "$QEMU_DATA_DIR"
         fi
@@ -432,6 +439,11 @@ c.save(sys.argv[1])' "$disk/GEMSYS/FONTS/LIBSANS.TTC" \
                 -device virtio-rng-pci,disable-legacy=on,bus=fixture-bridge \
                 -device pxb,addr=08,bus_nr=64,id=fixture-root \
                 -device virtio-rng-pci,disable-legacy=on,bus=fixture-root
+            if [ "$label" = suite ]; then
+                set -- "$@" -netdev hubport,id=xif0,hubid=1 -netdev hubport,id=xif1,hubid=1 \
+                    -device virtio-net-pci,disable-legacy=on,netdev=xif0,mac=52:54:00:12:22:01,bus=pci.0,addr=09,romfile=,host_mtu=1400 \
+                    -device virtio-net-pci,disable-legacy=on,netdev=xif1,mac=52:54:00:12:22:02,bus=pci.0,addr=0a,romfile=
+            fi
         fi
         if [ -n "${QEMU_DATA_DIR:-}" ]; then
             set -- "$@" -L "$QEMU_DATA_DIR"
@@ -728,6 +740,14 @@ fi
 
 # The kernel fixture must complete real protocol exchange and idle timers.
 if grep -q '^#define CONF_WITH_LWIP_LOOPBACK_TEST 1' "$top/obj/autoconf.h"; then
+    if grep -qx '#define CONF_WITH_VIRTIO 1' "$top/obj/autoconf.h" ||
+       grep -qx '#define CONF_WITH_PCI_PC 1' "$top/obj/autoconf.h"; then
+        if grep -aqF 'native virtio-net XIF Ethernet on two queues: PASS' "$suite_log"; then
+            record 'native virtio-net XIF' PASS
+        else
+            record 'native virtio-net XIF' FAIL 'configured Ethernet exchange did not pass'
+        fi
+    fi
     if grep -qx '#define CONF_WITH_PCI_PC 1' "$top/obj/autoconf.h"; then
         if grep -aqE 'native virtio PCI firmware BAR [0-9a-f]{8}:[0-9a-f]{8} and config window: PASS' "$suite_log" &&
            grep -aqE 'native virtio PCI bridge bus [0-9]+: PASS' "$suite_log" &&

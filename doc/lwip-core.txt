@@ -170,6 +170,19 @@ that a device-writable buffer is filled through DMA, then resets it. The
 fixture gives this device a deterministic zero source for byte-for-byte
 verification. This source is specific to the transport test.
 
+Virtio Ethernet qualification
+------------------------------
+
+The main regression boot creates two native XIF interfaces on a private
+QEMU hub. Each uses independent virtio receive and transmit queues. The
+driver reads the MAC address and optional MTU and link status through
+generation-checked configuration reads. The root polls the rings and
+hands complete frames to XIF. The probe verifies unicast ARP and IPv6
+multicast frames, checks backpressure and credit recovery at a full transmit
+ring, then confirms that traffic flows after both devices reset and reopen.
+The driver checks device status before accepting traffic and takes a device
+requesting reset offline.
+
 Execution
 ---------
 
