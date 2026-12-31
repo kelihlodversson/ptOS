@@ -804,6 +804,11 @@ if grep -q '^#define CONF_WITH_LWIP_LOOPBACK_TEST 1' "$top/obj/autoconf.h"; then
     else
         record 'native XIF interface configuration' FAIL 'configured addressing and credential checks did not pass'
     fi
+    if grep -aqF 'native kernel randomness primitives: PASS' "$suite_log"; then
+        record 'native kernel randomness primitives' PASS
+    else
+        record 'native kernel randomness primitives' FAIL 'configured known-answer probe did not pass'
+    fi
     if grep -aqF 'native lwIP dual-stack loopback, bounded queues and idle timers: PASS' "$suite_log"; then
         record 'native lwIP loopback' PASS
     else

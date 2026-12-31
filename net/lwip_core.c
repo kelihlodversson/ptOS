@@ -2,6 +2,8 @@
 #include "emutos.h"
 #include "biosdefs.h"
 #include "fpoll_kernel.h"
+#include "gemerror.h"
+#include "krandom.h"
 #include "ksched.h"
 #include "lwip_core.h"
 #include "lwip_stream.h"
@@ -140,6 +142,13 @@ static void core_start(void)
 {
     ip4_addr_t address, mask;
     ip6_addr_t address6;
+    uint8_t sample = 0xa5;
+
+    LWIP_ASSERT("kernel randomness known answers", krandom_known_answers());
+    if (!krandom_ready())
+        LWIP_ASSERT("unseeded kernel randomness leaves output untouched",
+                    krandom_read(&sample, sizeof(sample)) == EAGAIN && sample == 0xa5);
+    kprintf("native kernel randomness primitives: PASS\r\n");
 
     xif_probe_registry();
     xif_probe_buffers();

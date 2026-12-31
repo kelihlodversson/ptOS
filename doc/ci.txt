@@ -48,8 +48,11 @@ the B2 build. This removes one runner job and a regression boot. All
 builds requires the combined lane.
 
 The standard native timer profiles on ARM, m68k and x32 enable the
-isolated lwIP loopback fixture. The existing suite log must contain the
-XIF registry receipt for validation, capacity, physical carrier updates,
+isolated lwIP loopback fixture. The existing suite checks the published
+ChaCha20 and BLAKE2s kernel randomness vectors in native builds, including
+big-endian m68k. The x32 ELF job also exercises the kernel randomness
+readiness, extraction, fast key erasure and reseed lifecycle in a hosted
+harness. The existing suite log must contain the XIF registry receipt for validation, capacity, physical carrier updates,
 deregistration and stable interface IDs across slot reuse. A separate XIF
 packet-buffer receipt covers buffer exhaustion, ownership and device queue
 teardown. The Ethernet receipt covers full frame and stripped-header receive,

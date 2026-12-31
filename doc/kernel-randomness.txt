@@ -1,0 +1,45 @@
+Kernel randomness
+
+The kernel randomness service combines a BLAKE2s input pool and a
+ChaCha20 generator with fast key erasure. The scalar primitives, keyed
+pool extraction, and output construction come from Linux v6.12
+(adc218676eef25575469234709c2d87185ca223a). The source files preserve the
+upstream attribution. The port uses fixed-width words and explicitly
+little-endian encoding on every architecture.
+
+A trusted kernel provider calls krandom_mix() with up to 64 bytes at a
+time. The provider supplies a conservative entropy estimate. Samples
+without a qualified estimate can be mixed with zero credit. The pool
+collects 256 credited bits before the generator becomes ready. Each
+additional 256 credited bits triggers a reseed and starts a new credit
+window. BLAKE2s keyed by the completed pool digest uses counter 0 to
+rekey the pool and counter 1 to seed the generator. The optional
+architecture words in Linux's extraction block are zero because all
+providers contribute through the input pool.
+
+A positive-length krandom_read() before readiness returns EAGAIN and
+leaves its destination untouched. A single read writes up to 128
+bytes. The first half of the first ChaCha20 block replaces the stored
+key. Output starts in the second half of that block and continues
+through at most two more blocks. Temporary generator state is erased
+before interrupts are restored. krandom_uniform() draws an integer
+below an exclusive bound using rejection sampling with a bounded draw
+budget. It returns EAGAIN if the budget is exhausted.
+
+The APIs operate in process context on kernel storage. A boot CPU
+critical section serializes state changes and bounds the work to one
+sample or one output request. Userspace copies and provider I/O belong
+outside this section. The existing XBIOS Random call is independent of
+this service.
+
+The core starts without trusted entropy. The provider and userspace
+interfaces are tracked separately. A lifecycle owner that detects
+restored state must invalidate the generator and its input pool with
+krandom_invalidate() before allowing reads and obtain fresh trusted
+entropy. This core adds no automatic VM restore notification.
+
+The hosted regression verifies published primitive vectors, the output
+schedule, initial readiness, reseeding, invalidation and bounded
+sampling. The standard native QEMU network profile also checks the
+published primitive vectors and verifies the unseeded read when the
+generator is unready.
