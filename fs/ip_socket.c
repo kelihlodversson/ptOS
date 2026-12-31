@@ -4,6 +4,7 @@
 #include "gemerror.h"
 #include "ip_socket.h"
 #include "kheap.h"
+#include "kproc.h"
 #include "ksched.h"
 #include "string.h"
 #include "unix_socket_abi.h"
@@ -43,6 +44,7 @@ LONG ip_socket_read_name(ULONG family, ULONG address, ULONG length, BOOL bind, I
 #endif
     unsigned size;
     BOOL v4mapped;
+    UWORD port;
     LONG rc;
 
     if (length != ip_socket_address_size(family))
@@ -92,10 +94,17 @@ LONG ip_socket_read_name(ULONG family, ULONG address, ULONG length, BOOL bind, I
             return EINVAL;
     }
 #endif
+    port = ((UWORD)value.v4.port[0] << 8) | value.v4.port[1];
+    if (bind && port && port < 1024) {
+        KPROC_CREDENTIALS credentials;
+
+        if (!kproc_credentials(run, &credentials) || credentials.user.effective)
+            return EACCDN;
+    }
     memset(name, 0, sizeof(*name));
     if (family == PTOS_AF_INET6)
         name->scope = value.v6.scope;
-    name->port = ((UWORD)value.v4.port[0] << 8) | value.v4.port[1];
+    name->port = port;
     memcpy(name->address, bytes, size);
     return name->port || bind ? E_OK : EINVAL;
 }
