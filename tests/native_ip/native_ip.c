@@ -39,6 +39,19 @@ static void own_address_datagram(long sender, IP_ADDRESS destination, socklen_t 
     close(receiver);
 }
 
+static void bound_subnet_datagram(const IP_ADDRESS *source, const IP_ADDRESS *peer, socklen_t size)
+{
+    long fd = socket(source->v4.family, SOCK_DGRAM, 0);
+
+    CHECK(fd >= 0);
+    if (fd < 0)
+        return;
+    CHECK(bind(fd, &source->sa, size) == 0);
+    /* Neighbor discovery can queue this datagram without a listening peer. */
+    CHECK(sendto(fd, "S", 1, 0, &peer->sa, size) == 1);
+    close(fd);
+}
+
 static void mixed_address_stream(const IP_ADDRESS *source, IP_ADDRESS destination, socklen_t size)
 {
     POLLFD event = {.events = POLLIN};
@@ -165,6 +178,7 @@ void test_native_ip(void)
     own.v4.family = source.v4.family = AF_INET;
     memcpy(own.v4.address, config.ipv4, sizeof(config.ipv4));
     memcpy(source.v4.address, other.ipv4, sizeof(other.ipv4));
+    bound_subnet_datagram(&own, &peer4, sizeof(own.v4));
     own_address_datagram(udp4, own, sizeof(own.v4));
     bound = socket(AF_INET, SOCK_DGRAM, 0);
     CHECK(bound >= 0);
@@ -180,6 +194,7 @@ void test_native_ip(void)
     own = source = (IP_ADDRESS){.v6 = {.family = PTOS_AF_INET6}};
     memcpy(own.v6.address, config.ipv6, sizeof(config.ipv6));
     memcpy(source.v6.address, other.ipv6, sizeof(other.ipv6));
+    bound_subnet_datagram(&own, &peer6, sizeof(own.v6));
     own_address_datagram(udp6, own, sizeof(own.v6));
     bound = socket(PTOS_AF_INET6, SOCK_DGRAM, 0);
     CHECK(bound >= 0);

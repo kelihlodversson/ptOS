@@ -220,10 +220,10 @@ struct netif *ptos_lwip_ip4_route(const ip4_addr_t *source, const ip4_addr_t *de
     if (source && ip4_addr_isloopback(source))
         return &loopback;
     if (ip4_addr_isloopback(destination)) {
-        netif = lwip_xif_local_route4(NULL, source);
+        netif = lwip_xif_route4(NULL, source);
         return netif ? netif : &loopback;
     }
-    return lwip_xif_local_route4(source, destination);
+    return lwip_xif_route4(source, destination);
 }
 
 struct netif *ptos_lwip_ip6_route(const ip6_addr_t *source, const ip6_addr_t *destination)
@@ -231,10 +231,10 @@ struct netif *ptos_lwip_ip6_route(const ip6_addr_t *source, const ip6_addr_t *de
     struct netif *netif;
 
     if (ip6_addr_isloopback(destination)) {
-        netif = lwip_xif_local_route6(NULL, source);
+        netif = lwip_xif_route6(NULL, source);
         return netif ? netif : &loopback;
     }
-    return lwip_xif_local_route6(source, destination);
+    return lwip_xif_route6(source, destination);
 }
 #endif
 

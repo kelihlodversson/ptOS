@@ -108,28 +108,28 @@ ULONG lwip_xif_local_id6(const ip6_addr_t *address)
     return port ? port->id : 0;
 }
 
-struct netif *lwip_xif_local_route4(const ip4_addr_t *source, const ip4_addr_t *destination)
+struct netif *lwip_xif_route4(const ip4_addr_t *source, const ip4_addr_t *destination)
 {
     struct xif_port *target = local_port4(destination);
-    struct xif_port *sender;
+    struct xif_port *sender = local_port4(source);
 
-    if (!target)
-        return NULL;
-    /* A bound UDP sender must retain its source netif. The output callback
-     * below resolves the delivery interface independently. */
-    sender = local_port4(source);
-    return sender ? &sender->netif : &target->netif;
+    /* A bound UDP sender must retain its source netif. For nonlocal
+     * destinations only override the subnet scan when that route is live. */
+    if (sender && (target || (netif_is_link_up(&sender->netif) &&
+        ip4_addr_net_eq(source, destination, netif_ip4_netmask(&sender->netif)))))
+        return &sender->netif;
+    return target ? &target->netif : NULL;
 }
 
-struct netif *lwip_xif_local_route6(const ip6_addr_t *source, const ip6_addr_t *destination)
+struct netif *lwip_xif_route6(const ip6_addr_t *source, const ip6_addr_t *destination)
 {
     struct xif_port *target = local_port6(destination);
-    struct xif_port *sender;
+    struct xif_port *sender = local_port6(source);
 
-    if (!target)
-        return NULL;
-    sender = local_port6(source);
-    return sender ? &sender->netif : &target->netif;
+    /* The configured IPv6 static address implies a /64 on-link prefix. */
+    if (sender && (target || (netif_is_link_up(&sender->netif) && ip6_addr_net_eq(source, destination))))
+        return &sender->netif;
+    return target ? &target->netif : NULL;
 }
 
 static err_t port_output4(struct netif *netif, struct pbuf *packet, const ip4_addr_t *destination)
