@@ -8,6 +8,7 @@
 /* Arm a dedicated test launch from the boot controller. */
 void lwip_core_arm(void);
 BOOL lwip_core_armed(void);
+BOOL lwip_core_qualified(void);
 struct netif;
 struct netif *lwip_test_loopback(void);
 /* The sole THREAD in the armed launch participates before entering user mode. */

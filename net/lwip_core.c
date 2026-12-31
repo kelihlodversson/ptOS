@@ -79,7 +79,7 @@ LONG lwip_core_status(void)
 }
 
 #if CONF_WITH_LWIP_LOOPBACK_TEST
-static BOOL lwip_core_qualified(void)
+BOOL lwip_core_qualified(void)
 {
     return lwip_core_status() == E_OK;
 }
