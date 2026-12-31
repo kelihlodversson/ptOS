@@ -1655,7 +1655,7 @@ ifneq ($(CONF_WITH_LWIP),y)
 TEST_SUITES := $(filter-out tcp_loopback udp_loopback,$(TEST_SUITES))
 endif
 ifneq ($(CONF_WITH_NATIVE_IP),y)
-TEST_SUITES := $(filter-out native_ip,$(TEST_SUITES))
+TEST_SUITES := $(filter-out native_ip native_ip_peer,$(TEST_SUITES))
 endif
 
 # shared_vm tests shared-VM Pexec 4/104, which only m68k MMU kernels with the
