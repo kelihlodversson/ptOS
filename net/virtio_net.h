@@ -8,7 +8,7 @@
 ULONG virtio_net_start(UWORD index);
 BOOL virtio_net_poll(void);
 unsigned virtio_net_start_all(void);
-void virtio_net_stop_all(void);
+BOOL virtio_net_stop_all(void);
 BOOL virtio_net_stop(UWORD index);
 void virtio_net_probe(void);
 

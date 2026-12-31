@@ -485,8 +485,12 @@ IPv6 endpoints require stable XIF IDs and are tracked by #1221.
 TCP uses a bounded 512-byte MSS, a 2048-byte receive window and a
 1024-byte send buffer, without window scaling, timestamps, SACK or
 out-of-order queuing. IP fragmentation and reassembly remain disabled.
-Shutdown disables the Ethernet device queues before invalidating the
-CSPRNG and clears the TCP ISN key.
+Packets for its configured local addresses use the same bounded
+software queue as private loopback. Each packet retains the stable
+XIF ID for delivery. Ethernet drops IP packets carrying loopback
+source or destination addresses. Shutdown retries failed Ethernet
+resets once, clears the TCP ISN key and invalidates the CSPRNG. An
+unconfirmed reset halts the kernel with queue storage still reserved.
 
 CONF_WITH_LWIP_LOOPBACK_TEST defaults off and is selectable for virt ARM,
 virt m68k and the x86-64 kernel when native IP is disabled. It uses a
@@ -508,7 +512,7 @@ NATIVE_IP_TEST=1 runs tools/ci-regression.sh with the production
 IP configuration and trusted virtio RNG on the same native platforms.
 The production pass checks seeded loopback TCP/UDP, the discovered
 Ethernet interface's down-to-configured transition, IPv6 DAD and
-the selected local addresses on connected UDP sockets. The cold-boot
+the selected local addresses and own-address traffic on UDP sockets. The cold-boot
 VM has the same Ethernet device without the trusted RNG. It verifies
 that IPv4 and IPv6 socket creation still returns EAGAIN and that local
 sockets still work. The eager x32, ARM staging and m68k descriptor

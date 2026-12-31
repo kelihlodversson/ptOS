@@ -195,6 +195,21 @@ static void check_tcp_isolation(BOOL legacy)
     CHECK(tcp_close(listener) == ERR_OK);
 }
 
+static void check_ipv6_loopback_admission(BOOL legacy)
+{
+    UBYTE frame[sizeof(ipv6_udp)];
+    static const UBYTE loopback_address[16] = {[15] = 1};
+    STAT_COUNTER received = lwip_stats.udp.recv;
+    STAT_COUNTER ipv6_received = lwip_stats.ip6.recv;
+
+    memcpy(frame, ipv6_udp, sizeof(frame));
+    /* The input filter must discard reserved wire addresses before UDP. */
+    memcpy(frame + PTOS_XIF_ETH_HEADER_SIZE + 8, loopback_address, sizeof(loopback_address));
+    xif_probe_adapter_input(frame, sizeof(frame), legacy);
+    CHECK(!lwip_xif_run());
+    CHECK(lwip_stats.ip6.recv == ipv6_received + 1 && lwip_stats.udp.recv == received);
+}
+
 static void check_adapter(BOOL native_output)
 {
     ULONG id = xif_probe_adapter_register(native_output);
@@ -213,6 +228,7 @@ static void check_adapter(BOOL native_output)
     CHECK(!lwip_xif_run() && !received);
     udp_bind_netif(socket, netif);
     check_tcp_isolation(!native_output);
+    check_ipv6_loopback_admission(!native_output);
     xif_probe_adapter_input(arp_request, sizeof(arp_request), !native_output);
     xif_probe_adapter_input(ipv6_udp, sizeof(ipv6_udp), !native_output);
     CHECK(!lwip_xif_run() && received == 1 && xif_probe_adapter_replies() == 1);

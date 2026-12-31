@@ -328,10 +328,15 @@ unsigned virtio_net_start_all(void)
     return count;
 }
 
-void virtio_net_stop_all(void)
+BOOL virtio_net_stop_all(void)
 {
     UWORD index;
+    BOOL stopped = TRUE;
 
-    for (index = 0; index < VIRTIO_NET_PORTS; index++)
-        virtio_net_stop(index);
+    for (index = 0; index < VIRTIO_NET_PORTS; index++) {
+        /* Shutdown has no subsequent worker pass to finish a reset. */
+        if (!virtio_net_stop(index) && !virtio_net_stop(index))
+            stopped = FALSE;
+    }
+    return stopped;
 }

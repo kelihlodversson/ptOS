@@ -233,6 +233,11 @@ for character in sys.argv[1] + "\r":
 # EmuCON prompt on C:, or to the desktop's INF autorun.
 start_vm() {
     label=$1
+    suite_network=false
+    case $label in
+        suite) suite_network=true ;;
+        cuis | sysfont) suite_network=$native_ip ;;
+    esac
     stop_vm
     log=$work/$label.log
     echo "$log" >>"$logs"
@@ -344,11 +349,11 @@ c.save(sys.argv[1])' "$disk/GEMSYS/FONTS/LIBSANS.TTC" \
             set -- qemu-system-m68k -M virt -cpu m68040 -m 128 \
                 -kernel "$top/virt-m68k.elf"
         fi
-        if [ "$label" = suite ] && [ "$virtio_entropy" = true ]; then
+        if [ "$suite_network" = true ] && [ "$virtio_entropy" = true ]; then
             set -- "$@" -object rng-random,id=trusted-entropy,filename=/dev/urandom \
                 -device virtio-rng-device,rng=trusted-entropy,max-bytes=16,period=10
         fi
-        if [ "$native_ip" = true ] && { [ "$label" = suite ] || [ "$label" = coldboot ]; }; then
+        if [ "$native_ip" = true ] && { [ "$suite_network" = true ] || [ "$label" = coldboot ]; }; then
             set -- "$@" -netdev hubport,id=production,hubid=1 \
                 -device virtio-net-device,netdev=production,mac=52:54:00:12:24:01
         fi
@@ -449,11 +454,11 @@ c.save(sys.argv[1])' "$disk/GEMSYS/FONTS/LIBSANS.TTC" \
         fi
         rm -f "$work/mon.sock"
         set -- qemu-system-x86_64 -machine pc -m 256 -cpu qemu64,+pdpe1gb
-        if [ "$label" = suite ] && [ "$virtio_entropy" = true ]; then
+        if [ "$suite_network" = true ] && [ "$virtio_entropy" = true ]; then
             set -- "$@" -object rng-random,id=trusted-entropy,filename=/dev/urandom \
                 -device virtio-rng-pci,disable-legacy=on,addr=04,rng=trusted-entropy,max-bytes=16,period=10
         fi
-        if [ "$native_ip" = true ] && { [ "$label" = suite ] || [ "$label" = coldboot ]; }; then
+        if [ "$native_ip" = true ] && { [ "$suite_network" = true ] || [ "$label" = coldboot ]; }; then
             set -- "$@" -netdev hubport,id=production,hubid=1 \
                 -device virtio-net-pci,disable-legacy=on,netdev=production,mac=52:54:00:12:24:01,addr=09,romfile=
         fi

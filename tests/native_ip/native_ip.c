@@ -18,6 +18,26 @@ typedef union {
 
 void test_native_ip(void);
 
+static void own_address_datagram(long sender, IP_ADDRESS destination, socklen_t size)
+{
+    POLLFD event = {.events = POLLIN};
+    socklen_t length = size;
+    char result = 0;
+    long receiver = socket(destination.v4.family, SOCK_DGRAM, 0);
+
+    CHECK(receiver >= 0);
+    if (receiver < 0)
+        return;
+    event.fd = receiver;
+    CHECK(bind(receiver, &destination.sa, size) == 0);
+    CHECK(getsockname(receiver, &destination.sa, &length) == 0 && length == size);
+    CHECK(connect(sender, &destination.sa, size) == 0);
+    CHECK(send(sender, "L", 1, 0) == 1);
+    CHECK(Fpoll_time64(&event, 1, 1000) == 1 && event.revents == POLLIN);
+    CHECK(recv(receiver, &result, 1, MSG_DONTWAIT) == 1 && result == 'L');
+    close(receiver);
+}
+
 void test_native_ip(void)
 {
     static const IP_ADDRESS peer4 = {
@@ -32,7 +52,7 @@ void test_native_ip(void)
         .ipv4 = {192, 0, 2, 1}, .mask = {255, 255, 255, 0},
         .ipv6 = {0x20, 1, 0x0d, 0xb8, [15] = 1},
     };
-    IP_ADDRESS local = {0};
+    IP_ADDRESS local = {0}, own = {0};
     socklen_t length;
     long udp4 = socket(AF_INET, SOCK_DGRAM, 0);
     long udp6 = socket(PTOS_AF_INET6, SOCK_DGRAM, 0);
@@ -72,6 +92,12 @@ void test_native_ip(void)
     CHECK(getsockname(udp6, &local.sa, &length) == 0 && length == sizeof(local.v6) &&
           local.v6.family == PTOS_AF_INET6 && local.v6.port[0] >= 192 &&
           !memcmp(local.v6.address, config.ipv6, sizeof(config.ipv6)));
+    own.v4.family = AF_INET;
+    memcpy(own.v4.address, config.ipv4, sizeof(config.ipv4));
+    own_address_datagram(udp4, own, sizeof(own.v4));
+    own = (IP_ADDRESS){.v6 = {.family = PTOS_AF_INET6}};
+    memcpy(own.v6.address, config.ipv6, sizeof(config.ipv6));
+    own_address_datagram(udp6, own, sizeof(own.v6));
     config = (PTOS_IP_IF_CONFIG){.version = PTOS_IP_IF_VERSION, .size = sizeof(config), .id = info.id};
     CHECK(Fcntl(udp4, (long)&config, PTOS_IP_IF_SET) == 0);
 done:

@@ -22,6 +22,7 @@
 #define LWIP_UDP 1
 #define LWIP_HOOK_FILENAME "lwip_random.h"
 #define LWIP_HOOK_TCP_ISN ptos_lwip_tcp_isn
+#define LWIP_HOOK_IP6_INPUT ptos_lwip_ip6_input
 #if CONF_WITH_NATIVE_IP
 #define LWIP_HOOK_IP4_INPUT ptos_lwip_ip4_input
 #define LWIP_HOOK_IP4_ROUTE_SRC ptos_lwip_ip4_route

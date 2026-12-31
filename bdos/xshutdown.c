@@ -120,6 +120,10 @@ static void close_files(void)
 
 long xshutdown(LONG mode)
 {
+#if CONF_WITH_NATIVE_IP
+    BOOL ethernet_stopped;
+#endif
+
     if (mode < SHUT_POWER || mode > SHUT_HALT)
         return ERANGE;
     if (shutting_down)
@@ -145,11 +149,18 @@ long xshutdown(LONG mode)
     }
     flop_shutdown();
 #if CONF_WITH_NATIVE_IP
-    lwip_core_shutdown();
+    ethernet_stopped = lwip_core_shutdown();
 #endif
 #if CONF_WITH_TRUSTED_VIRTIO_RNG
     virtio_rng_stop();
     krandom_invalidate();
+#endif
+
+#if CONF_WITH_NATIVE_IP
+    if (!ethernet_stopped) {
+        kprintf("Shutdown: virtio Ethernet reset incomplete, DMA storage retained\r\n");
+        halt();
+    }
 #endif
 
     switch (mode)

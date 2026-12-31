@@ -14,7 +14,7 @@ struct netif *lwip_test_loopback(void);
 /* The sole THREAD in the armed launch participates before entering user mode. */
 void lwip_core_qualify(void);
 #else
-void lwip_core_shutdown(void);
+BOOL lwip_core_shutdown(void);
 #endif
 LONG lwip_core_status(void);
 BOOL lwip_core_active(void);

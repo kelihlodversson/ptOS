@@ -7,6 +7,7 @@
 #include "lwip/ethip6.h"
 #include "lwip/netif.h"
 #if CONF_WITH_NATIVE_IP
+#include "lwip/ip.h"
 #include "lwip/prot/ip4.h"
 #endif
 #include "lwip/sys.h"
@@ -57,12 +58,25 @@ static err_t link_output(struct netif *netif, struct pbuf *packet)
 #if CONF_WITH_NATIVE_IP
 static err_t port_output4(struct netif *netif, struct pbuf *packet, const ip4_addr_t *destination)
 {
+    const struct xif_port *port = netif->state;
     ip4_addr_t source;
 
+    if (ip4_addr_eq(destination, netif_ip4_addr(netif)))
+        return lwip_local_enqueue(packet, port->id);
     if (pbuf_copy_partial(packet, &source.addr, sizeof(source.addr), offsetof(struct ip_hdr, src)) !=
         sizeof(source.addr) || ip4_addr_isloopback(&source) || ip4_addr_isloopback(destination))
         return ERR_RTE;
     return etharp_output(netif, packet, destination);
+}
+
+static err_t port_output6(struct netif *netif, struct pbuf *packet, const ip6_addr_t *destination)
+{
+    const struct xif_port *port = netif->state;
+    s8_t index = netif_get_ip6_addr_match(netif, destination);
+
+    if (index >= 0 && ip6_addr_isvalid(netif_ip6_addr_state(netif, index)))
+        return lwip_local_enqueue(packet, port->id);
+    return ethip6_output(netif, packet, destination);
 }
 #endif
 
@@ -84,10 +98,11 @@ static err_t port_init(struct netif *netif)
         netif->flags |= NETIF_FLAG_LINK_UP;
 #if CONF_WITH_NATIVE_IP
     netif->output = port_output4;
+    netif->output_ip6 = port_output6;
 #else
     netif->output = etharp_output;
-#endif
     netif->output_ip6 = ethip6_output;
+#endif
     netif->linkoutput = link_output;
     return ERR_OK;
 }
@@ -102,6 +117,19 @@ static struct netif *find_port(ULONG id)
     }
     return NULL;
 }
+
+#if CONF_WITH_NATIVE_IP
+void lwip_xif_local_input(ULONG id, struct pbuf *packet)
+{
+    struct netif *netif = find_port(id);
+    struct ptos_xif_info info;
+
+    if (netif && netif_is_up(netif) && ptos_xif_get(id, &info) &&
+        ip_input(packet, netif) == ERR_OK)
+        return;
+    pbuf_free(packet);
+}
+#endif
 
 static void sync_ports(void)
 {
