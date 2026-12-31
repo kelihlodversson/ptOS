@@ -2030,7 +2030,7 @@ rebootv.tos: obj/reboot.o
 coldbtv.tos: obj/coldboot.o
 haltv.tos: obj/halt.o
 pwroffv.tos rebootv.tos coldbtv.tos haltv.tos: $(TEST_VECTOR_STARTUP) $(LIBCMINI_LIB)
-	$(TEST_LD) $(TEST_LDFLAGS) $^ $(TEST_LIBS) -o $@
+	$(TEST_LD) $(TEST_LDFLAGS) $(filter-out $(LIBCMINI_LIB),$^) $(LIBCMINI_LIB) $(TEST_LIBS) -o $@
 
 ifeq ($(TEST_VECTOR_CONSOLE),y)
 TEST_VECTOR_FILES += cliargs.tos
