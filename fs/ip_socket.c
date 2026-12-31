@@ -31,10 +31,10 @@ ULONG ip_socket_address_size(ULONG family)
 LONG ip_socket_read_name(ULONG family, ULONG address, ULONG length, BOOL bind, IP_SOCKET_NAME *name)
 {
     static const UBYTE zero[16] = {0};
+    static const UBYTE mapped[12] = {[10] = 0xff, [11] = 0xff};
 #if CONF_WITH_LWIP_LOOPBACK_TEST
     static const UBYTE loop4[4] = {127, 0, 0, 1};
     static const UBYTE loop6[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
-    static const UBYTE mapped[12] = {[10] = 0xff, [11] = 0xff};
 #endif
     IP_ADDRESS value;
     const UBYTE *bytes;
@@ -42,6 +42,7 @@ LONG ip_socket_read_name(ULONG family, ULONG address, ULONG length, BOOL bind, I
     const UBYTE *loop;
 #endif
     unsigned size;
+    BOOL v4mapped;
     LONG rc;
 
     if (length != ip_socket_address_size(family))
@@ -68,15 +69,17 @@ LONG ip_socket_read_name(ULONG family, ULONG address, ULONG length, BOOL bind, I
 #endif
         size = sizeof(value.v4.address);
     }
+    v4mapped = family == PTOS_AF_INET6 && !memcmp(bytes, mapped, sizeof(mapped));
 #if CONF_WITH_LWIP_LOOPBACK_TEST
     if (memcmp(bytes, loop, size) && (!bind || memcmp(bytes, zero, size))) {
-        if (family != PTOS_AF_INET6 || memcmp(bytes, mapped, sizeof(mapped)) ||
+        if (!v4mapped ||
             (memcmp(bytes + sizeof(mapped), loop4, sizeof(loop4)) &&
              (!bind || memcmp(bytes + sizeof(mapped), zero, sizeof(loop4)))))
             return EACCDN;
     }
 #else
-    if (!bind && !memcmp(bytes, zero, size))
+    if (!bind && (!memcmp(bytes, zero, size) ||
+                  (v4mapped && !memcmp(bytes + sizeof(mapped), zero, size - sizeof(mapped)))))
         return EINVAL;
     /* Scoped endpoints require a stable XIF ID before they can be routed. */
     if (family == PTOS_AF_INET6 && ((bytes[0] == 0xfe && (bytes[1] & 0xc0) == 0x80) ||

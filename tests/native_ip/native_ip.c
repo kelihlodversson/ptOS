@@ -46,6 +46,9 @@ void test_native_ip(void)
     static const IP_ADDRESS peer6 = {
         .v6 = {.family = PTOS_AF_INET6, .port = {0, 9}, .address = {0x20, 1, 0x0d, 0xb8, [15] = 2}},
     };
+    static const IP_ADDRESS mapped_any = {
+        .v6 = {.family = PTOS_AF_INET6, .port = {0, 9}, .address = {[10] = 0xff, [11] = 0xff}},
+    };
     PTOS_IP_IF_CONFIG info = {.version = PTOS_IP_IF_VERSION, .size = sizeof(info)};
     PTOS_IP_IF_CONFIG config = {
         .version = PTOS_IP_IF_VERSION, .size = sizeof(config), .flags = PTOS_IP_IF_UP,
@@ -63,6 +66,8 @@ void test_native_ip(void)
     if (udp4 < 0 || udp6 < 0)
         goto done;
     CHECK(bind(udp4, &peer4.sa, sizeof(peer4.v4)) == -1 && errno == EACCES);
+    CHECK(connect(udp6, &mapped_any.sa, sizeof(mapped_any.v6)) == -1 && errno == EINVAL);
+    CHECK(sendto(udp6, "L", 1, MSG_DONTWAIT, &mapped_any.sa, sizeof(mapped_any.v6)) == -1 && errno == EINVAL);
     if (Fcntl(udp4, (long)&info, PTOS_IP_IF_NEXT) != 0) {
         ptest_assert_msg(0, "expected a seeded virtio Ethernet interface");
         goto done;
