@@ -11,6 +11,11 @@
 #include "test.h"
 #include <mint/osbind.h>
 #include <string.h>
+#ifdef TEST_WITH_IP_SOCKET_LIFETIME
+#include <sys/socket.h>
+void ip_socket_lifetime_run(void);
+int ip_socket_lifetime_exec(int type);
+#endif
 #if defined(TEST_WITH_LOCAL_SOCKET_SUITE) && defined(TEST_WITH_FORK)
 void local_sockets_run(void);
 #endif
@@ -50,6 +55,20 @@ int main(int argc, char **argv)
 {
     const char *role = test_entry_argument(argc, argv);
     int failures;
+
+#ifdef TEST_WITH_IP_SOCKET_LIFETIME
+    if (!strcmp(role, "--ip-exec-udp"))
+        return ip_socket_lifetime_exec(SOCK_DGRAM);
+    if (!strcmp(role, "--ip-exec-tcp"))
+        return ip_socket_lifetime_exec(SOCK_STREAM);
+    if (!strcmp(role, "--ip-lifetime")) {
+        ptest_log_append();
+        ip_socket_lifetime_run();
+        failures = ptest_failures();
+        ptest_log_flush();
+        return failures;
+    }
+#endif
 
 #if defined(TEST_WITH_LOCAL_SOCKET_SUITE) && defined(TEST_WITH_FORK)
     if (!strcmp(role, "--local-sockets")) {

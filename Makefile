@@ -1654,6 +1654,9 @@ endif
 ifneq ($(CONF_WITH_LWIP),y)
 TEST_SUITES := $(filter-out tcp_loopback udp_loopback,$(TEST_SUITES))
 endif
+ifneq ($(CONF_WITH_LWIP)$(CONF_WITH_FORK)$(CONF_WITH_EXEC_REPLACE)$(CONF_WITH_SIGNALS),yyyy)
+TEST_SUITES := $(filter-out ip_socket_lifetime,$(TEST_SUITES))
+endif
 ifneq ($(CONF_WITH_NATIVE_IP),y)
 TEST_SUITES := $(filter-out native_ip native_ip_peer,$(TEST_SUITES))
 endif
@@ -1804,6 +1807,7 @@ TEST_CFLAGS = $(TEST_CPUFLAGS) $(CSTANDARD) $(OPTFLAGS) $(DEBUGFLAGS) \
               $(if $(filter y,$(CONF_WITH_PROCESS_FILES_TEST)),-DTEST_WITH_PROCESS_FILES) \
               -DTEST_WITH_FPOLL_TIME64 \
               $(if $(filter local_sockets,$(TEST_SUITES)),-DTEST_WITH_LOCAL_SOCKET_SUITE) \
+              $(if $(filter ip_socket_lifetime,$(TEST_SUITES)),-DTEST_WITH_IP_SOCKET_LIFETIME) \
               -DTEST_WITH_FPIPE \
               $(if $(CONF_WITH_NATIVE_IP),-DTEST_WITH_NATIVE_IP) \
               $(if $(filter y,$(CONF_WITH_VOLUMEFS)),-DTEST_WITH_VOLUMEFS) \
