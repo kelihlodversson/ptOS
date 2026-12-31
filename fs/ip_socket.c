@@ -53,7 +53,7 @@ LONG ip_socket_read_name(ULONG family, ULONG address, ULONG length, BOOL bind, I
     if (value.v4.family != family)
         return EAFNOSUPPORT;
     if (family == PTOS_AF_INET6) {
-        if (value.v6.scope || memcmp(value.v6.flowinfo, zero, 4))
+        if (memcmp(value.v6.flowinfo, zero, 4))
             return EINVAL;
         bytes = value.v6.address;
 #if CONF_WITH_LWIP_LOOPBACK_TEST
@@ -71,6 +71,8 @@ LONG ip_socket_read_name(ULONG family, ULONG address, ULONG length, BOOL bind, I
     }
     v4mapped = family == PTOS_AF_INET6 && !memcmp(bytes, mapped, sizeof(mapped));
 #if CONF_WITH_LWIP_LOOPBACK_TEST
+    if (family == PTOS_AF_INET6 && value.v6.scope)
+        return EINVAL;
     if (memcmp(bytes, loop, size) && (!bind || memcmp(bytes, zero, size))) {
         if (!v4mapped ||
             (memcmp(bytes + sizeof(mapped), loop4, sizeof(loop4)) &&
@@ -81,12 +83,18 @@ LONG ip_socket_read_name(ULONG family, ULONG address, ULONG length, BOOL bind, I
     if (!bind && (!memcmp(bytes, zero, size) ||
                   (v4mapped && !memcmp(bytes + sizeof(mapped), zero, size - sizeof(mapped)))))
         return EINVAL;
-    /* Scoped endpoints require a stable XIF ID before they can be routed. */
-    if (family == PTOS_AF_INET6 && ((bytes[0] == 0xfe && (bytes[1] & 0xc0) == 0x80) ||
-        (bytes[0] == 0xff && (bytes[1] & 0x0f) <= 2)))
-        return EINVAL;
+    if (family == PTOS_AF_INET6) {
+        UBYTE multicast_scope = bytes[1] & 0x0f;
+        BOOL scoped = (bytes[0] == 0xfe && (bytes[1] & 0xc0) == 0x80) ||
+                      (bytes[0] == 0xff && (multicast_scope == 1 || multicast_scope == 2));
+
+        if ((bytes[0] == 0xff && !multicast_scope) || scoped != (value.v6.scope != 0))
+            return EINVAL;
+    }
 #endif
     memset(name, 0, sizeof(*name));
+    if (family == PTOS_AF_INET6)
+        name->scope = value.v6.scope;
     name->port = ((UWORD)value.v4.port[0] << 8) | value.v4.port[1];
     memcpy(name->address, bytes, size);
     return name->port || bind ? E_OK : EINVAL;
@@ -163,6 +171,7 @@ static void pack_name(ULONG family, IP_ADDRESS *value, const IP_SOCKET_NAME *nam
     memset(value, 0, sizeof(*value));
     if (family == PTOS_AF_INET6) {
         value->v6.family = PTOS_AF_INET6;
+        value->v6.scope = name->scope;
         value->v6.port[0] = name->port >> 8;
         value->v6.port[1] = name->port;
         memcpy(value->v6.address, name->address, sizeof(value->v6.address));

@@ -142,6 +142,9 @@ The primary boots also require IPv4 and IPv6 TCP and UDP exchanges
 between the guest BSD socket API and a loopback-only Linux socket peer
 through QEMU user networking. Guest and host both verify payload bytes,
 TCP half-close and EOF, and two distinct UDP datagram lengths.
+Production socket cases also cover IPv6 link-local scopes, correct scope
+reporting on TCP accept, getpeername and UDP recvfrom, and rejection of
+unavailable interface IDs and crossing between link-local zones.
 The cold-boot check keeps the Ethernet devices present without the
 trusted RNG. The runner requires the unseeded admission receipt for
 AF_INET and AF_INET6 returning EAGAIN and for AF_UNIX still opening.

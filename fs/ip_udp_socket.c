@@ -33,7 +33,8 @@ static BOOL receive_ready(void *argument)
 {
     const UDP_WAIT *wait = argument;
 
-    return lwip_core_status() != E_OK || fd_invalid(wait->endpoint) || lwip_udp_peek(wait->file->udp) ||
+    return lwip_core_status() != E_OK || fd_invalid(wait->endpoint) ||
+        lwip_udp_scope_lost(wait->file->udp) || lwip_udp_peek(wait->file->udp) ||
         (wait->file->file.fp.flags & GEMDOS_O_NDELAY);
 }
 
@@ -49,7 +50,7 @@ static LONG receive_wait(UDP_WAIT *wait, ULONG flags)
             return EACCDN;
         if (fd_invalid(wait->endpoint))
             return EIHNDL;
-        if (lwip_core_status() != E_OK)
+        if (lwip_core_status() != E_OK || lwip_udp_scope_lost(wait->file->udp))
             return EACCDN;
         if (lwip_udp_peek(wait->file->udp))
             return E_OK;
@@ -162,7 +163,7 @@ static long _cdecl udp_ready(const FILEPTR *fp, UWORD events)
     const UDP_FILE *file = (const UDP_FILE *)fp;
     UWORD ready = FS_READY_WRITE;
 
-    if (lwip_core_status() != E_OK)
+    if (lwip_core_status() != E_OK || lwip_udp_scope_lost(file->udp))
         return FS_READY_ERROR | FS_READY_HANGUP;
     if (lwip_udp_peek(file->udp))
         ready |= FS_READY_READ;

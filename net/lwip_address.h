@@ -2,13 +2,27 @@
 #ifndef PTOS_LWIP_ADDRESS_H
 #define PTOS_LWIP_ADDRESS_H
 
+#include "gemerror.h"
 #include "ip_socket_name.h"
 #include "socket_abi.h"
 #include "string.h"
 #include "lwip/ip_addr.h"
 #include "lwip/netif.h"
+#include "lwip_xif.h"
 
 #if CONF_WITH_NATIVE_IP
+static inline BOOL lwip_address_in_zone(const ip_addr_t *address, unsigned zone)
+{
+    return IP_IS_V6(address) && ip6_addr_equals_zone(ip_2_ip6(address), zone);
+}
+
+static inline BOOL lwip_socket_same_zone(const ip_addr_t *source, const ip_addr_t *destination)
+{
+    return !IP_IS_V6(source) || !IP_IS_V6(destination) ||
+           !ip6_addr_has_zone(ip_2_ip6(source)) || !ip6_addr_has_zone(ip_2_ip6(destination)) ||
+           ip6_addr_zone_eq(ip_2_ip6(source), ip_2_ip6(destination));
+}
+
 static inline BOOL lwip_socket_local_address(const ip_addr_t *address)
 {
     struct netif *netif;
@@ -41,9 +55,13 @@ static inline void lwip_pack_name(IP_SOCKET_NAME *name, ULONG family, const ip_a
 {
     memset(name, 0, sizeof(*name));
     name->port = port;
-    if (IP_IS_V6(ip))
+    if (IP_IS_V6(ip)) {
         memcpy(name->address, ip_2_ip6(ip)->addr, 16);
-    else if (IP_IS_V4(ip)) {
+#if CONF_WITH_NATIVE_IP
+        if (ip6_addr_has_zone(ip_2_ip6(ip)))
+            name->scope = lwip_xif_scope_id(ip6_addr_zone(ip_2_ip6(ip)));
+#endif
+    } else if (IP_IS_V4(ip)) {
         unsigned offset = 0;
 
         if (family == PTOS_AF_INET6) {
@@ -54,7 +72,7 @@ static inline void lwip_pack_name(IP_SOCKET_NAME *name, ULONG family, const ip_a
     }
 }
 
-static inline BOOL lwip_unpack_name(ip_addr_t *ip, ULONG family, BOOL v6only, const IP_SOCKET_NAME *name)
+static inline LONG lwip_unpack_name(ip_addr_t *ip, ULONG family, BOOL v6only, const IP_SOCKET_NAME *name)
 {
     memset(ip, 0, sizeof(*ip));
     if (family == PTOS_AF_INET6) {
@@ -62,18 +80,27 @@ static inline BOOL lwip_unpack_name(ip_addr_t *ip, ULONG family, BOOL v6only, co
         memcpy(ip_2_ip6(ip)->addr, name->address, 16);
         if (ip6_addr_isipv4mappedipv6(ip_2_ip6(ip))) {
             if (v6only)
-                return FALSE;
+                return EAFNOSUPPORT;
             memset(ip, 0, sizeof(*ip));
             IP_SET_TYPE_VAL(*ip, IPADDR_TYPE_V4);
             memcpy(&ip_2_ip4(ip)->addr, name->address + 12, 4);
         } else if (!v6only && ip6_addr_isany(ip_2_ip6(ip))) {
             IP_SET_TYPE_VAL(*ip, IPADDR_TYPE_ANY);
         }
+#if CONF_WITH_NATIVE_IP
+        if (name->scope) {
+            struct netif *netif = lwip_xif_scope_netif(name->scope);
+
+            if (!netif)
+                return EACCDN;
+            ip6_addr_assign_zone(ip_2_ip6(ip), IP6_UNKNOWN, netif);
+        }
+#endif
     } else {
         IP_SET_TYPE_VAL(*ip, IPADDR_TYPE_V4);
         memcpy(&ip_2_ip4(ip)->addr, name->address, 4);
     }
-    return TRUE;
+    return E_OK;
 }
 
 #endif

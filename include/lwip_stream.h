@@ -40,6 +40,9 @@ typedef struct {
 LONG lwip_stream_call(LWIP_STREAM_REQUEST *request);
 void lwip_stream_close(LWIP_STREAM *stream);
 void lwip_stream_service(void);
+#if CONF_WITH_NATIVE_IP
+void lwip_stream_retire_scope(unsigned zone);
+#endif
 /* Snapshot, data and accept queue operations do not yield on the boot CPU. */
 const LWIP_STREAM_STATUS *lwip_stream_status(const LWIP_STREAM *stream);
 void lwip_stream_clear_error(LWIP_STREAM *stream);
