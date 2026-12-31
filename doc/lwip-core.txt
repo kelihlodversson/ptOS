@@ -521,7 +521,9 @@ Ethernet interface's down-to-configured transition, IPv6 DAD and
 the selected local addresses and own-address traffic on UDP sockets.
 The primary VM also uses QEMU user networking to reach IPv4 and IPv6
 loopback sockets on the Linux host through its second virtio Ethernet
-interface on separate IPv4 and IPv6 test subnets. The guest and peer verify TCP streams and half-closes and UDP
+interface on separate IPv4 and IPv6 test subnets. The guest identifies
+that interface by its configured MAC address. Both ends verify TCP
+streams and half-closes and UDP
 datagram boundaries. QEMU proxies the TCP stream across the user
 network backend. The cold-boot VM has the same Ethernet devices without
 the trusted RNG. It verifies that IPv4 and IPv6 socket creation still returns EAGAIN and that local

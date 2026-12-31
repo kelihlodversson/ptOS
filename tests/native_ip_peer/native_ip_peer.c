@@ -131,6 +131,24 @@ done:
     ptest_pass();
 }
 
+static int find_peer_interface(long fd, PTOS_IP_IF_CONFIG *nic)
+{
+    static const unsigned char peer_mac[] = {0x52, 0x54, 0, 0x12, 0x24, 0x02};
+
+    /* MMIO and PCI can enumerate the two QEMU devices in different orders. */
+    while (Fcntl(fd, (long)nic, PTOS_IP_IF_NEXT) == 0) {
+        PTOS_MINT_IFREQ request = {0};
+
+        snprintf(request.name, sizeof(request.name), "%s%d", nic->name, nic->unit);
+        if (Fcntl(fd, (long)&request, GEMDOS_SIOCGIFHWADDR) == 0 &&
+            request.value.link.family == PTOS_MINT_AF_LINK &&
+            request.value.link.length == sizeof(peer_mac) &&
+            !memcmp(request.value.link.address, peer_mac, sizeof(peer_mac)))
+            return 1;
+    }
+    return 0;
+}
+
 void test_native_ip_peer(void)
 {
     static const char *const names[] = {
@@ -167,15 +185,13 @@ void test_native_ip_peer(void)
     fclose(file);
 
     control = socket(AF_INET, SOCK_DGRAM, 0);
-    if (control < 0 || Fcntl(control, (long)&nic, PTOS_IP_IF_NEXT) != 0 ||
-        Fcntl(control, (long)&nic, PTOS_IP_IF_NEXT) != 0 ||
-        strcmp(nic.name, "vnet") || nic.unit != 1 || nic.flags != PTOS_IP_IF_CARRIER) {
-        ptest_fail("expected an unconfigured vnet1");
+    if (control < 0 || !find_peer_interface(control, &nic) || nic.flags != PTOS_IP_IF_CARRIER) {
+        ptest_fail("expected the Linux peer's interface with carrier and no configuration");
         goto done;
     }
     config.id = nic.id;
     if (Fcntl(control, (long)&config, PTOS_IP_IF_SET) != 0) {
-        ptest_fail("unable to configure vnet1");
+        ptest_fail("unable to configure the Linux peer's interface");
         goto done;
     }
     for (i = 0; i < 40; i++) {
