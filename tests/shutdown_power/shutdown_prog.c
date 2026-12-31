@@ -25,6 +25,7 @@
 #include <errno.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include "../../include/socket_abi.h"
 #endif
 
 #define DATA_FILE   "C:\\SHUTDOWN.DAT"
@@ -41,7 +42,7 @@ int main(void)
     /* The cold-boot VM has its Ethernet device but no trusted RNG. */
     long udp = socket(AF_INET, SOCK_DGRAM, 0);
     int udp_error = errno;
-    long tcp = socket(AF_INET6, SOCK_STREAM, 0);
+    long tcp = socket(PTOS_AF_INET6, SOCK_STREAM, 0);
     int tcp_error = errno;
     long local = socket(AF_UNIX, SOCK_STREAM, 0);
 

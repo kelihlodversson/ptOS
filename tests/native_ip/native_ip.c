@@ -35,7 +35,7 @@ void test_native_ip(void)
     IP_ADDRESS local = {0};
     socklen_t length;
     long udp4 = socket(AF_INET, SOCK_DGRAM, 0);
-    long udp6 = socket(AF_INET6, SOCK_DGRAM, 0);
+    long udp6 = socket(PTOS_AF_INET6, SOCK_DGRAM, 0);
     unsigned attempts;
 
     ptest_begin("native IP interface admission");
@@ -70,7 +70,7 @@ void test_native_ip(void)
     CHECK(connect(udp6, &peer6.sa, sizeof(peer6.v6)) == 0);
     length = sizeof(local);
     CHECK(getsockname(udp6, &local.sa, &length) == 0 && length == sizeof(local.v6) &&
-          local.v6.family == AF_INET6 && local.v6.port[0] >= 192 &&
+          local.v6.family == PTOS_AF_INET6 && local.v6.port[0] >= 192 &&
           !memcmp(local.v6.address, config.ipv6, sizeof(config.ipv6)));
     config = (PTOS_IP_IF_CONFIG){.version = PTOS_IP_IF_VERSION, .size = sizeof(config), .id = info.id};
     CHECK(Fcntl(udp4, (long)&config, PTOS_IP_IF_SET) == 0);
