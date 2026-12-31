@@ -1346,6 +1346,8 @@ if [ "$virtio_entropy" = true ]; then
         record "native virtio entropy partial completions" FAIL "two 16-byte host responses did not seed the CSPRNG"
     fi
     if grep -aqF 'virtio-rng: no usable device' "$work/coldboot.log" &&
+       { ! grep -qx '#define CONF_WITH_LWIP_LOOPBACK_TEST 1' "$top/obj/autoconf.h" ||
+         grep -aqF 'native kernel randomness primitives: PASS' "$work/coldboot.log"; } &&
        ! grep -aqF 'virtio-rng: CSPRNG ready' "$work/coldboot.log"; then
         record "native virtio entropy absent device" PASS
     else

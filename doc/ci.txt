@@ -86,7 +86,10 @@ command register checked afterward. The standard timer suite also
 boots a trusted virtio-rng backed by the runner's /dev/urandom. A
 16-byte device rate limit requires two partial completions for the
 32-byte initial seed on PCI and MMIO. The same kernel also runs the
-existing cold-boot check with the entropy device absent.
+existing cold-boot check with the entropy device absent. Its loopback
+and global scheduler qualification still run. The main x86 suite
+continues to require the PCI discovery, configuration-window and DMA
+receipts.
 The main regression boot on all three native QEMU lanes connects two
 virtio-net devices through a private QEMU hub. The XIF receipt requires
 unicast Ethernet, IPv6 multicast, TX queue backpressure and device restart

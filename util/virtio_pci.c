@@ -472,9 +472,14 @@ void virtio_probe_pci(void)
     UBYTE secondary;
     /* Trusted profiles reserve the first RNG function for the provider. */
     UWORD first_fixture = CONF_WITH_TRUSTED_VIRTIO_RNG ? 1 : 0;
+    LONG result;
 
     CHECK(read_capability(&unused, PCI_CAP_MIN_OFFSET, 6, VIRTIO_CAP_VENDOR_DATA) == PCI_SUCCESSFUL);
     CHECK(read_capability(&unused, PCI_CAP_MIN_OFFSET, 6, VIRTIO_CAP_COMMON) == PCI_BAD_RESOURCE);
+    result = virtio_pci_find(4, 0, &unused);
+    if (result == PCI_DEVICE_NOT_FOUND)
+        return;                        /* The main suite requires the PCI fixture receipts. */
+    CHECK(result == PCI_SUCCESSFUL);
     probe_rng_config(first_fixture);
     /* QEMU reserves subordinate buses on the first bridge so that the
      * second bridge's RNG tests discovery beyond the old eight-bus limit. */
