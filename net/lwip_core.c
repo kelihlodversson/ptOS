@@ -16,6 +16,7 @@
 #include "lwip/sys.h"
 #include "lwip_commands.h"
 #include "lwip_probe.h"
+#include "lwip_random.h"
 #include "lwip_xif.h"
 #include "xif_probe.h"
 #if CONF_WITH_VIRTIO || CONF_WITH_PCI_PC
@@ -62,6 +63,12 @@ void ptos_lwip_assert_core(void)
 {
     if (!in_worker)
         panic("lwIP called outside scheduler root service");
+}
+
+struct netif *lwip_test_loopback(void)
+{
+    ptos_lwip_assert_core();
+    return &loopback;
 }
 
 uint32_t ptos_lwip_test_rand(void)
@@ -219,6 +226,8 @@ BOOL lwip_core_run(BOOL after_idle)
         }
     }
     if (core_state == CORE_DRAINING && !queued) {
+        lwip_probe_tcp_bind_rollback();
+        lwip_random_probe();
         lwip_xif_probe();
 #if CONF_WITH_VIRTIO || CONF_WITH_PCI_PC
         virtio_net_probe();

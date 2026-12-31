@@ -15,6 +15,9 @@
 LONG krandom_mix(const void *sample, ULONG length, unsigned credited_bits);
 BOOL krandom_ready(void);
 
+/* Zero while unseeded. Changes after invalidation and a fresh initial seed. */
+ULONG krandom_epoch(void);
+
 /* Returns EAGAIN without writing before readiness or EINVAL for bad arguments. */
 LONG krandom_read(void *output, ULONG length);
 

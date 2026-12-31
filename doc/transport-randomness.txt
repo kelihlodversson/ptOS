@@ -1,0 +1,43 @@
+TCP sequence numbers and ephemeral ports
+
+The isolated lwIP profile confines BSD TCP and UDP PCBs to its loopback
+netif, including wildcard binds. The packet qualification probes
+exercise the separate XIF path. External socket admission and routing
+are tracked in #1224. Loopback can run before trusted entropy arrives.
+
+The lwIP TCP ISN hook derives a dedicated 32-byte key from the kernel
+CSPRNG. It uses keyed BLAKE2s on local and remote addresses and ports,
+serialized in network byte order with a family tag and fixed address
+field for each endpoint. The low 32 bits from the monotonic clock
+are added to the first four digest bytes interpreted in little-endian
+order.
+
+The clock converts the real 200 Hz kernel tick into four-microsecond
+units. Successive requests within one tick advance a logical clock by
+one. The 64-bit clock is narrowed only for TCP's modular sequence
+space. The test clock offset used to qualify lwIP timer wrap does not
+affect it. The ISN key stays stable across ordinary CSPRNG reseeds.
+A new CSPRNG epoch after invalidation causes the hook to discard the
+old key. Before readiness, only the isolated loopback TCP fixture
+uses the clock component alone.
+
+Once seeded, each automatic bind draws up to 16 candidates from the
+kernel CSPRNG. The IANA range 49152 through 65535 has exactly 2^14
+values, so selecting the low 14 bits gives equally likely ports. TCP
+checks the bound, listening, active and TIME-WAIT lists, and UDP
+checks all UDP PCBs. The chosen port goes through the normal lwIP
+bind function. The small draw budget bounds work even if no candidate
+is available. An active TCP open rolls back a staged ephemeral bind
+if it cannot queue the SYN. Explicit ports retain lwIP's existing
+bind and reuse policy.
+
+The native test profile exercises both address families, known tuple
+values, clock order, reservation collisions, the bounded candidate
+budget and staged-bind rollback. The main entropy-equipped boot
+also checks the seeded path. Its device-free cold boot exercises
+isolated loopback and rejects unseeded automatic binds outside it.
+
+References
+
+https://www.rfc-editor.org/rfc/rfc9293.html#section-3.4.1
+https://www.rfc-editor.org/rfc/rfc6056.html

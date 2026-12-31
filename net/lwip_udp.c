@@ -4,6 +4,7 @@
 #include "gemerror.h"
 #include "lwip_address.h"
 #include "lwip_core.h"
+#include "lwip_random.h"
 #include "lwip_udp.h"
 #include "socket_abi.h"
 #include "string.h"
@@ -90,6 +91,7 @@ static LONG udp_allocate(UDP_REQUEST *request)
         udp->options = (IP_SOCKET_OPTIONS){
             .send_limit = LWIP_UDP_PAYLOAD, .receive_limit = UDP_RECEIVE_BYTES
         };
+        udp_bind_netif(udp->pcb, lwip_test_loopback());
         udp_recv(udp->pcb, udp_received, udp);
         request->udp = udp;
         return E_OK;
@@ -110,6 +112,8 @@ static LONG udp_send_request(struct udp_pcb *pcb, const UDP_REQUEST *request, co
     if (!buffer)
         return EAGAIN;
     error = request->length ? pbuf_take(buffer, request->payload, request->length) : ERR_OK;
+    if (error == ERR_OK && !pcb->local_port)
+        error = lwip_udp_bind_port(pcb, &pcb->local_ip, 0);
     if (error == ERR_OK)
         error = request->addressed ? udp_sendto(pcb, buffer, address, request->name.port) :
                                     udp_send(pcb, buffer);
@@ -161,6 +165,7 @@ static LONG dispatch_udp(const LWIP_COMMAND_ARGS *args)
     LWIP_UDP_SOCKET *udp = request->udp;
     struct udp_pcb *pcb;
     ip_addr_t address;
+    err_t error;
 
     ptos_lwip_assert_core();
     if (request->operation == UDP_OPEN)
@@ -174,11 +179,16 @@ static LONG dispatch_udp(const LWIP_COMMAND_ARGS *args)
             return EINVAL;
         if (!lwip_unpack_name(&address, udp->family, udp->options.v6only, &request->name))
             return EAFNOSUPPORT;
-        return udp_error(udp_bind(pcb, &address, request->name.port));
+        return udp_error(lwip_udp_bind_port(pcb, &address, request->name.port));
     case UDP_CONNECT:
         if (!lwip_unpack_name(&address, udp->family, udp->options.v6only, &request->name) ||
             !IP_ADDR_PCB_VERSION_MATCH(pcb, &address))
             return EAFNOSUPPORT;
+        if (!pcb->local_port) {
+            error = lwip_udp_bind_port(pcb, &pcb->local_ip, 0);
+            if (error != ERR_OK)
+                return udp_error(error);
+        }
         return udp_error(udp_connect(pcb, &address, request->name.port));
     case UDP_LOCAL: {
         const ip_addr_t *local = &pcb->local_ip;

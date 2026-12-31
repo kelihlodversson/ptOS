@@ -26,6 +26,9 @@ static struct {
     BOOL seeded;
 } random_state;
 
+/* Kept outside the erased state so consumers can discard stale secrets. */
+static ULONG ready_epoch;
+
 static void seed_from_pool(void)
 {
     struct blake2s_state prf;
@@ -46,6 +49,11 @@ static void seed_from_pool(void)
     krandom_blake2s_final(&prf, random_state.key);
     krandom_erase(digest, sizeof(digest));
     random_state.credit = 0;
+    if (!random_state.seeded) {
+        ready_epoch++;
+        if (!ready_epoch)
+            ready_epoch = 1;
+    }
     random_state.seeded = TRUE;
 }
 
@@ -69,13 +77,18 @@ LONG krandom_mix(const void *sample, ULONG length, unsigned credited_bits)
     return E_OK;
 }
 
-BOOL krandom_ready(void)
+ULONG krandom_epoch(void)
 {
     uintptr_t flags = kowner_irq_save();
-    BOOL seeded = random_state.seeded;
+    ULONG epoch = random_state.seeded ? ready_epoch : 0;
 
     kowner_irq_restore(flags);
-    return seeded;
+    return epoch;
+}
+
+BOOL krandom_ready(void)
+{
+    return krandom_epoch() != 0;
 }
 
 LONG krandom_read(void *output, ULONG length)
