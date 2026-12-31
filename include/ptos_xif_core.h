@@ -80,6 +80,7 @@ struct ptos_xif_info {
     UWORD mtu;
     UBYTE address[PTOS_XIF_ETH_ADDR_SIZE];
     BOOL carrier;
+    ULONG in_packets, in_errors, out_packets, out_errors;
 };
 
 BOOL ptos_xif_get(ULONG id, struct ptos_xif_info *info);

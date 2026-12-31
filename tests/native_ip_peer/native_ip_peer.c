@@ -1,28 +1,28 @@
 /* BSD socket exchanges with the Linux QEMU host peer. GPL version 2 or later. */
-#include "test.h"
+#include <arpa/inet.h>
 #include <errno.h>
 #include <mint/mintbind.h>
 #include <mint/osbind.h>
 #include <mint/poll.h>
+#include <net/if.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#ifndef TEST_SHARED_IP_PEER
+#include "test.h"
 #include "../../include/ip_interface_abi.h"
+#endif
 
 #define TCP_BYTES 8192
 #define IO_TIMEOUT_MS 5000
-#define CHECK(expr) ptest_assert_msg((expr), #expr)
-
 typedef union {
     struct sockaddr sa;
-    PTOS_SOCKADDR_IN v4;
-    PTOS_SOCKADDR_IN6 v6;
+    struct sockaddr_in v4;
+    struct sockaddr_in6 v6;
 } IP_ADDRESS;
 
-void test_native_ip_peer(void);
-
-static int ready(long fd, UWORD events)
+static int ready(long fd, uint16_t events)
 {
     POLLFD wait = {.fd = fd, .events = events};
 
@@ -82,55 +82,101 @@ static int receive_stream(long fd)
 static int exchange_datagram(long fd, unsigned size)
 {
     unsigned char data[1104];
+    unsigned char control[CMSG_SPACE(sizeof(__ptos_fd_t))];
+    struct iovec vectors[] = {{data, 1}, {data + 1, sizeof(data) - 1}};
+    struct msghdr reply = {
+        .msg_iov = vectors, .msg_iovlen = 2,
+        .msg_control = control, .msg_controllen = sizeof(control),
+    };
     unsigned i;
 
     for (i = 0; i < size; i++)
         data[i] = sample(i);
     if (send(fd, data, size, MSG_DONTWAIT) != (long)size || !ready(fd, POLLIN))
         return 0;
-    if (recv(fd, data, sizeof(data), MSG_DONTWAIT) != (long)size)
+    memset(control, 0xaa, sizeof(control));
+    if (recvmsg(fd, &reply, MSG_DONTWAIT) != (long)size || reply.msg_controllen || reply.msg_flags)
         return 0;
+    for (i = 0; i < sizeof(control); i++)
+        if (control[i] != 0xaa)
+            return 0;
     for (i = 0; i < size; i++)
         if (data[i] != (sample(i) ^ 128))
             return 0;
     return 1;
 }
 
-static void qualify_peer(const char *name, const IP_ADDRESS *peer, socklen_t size, int type)
+static int exchange_peer(unsigned index, const unsigned char port[2])
 {
+    IP_ADDRESS peer = {0};
+    socklen_t size;
+    uint16_t number = ((uint16_t)port[0] << 8) | port[1];
+    int type = index & 1 ? SOCK_DGRAM : SOCK_STREAM;
     long fd, result;
-    LONG error = -1;
+    int32_t error = -1;
     socklen_t error_size = sizeof(error);
+    int passed = 0;
 
-    ptest_begin(name);
-    fd = socket(peer->sa.sa_family, type, 0);
-    CHECK(fd >= 0);
-    if (fd < 0)
-        goto done;
-    if (Fcntl(fd, O_NONBLOCK, F_SETFL) != 0) {
-        ptest_assert_msg(0, "unable to enable nonblocking I/O");
-        goto done;
+    if (index < 2) {
+        peer.v4.sin_family = AF_INET;
+        peer.v4.sin_port = htons(number);
+        size = sizeof(peer.v4);
+        if (inet_pton(AF_INET, "198.51.100.2", &peer.v4.sin_addr) != 1)
+            return 0;
+    } else {
+        peer.v6.sin6_family = AF_INET6;
+        peer.v6.sin6_port = htons(number);
+        size = sizeof(peer.v6);
+        if (inet_pton(AF_INET6, "2001:db8:1::2", &peer.v6.sin6_addr) != 1)
+            return 0;
     }
-    result = connect(fd, &peer->sa, size);
+    fd = socket(peer.sa.sa_family, type, 0);
+    if (fd < 0)
+        return 0;
+    if (Fcntl(fd, O_NONBLOCK, F_SETFL) != 0)
+        goto done;
+    result = connect(fd, &peer.sa, size);
     if (result != 0 && (type != SOCK_STREAM || errno != EINPROGRESS ||
         !ready(fd, POLLOUT) ||
-        getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &error_size) != 0 || error)) {
-        ptest_assert_msg(0, "unable to connect to the Linux peer");
+        getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &error_size) != 0 || error))
         goto done;
-    }
 
-    if (type == SOCK_STREAM) {
-        CHECK(send_stream(fd));
-        CHECK(receive_stream(fd));
-    } else {
-        CHECK(exchange_datagram(fd, 19));
-        CHECK(exchange_datagram(fd, 1103));
-    }
+    if (type == SOCK_STREAM)
+        passed = send_stream(fd) && receive_stream(fd);
+    else
+        passed = exchange_datagram(fd, 19) && exchange_datagram(fd, 1103);
 done:
-    if (fd >= 0)
-        close(fd);
-    ptest_pass();
+    close(fd);
+    return passed;
 }
+
+static long load_ports(unsigned char ports[9])
+{
+    long file = Fopen("C:\\IPPEER.DAT", 0);
+    long count;
+
+    if (file < 0)
+        return file;
+    count = Fread(file, 9, ports);
+    Fclose(file);
+    return count;
+}
+
+#ifdef TEST_SHARED_IP_PEER
+int main(void)
+{
+    unsigned char ports[9];
+    unsigned i;
+
+    if (load_ports(ports) != 8)
+        return 1;
+    for (i = 0; i < 4; i++)
+        if (!exchange_peer(i, ports + 2 * i))
+            return i + 2;
+    return 0;
+}
+#else
+void test_native_ip_peer(void);
 
 static int find_peer_interface(long fd, PTOS_IP_IF_CONFIG *nic)
 {
@@ -139,10 +185,14 @@ static int find_peer_interface(long fd, PTOS_IP_IF_CONFIG *nic)
     /* MMIO and PCI can enumerate the two QEMU devices in different orders. */
     while (Fcntl(fd, (long)nic, PTOS_IP_IF_NEXT) == 0) {
         PTOS_MINT_IFREQ request = {0};
+        char name[IF_NAMESIZE];
 
         if (strcmp(nic->name, "vnet"))
             continue;
-        snprintf(request.name, sizeof(request.name), "vnet%d", nic->unit);
+        if (!if_indextoname(nic->id, name) || if_nametoindex(name) != nic->id ||
+            strlen(name) >= sizeof(request.name))
+            return 0;
+        strcpy(request.name, name);
         if (Fcntl(fd, (long)&request, GEMDOS_SIOCGIFHWADDR) == 0 &&
             request.value.link.family == PTOS_MINT_AF_LINK &&
             request.value.link.length == sizeof(peer_mac) &&
@@ -163,25 +213,22 @@ void test_native_ip_peer(void)
         .ipv4 = {198, 51, 100, 15}, .mask = {255, 255, 255, 0},
         .ipv6 = {0x20, 1, 0x0d, 0xb8, [5] = 1, [15] = 15},
     };
-    IP_ADDRESS peer4 = {.v4 = {.family = AF_INET, .address = {198, 51, 100, 2}}};
-    IP_ADDRESS peer6 = {.v6 = {.family = PTOS_AF_INET6, .address = {0x20, 1, 0x0d, 0xb8, [5] = 1, [15] = 2}}};
+    PTOS_IP_IF_STATS_REQUEST stats = {.version = PTOS_IP_IF_VERSION, .size = sizeof(stats)};
+    PTOS_IF_COUNTERS before;
     unsigned char ports[9];
-    long file = Fopen("C:\\IPPEER.DAT", 0);
-    long count;
+    long count = load_ports(ports);
     unsigned i;
     long control = -1;
 
     /* Secondary boots have no Linux peer. The runner requires this suite's
      * four receipts for the primary production IP boot. */
-    if (file == -ENOENT)
+    if (count == -ENOENT)
         return;
     ptest_begin("external IP peer setup");
-    if (file < 0) {
+    if (count < 0) {
         ptest_fail("unable to open the Linux peer port file");
         return;
     }
-    count = Fread(file, sizeof(ports), ports);
-    Fclose(file);
     if (count != 8) {
         ptest_fail("invalid Linux peer port file");
         return;
@@ -193,6 +240,7 @@ void test_native_ip_peer(void)
         goto done;
     }
     config.id = nic.id;
+    stats.id = nic.id;
     if (Fcntl(control, (long)&config, PTOS_IP_IF_SET) != 0) {
         ptest_fail("unable to configure the Linux peer's interface");
         goto done;
@@ -205,22 +253,48 @@ void test_native_ip_peer(void)
     }
     if (i == 40) {
         ptest_fail("IPv6 duplicate address detection did not finish");
+    } else if (Fcntl(control, (long)&stats, PTOS_IP_IF_STATS) != 0) {
+        ptest_fail("unable to read the Linux peer interface counters");
     } else {
+        before = stats.counters;
         ptest_pass();
         for (i = 0; i < 4; i++) {
-            IP_ADDRESS *peer = i < 2 ? &peer4 : &peer6;
-            socklen_t size = i < 2 ? sizeof(peer->v4) : sizeof(peer->v6);
-
-            memcpy(i < 2 ? peer->v4.port : peer->v6.port, ports + 2 * i, 2);
-            qualify_peer(names[i], peer, size, i & 1 ? SOCK_DGRAM : SOCK_STREAM);
+            ptest_begin(names[i]);
+            ptest_assert_msg(exchange_peer(i, ports + 2 * i), "BSD socket exchange failed");
+            ptest_pass();
         }
+#ifdef TEST_WITH_ELF_SHARED
+        static const char shared_path[] = "C:\\IPPEER.ELF";
+        char *argv[] = {(char *)shared_path, NULL};
+        char *envp[] = {"PTOSTEST=1", NULL};
+        long shared;
+
+        ptest_begin("external shared libc IPv4 and IPv6");
+        shared = Pexecve(0, shared_path, argv, envp);
+        if (shared) {
+            char status[72];
+
+            snprintf(status, sizeof(status), "shared client exit %ld (%s)", shared,
+                     shared >= 2 && shared <= 5 ? names[shared - 2] : "startup or setup");
+            ptest_fail(status);
+        } else {
+            ptest_pass();
+        }
+#endif
+        ptest_begin("external XIF traffic counters");
+        ptest_assert_msg(Fcntl(control, (long)&stats, PTOS_IP_IF_STATS) == 0 &&
+                         stats.counters.in_packets != before.in_packets &&
+                         stats.counters.out_packets != before.out_packets,
+                         "peer traffic must update both interface directions");
+        ptest_pass();
     }
 
     ptest_begin("external IP peer cleanup");
     config = (PTOS_IP_IF_CONFIG){.version = PTOS_IP_IF_VERSION, .size = sizeof(config), .id = nic.id};
-    CHECK(Fcntl(control, (long)&config, PTOS_IP_IF_SET) == 0);
+    ptest_assert_msg(Fcntl(control, (long)&config, PTOS_IP_IF_SET) == 0, "interface cleanup failed");
     ptest_pass();
 done:
     if (control >= 0)
         close(control);
 }
+#endif

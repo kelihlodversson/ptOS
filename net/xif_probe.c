@@ -269,6 +269,7 @@ static void check_frame_drop(struct netif *nif, LONG error, BUF *buf)
 void xif_probe_ethernet(void)
 {
     struct netif nif = ethernet;
+    struct ptos_xif_info info;
     BUF *buf, *clone;
     ULONG id;
     short type;
@@ -329,6 +330,7 @@ void xif_probe_ethernet(void)
     check_buffer_exhaustion();
     CHECK(ptos_xif_set_receive_enabled(id, TRUE));
     CHECK(ptos_xif_input_frame(&nif, make_frame()) == E_OK);
+    CHECK(ptos_xif_get(id, &info) && info.in_packets == 4 && info.in_errors == 8);
     CHECK(if_deregister(&nif) == 1 && !ptos_xif_recv(id));
     check_frame_drop(&nif, EUNDEV, make_frame());
     check_buffer_exhaustion();
@@ -382,9 +384,12 @@ void xif_probe_dummyeth(void)
     CHECK(!ptos_xif_recv(id));
 
     CHECK(ptos_xif_send_frame(id, dummyeth_frame(broadcast, info.address, 0x83)) == E_OK);
+    CHECK(ptos_xif_get(id, &info) && info.in_packets == XIF_DUMMYETH_QUEUE_LIMIT + 2 && info.in_errors == 1);
+    CHECK(info.out_packets == XIF_DUMMYETH_QUEUE_LIMIT + 3 && info.out_errors == 1);
     CHECK(xif_dummyeth_stop() && !ptos_xif_get(id, &info) && !ptos_xif_recv(id));
     replacement = xif_dummyeth_start();
     CHECK(replacement > id && ptos_xif_get(replacement, &info) && info.carrier);
+    CHECK(!info.in_packets && !info.in_errors && !info.out_packets && !info.out_errors);
     CHECK(ptos_xif_send_frame(id, dummyeth_frame(broadcast, info.address, 0x84)) == EUNDEV);
     CHECK(!ptos_xif_recv(replacement) && xif_dummyeth_stop());
     check_buffer_exhaustion();

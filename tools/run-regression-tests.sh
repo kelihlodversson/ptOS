@@ -240,7 +240,11 @@ for character in sys.argv[1] + "\r":
 }
 
 start_ip_peer() {
-    python3 "$tools/regression-ip-peer.py" "$disk/IPPEER.DAT" "$((limit + 120))" >"$work/ip-peer.log" 2>&1 &
+    clients=1
+    if grep -qx '#define CONF_WITH_ELF_SHARED 1' "$top/obj/autoconf.h"; then
+        clients=2
+    fi
+    python3 "$tools/regression-ip-peer.py" "$disk/IPPEER.DAT" "$((limit + 120))" --clients "$clients" >"$work/ip-peer.log" 2>&1 &
     ip_peer_pid=$!
     n=0
     while [ ! -f "$disk/IPPEER.DAT" ] && kill -0 "$ip_peer_pid" 2>/dev/null && [ "$n" -lt 10 ]; do
@@ -669,7 +673,11 @@ finish_cuis_input() {
 
 finish_ip_peer() {
     [ -n "$ip_peer_pid" ] || return 0
-    for exchange in 'IPv4 TCP' 'IPv4 UDP' 'IPv6 TCP' 'IPv6 UDP'; do
+    set -- 'IPv4 TCP' 'IPv4 UDP' 'IPv6 TCP' 'IPv6 UDP' 'XIF traffic counters'
+    if grep -qx '#define CONF_WITH_ELF_SHARED 1' "$top/obj/autoconf.h"; then
+        set -- "$@" 'shared libc IPv4 and IPv6'
+    fi
+    for exchange do
         if ! grep -aqF "  external $exchange... PASS" "$suite_log"; then
             record "Linux socket peer" FAIL "missing guest receipt for $exchange"
             kill "$ip_peer_pid" 2>/dev/null

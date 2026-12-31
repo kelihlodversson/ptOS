@@ -263,6 +263,7 @@ static void check_legacy_interface_configuration(void)
     long tcp = socket(PTOS_AF_INET, SOCK_STREAM, 0);
     PTOS_MINT_IFREQ request = {.name = "CFg000"};
     PTOS_IP_IF_CONFIG native = {.version = PTOS_IP_IF_VERSION, .size = sizeof(native)};
+    PTOS_IP_IF_STATS_REQUEST stats = {.version = PTOS_IP_IF_VERSION, .size = sizeof(stats)};
     ULONG id;
 
     CHECK(udp >= 0 && udp <= INT16_MAX && tcp >= 0);
@@ -270,6 +271,13 @@ static void check_legacy_interface_configuration(void)
         goto done;
     CHECK(Fcntl(tcp, (long)&native, PTOS_IP_IF_NEXT) == 0 && !strcmp(native.name, "cfg"));
     id = native.id;
+    stats.id = id;
+    stats.size--;
+    CHECK(Fcntl(tcp, (long)&stats, PTOS_IP_IF_STATS) == GEMDOS_INVALID_ARG);
+    stats.size++;
+    CHECK(Fcntl(tcp, (long)&stats, PTOS_IP_IF_STATS) == 0 && stats.id == id);
+    CHECK(legacy_if_ioctl(udp, GEMDOS_SIOCGIFSTATS, &request) == 0 &&
+          !memcmp(&request.value.statistics, &stats.counters, sizeof(stats.counters)));
     CHECK(legacy_if_ioctl(udp, GEMDOS_SIOCGIFMTU, (PTOS_MINT_IFREQ *)0x100) == GEMDOS_BAD_ADDRESS);
     CHECK(legacy_if_ioctl(udp, GEMDOS_SIOCSIFFLAGS, (PTOS_MINT_IFREQ *)0x100) == GEMDOS_BAD_ADDRESS);
     CHECK(legacy_if_ioctl(udp, GEMDOS_SIOCGIFMTU, &request) == 0 && request.value.mtu == 1500);
@@ -307,6 +315,7 @@ static void check_legacy_interface_configuration(void)
     CHECK(Pseteuid(123) == 123 && Pgetuid() == 0);
     request.value.ipv4 = (PTOS_SOCKADDR_IN){.family = PTOS_AF_INET, .address = {198, 51, 100, 2}};
     CHECK(legacy_if_ioctl(udp, GEMDOS_SIOCSIFADDR, &request) == GEMDOS_ACCESS_DENIED);
+    CHECK(Fcntl(tcp, (long)&stats, PTOS_IP_IF_STATS) == 0);
     CHECK(legacy_if_ioctl(udp, GEMDOS_SIOCGIFADDR, &request) == 0 &&
           !memcmp(request.value.ipv4.address, address, sizeof(address)));
     CHECK(Pseteuid(0) == 0 && Pgeteuid() == 0);

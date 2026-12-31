@@ -220,7 +220,7 @@ BOOL ptos_xif_set_receive_enabled(ULONG id, BOOL enabled)
 LONG xif_enqueue_frame(struct netif *nif, BUF *buf, unsigned payload_length)
 {
     uintptr_t irq = kowner_irq_save();
-    const struct xif_entry *entry = find_driver(nif);
+    struct xif_entry *entry = find_driver(nif);
     LONG result;
 
     if (entry && entry->receive_enabled && payload_length <= entry->info.mtu) {
@@ -234,8 +234,34 @@ LONG xif_enqueue_frame(struct netif *nif, BUF *buf, unsigned payload_length)
         else
             result = EACCDN;
     }
+    if (entry) {
+        if (result == E_OK)
+            entry->info.in_packets++;
+        else
+            entry->info.in_errors++;
+    }
     kowner_irq_restore(irq);
     return result;
+}
+
+void xif_input_error(struct netif *nif)
+{
+    uintptr_t irq = kowner_irq_save();
+    struct xif_entry *entry = find_driver(nif);
+
+    if (entry)
+        entry->info.in_errors++;
+    kowner_irq_restore(irq);
+}
+
+void xif_output_error(ULONG id)
+{
+    uintptr_t irq = kowner_irq_save();
+    struct xif_entry *entry = find_id(id);
+
+    if (entry)
+        entry->info.out_errors++;
+    kowner_irq_restore(irq);
 }
 
 BUF *ptos_xif_recv(ULONG id)
@@ -276,6 +302,8 @@ LONG xif_transmit_frame(ULONG id, BUF *buf, unsigned payload_length)
         result = EAGAIN;
     else
         entry->transmitting = TRUE;
+    if (entry && result != E_OK)
+        entry->info.out_errors++;
     kowner_irq_restore(irq);
     if (result != E_OK) {
         buf_deref(buf, BUF_NORMAL);
@@ -284,6 +312,10 @@ LONG xif_transmit_frame(ULONG id, BUF *buf, unsigned payload_length)
 
     result = call_output(entry, buf);
     irq = kowner_irq_save();
+    if (result == E_OK)
+        entry->info.out_packets++;
+    else
+        entry->info.out_errors++;
     entry->transmitting = FALSE;
     kowner_irq_restore(irq);
     return result;

@@ -17,9 +17,6 @@
 #define REAP_MS 1000UL
 /* Four cases, each allowing eight socket/child waits and a bounded reap. */
 #define WORKER_WAIT_MS (4UL * (8UL * WAIT_MS + REAP_MS))
-#ifndef ECONNRESET
-#define ECONNRESET 316  /* GEMDOS socket error, missing in the current ptLibc header. */
-#endif
 #define CHECK(expr) ptest_assert_msg((expr), #expr)
 
 typedef union {
