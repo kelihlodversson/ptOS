@@ -159,6 +159,8 @@ static void scoped_ipv6(long control, ULONG first, ULONG second)
     wrong.v6.scope = second;
     CHECK(connect(sender, &wrong.sa, sizeof(wrong.v6)) == -1 && errno == EACCES);
     CHECK(sendto(sender, "S", 1, MSG_DONTWAIT, &wrong.sa, sizeof(wrong.v6)) == -1 && errno == EACCES);
+    wrong = (IP_ADDRESS){.v6 = {.family = PTOS_AF_INET6, .port = {0, 9}, .address = {[15] = 1}}};
+    CHECK(connect(sender, &wrong.sa, sizeof(wrong.v6)) == -1 && errno == EACCES);
     CHECK(connect(sender, &peer.sa, sizeof(peer.v6)) == 0);
     length = sizeof(name);
     CHECK(getpeername(sender, &name.sa, &length) == 0 && length == sizeof(name.v6) &&

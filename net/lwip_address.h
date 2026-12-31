@@ -18,9 +18,19 @@ static inline BOOL lwip_address_in_zone(const ip_addr_t *address, unsigned zone)
 
 static inline BOOL lwip_socket_same_zone(const ip_addr_t *source, const ip_addr_t *destination)
 {
-    return !IP_IS_V6(source) || !IP_IS_V6(destination) ||
-           !ip6_addr_has_zone(ip_2_ip6(source)) || !ip6_addr_has_zone(ip_2_ip6(destination)) ||
-           ip6_addr_zone_eq(ip_2_ip6(source), ip_2_ip6(destination));
+    const ip6_addr_t *src, *dst;
+    BOOL source_zoned, destination_zoned;
+
+    if (!IP_IS_V6(source) || !IP_IS_V6(destination))
+        return TRUE;
+    src = ip_2_ip6(source);
+    dst = ip_2_ip6(destination);
+    source_zoned = ip6_addr_has_zone(src);
+    destination_zoned = ip6_addr_has_zone(dst);
+    if ((source_zoned && ip6_addr_isloopback(dst)) ||
+        (destination_zoned && ip6_addr_isloopback(src)))
+        return FALSE;
+    return !source_zoned || !destination_zoned || ip6_addr_zone_eq(src, dst);
 }
 
 static inline BOOL lwip_socket_local_address(const ip_addr_t *address)

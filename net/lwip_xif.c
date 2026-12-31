@@ -152,8 +152,16 @@ static err_t port_output4(struct netif *netif, struct pbuf *packet, const ip4_ad
 static err_t port_output6(struct netif *netif, struct pbuf *packet, const ip6_addr_t *destination)
 {
     const struct xif_port *target = local_port6(destination);
+    BOOL private_loopback = ip6_addr_isloopback(destination);
 
-    if (ip6_addr_isloopback(destination))
+    if (private_loopback || (target && &target->netif != netif)) {
+        ip6_addr_t source = {0};
+
+        if (pbuf_copy_partial(packet, source.addr, sizeof(source.addr), offsetof(struct ip6_hdr, src)) !=
+            sizeof(source.addr) || ip6_addr_islinklocal(&source))
+            return ERR_RTE;
+    }
+    if (private_loopback)
         return lwip_local_enqueue(packet, 0);
     if (target)
         return lwip_local_enqueue(packet, target->id);
