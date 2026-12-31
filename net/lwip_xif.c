@@ -11,6 +11,11 @@
 #include "lwip_xif.h"
 
 #define XIF_RX_BATCH 4
+#define XIF_IPV6_LINK_LOCAL 0
+#define XIF_IPV6_STATIC 1
+#define IPV6_MIN_MTU 1280U
+
+_Static_assert(LWIP_IPV6_NUM_ADDRESSES > XIF_IPV6_STATIC, "XIF needs an IPv6 static address slot");
 
 _Static_assert(ETH_PAD_SIZE == 0, "XIF uses unpadded lwIP Ethernet pbufs");
 
@@ -68,6 +73,17 @@ static err_t port_init(struct netif *netif)
     return ERR_OK;
 }
 
+static struct netif *find_port(ULONG id)
+{
+    unsigned i;
+
+    for (i = 0; i < PTOS_XIF_MAX_INTERFACES; i++) {
+        if (ports[i].id == id)
+            return &ports[i].netif;
+    }
+    return NULL;
+}
+
 struct netif *lwip_xif_attach(ULONG id)
 {
     struct xif_port *free_port = NULL;
@@ -116,6 +132,116 @@ static void sync_ports(void)
             netif_set_link_down(&port->netif);
         }
     }
+}
+
+static BOOL ipv4_host(u32_t address, u32_t mask)
+{
+    u32_t host = address & ~mask;
+    UBYTE first = lwip_ntohl(address) >> 24;
+
+    return first && first != 127 && first < 224 &&
+           (mask == UINT32_MAX || (host && host != ~mask));
+}
+
+static LONG set_config(const struct ptos_xif_info *info, const PTOS_IP_IF_CONFIG *config)
+{
+    struct netif *netif = find_port(info->id);
+    ip4_addr_t address, mask, gateway;
+    ip6_addr_t address6 = {0};
+    BOOL up = (config->flags & PTOS_IP_IF_UP) != 0;
+    BOOL make_default = (config->flags & PTOS_IP_IF_DEFAULT) != 0;
+
+    if ((config->flags & ~(PTOS_IP_IF_UP | PTOS_IP_IF_DEFAULT)) || (make_default && !up))
+        return EINVAL;
+    memcpy(&address.addr, config->ipv4, sizeof(config->ipv4));
+    memcpy(&mask.addr, config->mask, sizeof(config->mask));
+    memcpy(&gateway.addr, config->gateway, sizeof(config->gateway));
+    if (!address.addr) {
+        if (mask.addr || gateway.addr)
+            return EINVAL;
+    } else if (!mask.addr || !ip4_addr_netmask_valid(mask.addr) ||
+               !ipv4_host(address.addr, mask.addr)) {
+        return EINVAL;
+    }
+    if (gateway.addr && (!ipv4_host(gateway.addr, mask.addr) ||
+                         gateway.addr == address.addr || !ip4_addr_net_eq(&address, &gateway, &mask)))
+        return EINVAL;
+    memcpy(address6.addr, config->ipv6, sizeof(config->ipv6));
+    if (!ip6_addr_isany(&address6) &&
+        (info->mtu < IPV6_MIN_MTU || ip6_addr_islinklocal(&address6) ||
+         ip6_addr_isloopback(&address6) || ip6_addr_ismulticast(&address6) ||
+         ip6_addr_isipv4mappedipv6(&address6)))
+        return EINVAL;
+
+    if (!netif && !up && !address.addr && ip6_addr_isany(&address6))
+        return E_OK;
+    if (!netif)
+        netif = lwip_xif_attach(info->id);
+    if (!netif)
+        return ENOSPC;
+    if (!up)
+        netif_set_down(netif);
+    netif_set_addr(netif, &address, &mask, &gateway);
+    if (up && netif->mtu >= IPV6_MIN_MTU &&
+        ip6_addr_isinvalid(netif_ip6_addr_state(netif, XIF_IPV6_LINK_LOCAL)))
+        netif_create_ip6_linklocal_address(netif, 1);
+    if (!ip6_addr_zoneless_eq(netif_ip6_addr(netif, XIF_IPV6_STATIC), &address6)) {
+        netif_ip6_addr_set_state(netif, XIF_IPV6_STATIC, IP6_ADDR_INVALID);
+        netif_ip6_addr_set(netif, XIF_IPV6_STATIC, &address6);
+        if (!ip6_addr_isany(&address6))
+            netif_ip6_addr_set_state(netif, XIF_IPV6_STATIC,
+                LWIP_IPV6_DUP_DETECT_ATTEMPTS ? IP6_ADDR_TENTATIVE : IP6_ADDR_PREFERRED);
+    }
+    if (up)
+        netif_set_up(netif);
+    if (make_default || netif_default == netif)
+        netif_set_default(make_default ? netif : NULL);
+    return E_OK;
+}
+
+static void get_config(const struct ptos_xif_info *info, PTOS_IP_IF_CONFIG *config)
+{
+    const struct netif *netif = find_port(info->id);
+
+    memset(config, 0, sizeof(*config));
+    config->version = PTOS_IP_IF_VERSION;
+    config->size = sizeof(*config);
+    config->id = info->id;
+    config->mtu = info->mtu;
+    config->unit = info->unit;
+    memcpy(config->name, info->name, sizeof(config->name));
+    if (info->carrier)
+        config->flags |= PTOS_IP_IF_CARRIER;
+    if (!netif)
+        return;
+    if (netif_is_up(netif))
+        config->flags |= PTOS_IP_IF_UP;
+    if (netif_default == netif)
+        config->flags |= PTOS_IP_IF_DEFAULT;
+    if (ip6_addr_isvalid(netif_ip6_addr_state(netif, XIF_IPV6_STATIC)))
+        config->flags |= PTOS_IP_IF_IPV6_READY;
+    memcpy(config->ipv4, &netif_ip4_addr(netif)->addr, sizeof(config->ipv4));
+    memcpy(config->mask, &netif_ip4_netmask(netif)->addr, sizeof(config->mask));
+    memcpy(config->gateway, &netif_ip4_gw(netif)->addr, sizeof(config->gateway));
+    memcpy(config->ipv6, netif_ip6_addr(netif, XIF_IPV6_STATIC)->addr, sizeof(config->ipv6));
+    memcpy(config->link_local, netif_ip6_addr(netif, XIF_IPV6_LINK_LOCAL)->addr, sizeof(config->link_local));
+}
+
+LONG lwip_xif_configure(UWORD command, PTOS_IP_IF_CONFIG *config)
+{
+    struct ptos_xif_info info;
+    BOOL found;
+
+    LWIP_ASSERT_CORE_LOCKED();
+    if (config->version != PTOS_IP_IF_VERSION || config->size != sizeof(*config))
+        return EINVAL;
+    found = command == PTOS_IP_IF_NEXT ? ptos_xif_next(config->id, &info) : ptos_xif_get(config->id, &info);
+    if (!found)
+        return EUNDEV;
+    if (command == PTOS_IP_IF_SET)
+        return set_config(&info, config);
+    get_config(&info, config);
+    return E_OK;
 }
 
 static void receive(struct netif *netif, BUF *buf)

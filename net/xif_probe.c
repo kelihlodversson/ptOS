@@ -372,6 +372,11 @@ ULONG xif_probe_adapter_register(BOOL native_output)
     return ptos_xif_id(&adapter_device);
 }
 
+void xif_probe_adapter_set_carrier(BOOL carrier)
+{
+    CHECK(ptos_xif_set_carrier(&adapter_device, carrier));
+}
+
 void xif_probe_adapter_input(const void *frame, unsigned length, BOOL legacy)
 {
     BUF *buf = buf_alloc(length, 0, BUF_ATOMIC);
@@ -397,4 +402,15 @@ void xif_probe_adapter_retire(void)
 {
     CHECK(if_deregister(&adapter_device) == 1);
     check_buffer_exhaustion();
+}
+
+void xif_probe_config_device(void)
+{
+    static struct netif device;
+
+    /* An addressable interface with no carrier or wire callbacks lets the
+     * userspace suite exercise checked copies and PROCESS authorization. */
+    device = ethernet;
+    strcpy(device.name, "cfg");
+    CHECK(if_register(&device) == E_OK);
 }

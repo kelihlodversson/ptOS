@@ -164,30 +164,13 @@ static long _cdecl udp_ready(const FILEPTR *fp, UWORD events)
     return ready & events;
 }
 
-static long _cdecl udp_ioctl_spec(const FILEPTR *fp, UWORD command, XFS_IOCTL_SPEC *spec)
-{
-    UNUSED(fp);
-    switch (command) {
-    case GEMDOS_F_SETFL:
-        spec->kind = XFS_IOCTL_SCALAR;
-        spec->size = 0;
-        return E_OK;
-    case GEMDOS_FIONREAD:
-    case GEMDOS_FIONWRITE:
-    case GEMDOS_FIOEXCEPT:
-        spec->kind = XFS_IOCTL_OUT;
-        spec->size = sizeof(LONG);
-        return E_OK;
-    default:
-        return EINVFN;
-    }
-}
-
 static long _cdecl udp_ioctl(FILEPTR *fp, UWORD command, void *value, ULONG size)
 {
     LONG *out = value;
     const LWIP_UDP_RECORD *record;
 
+    if (ip_socket_interface_ioctl(command))
+        return ip_socket_configure_interface(command, value, size);
     if (size != sizeof(*out))
         return EINVAL;
     switch (command) {
@@ -221,7 +204,7 @@ static const struct ptos_xfs_extensions udp_extensions = {
     .version = PTOS_XFS_EXT_VERSION,
     .size = sizeof(udp_extensions),
     .ready = udp_ready,
-    .ioctl_spec = udp_ioctl_spec,
+    .ioctl_spec = ip_socket_ioctl_spec,
     .ioctl = udp_ioctl,
     .flags = PTOS_XFS_STREAM_IO | PTOS_XFS_CONCURRENT_IO,
     .user_transfer = udp_user_transfer,

@@ -129,12 +129,45 @@ destination address length and EtherType. Each callback consumes the BUF
 even when it reports an error. XIF calls drivers with the registry lock
 released and defers deregistration while an output callback is running.
 
-The isolated regression profile attaches synthetic devices only. It feeds
-the real lwIP handlers Ethernet ARP requests and checksum-validated IPv6
-UDP datagrams through both native and legacy XIF entry points, captures
-the ARP replies and verifies projection and buffer retirement. External
-devices and authorized address configuration require the later production
-network profile and its entropy readiness policy.
+The XIF adapter fixture feeds the real lwIP handlers Ethernet ARP
+requests and checksum-validated IPv6 UDP datagrams through both native
+and legacy synthetic XIF devices. It captures the ARP replies and verifies
+projection and buffer retirement. External socket traffic requires the
+production network profile and its entropy readiness policy.
+
+IP interface configuration
+--------------------------
+
+Fcntl accepts PTOS_IP_IF_GET (0x4950), PTOS_IP_IF_SET (0x4951) and
+PTOS_IP_IF_NEXT (0x4952) on IP sockets. The fixed 76-byte version-one
+structure in include/ip_interface_abi.h contains native-order scalars
+and network-order address bytes. Start enumeration with an ID of zero
+and reuse each returned ID as the exclusive NEXT cursor. GET reads an
+exact active ID. Both return the device name, unit, MTU and link state
+from XIF. EUNDEV means the ID is absent or enumeration is exhausted.
+A retired ID cannot be used to configure its replacement.
+
+SET requires a live calling PROCESS with an effective UID of zero. It
+uses the UP and DEFAULT flags. Administrative state and physical carrier
+are independent. The worker validates the entire configuration before
+changing the lwIP interface. It accepts one IPv4 address, contiguous
+netmask and optional on-link gateway, and one static IPv6 unicast address
+on a /64 prefix. IPv4 network and broadcast addresses are rejected. A
+nonzero gateway requires a different address on the interface prefix.
+A zero address clears the corresponding static address. IPv6 requires
+an MTU of at least 1280. The interface derives its link-local IPv6 address
+from the MAC and runs duplicate address detection. GET reports the static
+IPv6 address and indicates separately when it is valid. DEFAULT selects
+lwIP's single default interface. An administrative down request clears its
+selection. Explicit IPv6 next-hop and arbitrary static route tables are
+outside these version-one controls.
+
+XFS stages input and holds GET/NEXT output memory through the checked
+copy. The caller's credentials are checked before it submits SET to the
+scheduler-root worker. The worker stores addresses and the default route
+in lwIP. The XIF registry remains the authority for interface identity
+and link metadata. The current regression profile applies configuration
+to isolated fixtures and keeps ordinary IP sockets restricted to loopback.
 
 PC virtio PCI discovery and split queues
 ---------------------------------------
