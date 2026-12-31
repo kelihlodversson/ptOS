@@ -505,6 +505,21 @@ XIF removes scoped PCBs before lwIP can reuse the zone. Poll waiters on
 UDP and TCP see the loss, and SO_ERROR reports and consumes EACCES.
 An affected UDP description continues returning EACCES on I/O.
 
+Native applications can use ptLibc's <sys/socket.h>, <netinet/in.h> and
+<arpa/inet.h> and look up XIF scope IDs through <net/if.h>. The numeric
+address routines run in userspace. Resolver and DNS configuration are
+tracked separately by #1030.
+
+The classic FreeMiNT traps 0x160 through 0x16e retain signed 16-bit
+descriptors and LONG option values and lengths. The native opcodes
+0x1b0 through 0x1be use signed 32-bit descriptors. ParaTOS forwards
+classic traps to the legacy entry points. It translates families,
+IPv6 scope IDs, option scalars, lengths and nested vector metadata;
+network-order address fields and payload bytes are carried unchanged.
+Unsupported IP socket options return ENOPROTOOPT. Unsupported message
+flags and IP descriptor passing return EOPNOTSUPP. AF_UNIX retains its
+separate descriptor-passing behavior.
+
 Connections between private loopback and an assigned interface address
 stay on the software path. Ethernet rejects loopback addresses on the wire. Shutdown retries failed Ethernet
 resets once, clears the TCP ISN key and invalidates the CSPRNG. An

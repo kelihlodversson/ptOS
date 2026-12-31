@@ -142,6 +142,12 @@ The primary boots also require IPv4 and IPv6 TCP and UDP exchanges
 between the guest BSD socket API and a loopback-only Linux socket peer
 through QEMU user networking. Guest and host both verify payload bytes,
 TCP half-close and EOF, and two distinct UDP datagram lengths.
+The peer client uses public ptLibc BSD address types and numeric
+conversions. It verifies the public name/ID round trip for the peer
+interface. UDP receives use nested iovecs and request ancillary data,
+requiring an empty control result. On ARM and m68k the existing shared
+ELF profiles also run the same exchanges in a dynamically linked client
+in the same boot. The eager x32 profile uses static libc.
 Production socket cases also cover IPv6 link-local scopes, correct scope
 reporting on TCP accept, getpeername and UDP recvfrom, and rejection of
 unavailable interface IDs and crossing between link-local zones.

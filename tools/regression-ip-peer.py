@@ -65,9 +65,10 @@ def exchange_udp(server, deadline):
             raise ValueError("UDP reply was sent only in part")
 
 
-def exchange(name, operation, sock, deadline):
+def exchange(name, operation, sock, deadline, clients):
     try:
-        operation(sock, deadline)
+        for _ in range(clients):
+            operation(sock, deadline)
     except (OSError, ValueError) as exc:
         raise RuntimeError(f"{name}: {exc}") from exc
     print(f"Linux peer {name}: PASS", flush=True)
@@ -77,6 +78,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("ports", type=Path, help="guest-visible file containing four big-endian ports")
     parser.add_argument("timeout", type=int, help="peer lifetime in seconds")
+    parser.add_argument("--clients", type=int, choices=(1, 2), default=1,
+                        help="one static client plus an optional shared libc client")
     args = parser.parse_args()
 
     endpoints = []
@@ -100,7 +103,7 @@ def main():
         temporary.replace(args.ports)
         deadline = time.monotonic() + args.timeout
         with ThreadPoolExecutor(max_workers=len(endpoints)) as workers:
-            futures = [workers.submit(exchange, *endpoint, deadline) for endpoint in endpoints]
+            futures = [workers.submit(exchange, *endpoint, deadline, args.clients) for endpoint in endpoints]
             for future in futures:
                 future.result()
 
