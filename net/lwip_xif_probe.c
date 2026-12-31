@@ -24,6 +24,12 @@ static const UBYTE arp_request[] = {
     0, 0, 0, 0, 0, 0, 192, 0, 2, 1,
 };
 
+static const UBYTE ipv4_udp[] = {
+    2, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 2, 0x08, 0x00,
+    0x45, 0, 0, 28, 0, 0, 0, 0, 64, 17, 0xf6, 0xcd,
+    192, 0, 2, 2, 192, 0, 2, 1, 0xa0, 0x28, 0xa0, 0x29, 0, 8, 0, 0,
+};
+
 /* UDP from 2001:db8::2 port 41000 to 2001:db8::1 port 41001. */
 static const UBYTE ipv6_udp[] = {
     2, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 2, 0x86, 0xdd,
@@ -209,23 +215,18 @@ static void check_loopback_frame(const UBYTE *frame, unsigned length, BOOL legac
 
 static void check_wire_loopback_admission(BOOL legacy)
 {
-    static const UBYTE ip4_frame[] = {
-        2, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 2, 0x08, 0x00,
-        0x45, 0, 0, 28, 0, 0, 0, 0, 64, 17, 0xf6, 0xcd,
-        192, 0, 2, 2, 192, 0, 2, 1, 0xa0, 0x28, 0xa0, 0x29, 0, 8, 0, 0,
-    };
     static const UBYTE loop4[4] = {127, 0, 0, 1};
     static const UBYTE loop6[16] = {[15] = 1};
-    UBYTE frame4[sizeof(ip4_frame)];
+    UBYTE frame4[sizeof(ipv4_udp)];
     UBYTE frame6[sizeof(ipv6_udp)];
 
     /* Only the Ethernet admission filter may consume these frames before
      * the IP layer counts them. The remaining header checks run later. */
-    memcpy(frame4, ip4_frame, sizeof(frame4));
+    memcpy(frame4, ipv4_udp, sizeof(frame4));
     memcpy(frame4 + PTOS_XIF_ETH_HEADER_SIZE + offsetof(struct ip_hdr, src), loop4, sizeof(loop4));
     check_loopback_frame(frame4, sizeof(frame4), legacy);
 
-    memcpy(frame4, ip4_frame, sizeof(frame4));
+    memcpy(frame4, ipv4_udp, sizeof(frame4));
     memcpy(frame4 + PTOS_XIF_ETH_HEADER_SIZE + offsetof(struct ip_hdr, dest), loop4, sizeof(loop4));
     check_loopback_frame(frame4, sizeof(frame4), legacy);
 
@@ -236,6 +237,54 @@ static void check_wire_loopback_admission(BOOL legacy)
     memcpy(frame6, ipv6_udp, sizeof(frame6));
     memcpy(frame6 + PTOS_XIF_ETH_HEADER_SIZE + offsetof(struct ip6_hdr, dest), loop6, sizeof(loop6));
     check_loopback_frame(frame6, sizeof(frame6), legacy);
+}
+
+static void check_malformed_input(BOOL legacy, const unsigned *udp_delivered)
+{
+    UBYTE frame[sizeof(ipv6_syn)];
+    unsigned length;
+    unsigned packet_buffers = MEMP_STATS_GET(used, MEMP_PBUF_POOL);
+    unsigned tcp_pcbs = MEMP_STATS_GET(used, MEMP_TCP_PCB);
+    unsigned delivered = *udp_delivered;
+    STAT_COUNTER ip4_drops = lwip_stats.ip.drop;
+    STAT_COUNTER ip4_bad_checksum = lwip_stats.ip.chkerr;
+    STAT_COUNTER ip6_drops = lwip_stats.ip6.drop;
+    STAT_COUNTER udp_bad_checksum = lwip_stats.udp.chkerr;
+    STAT_COUNTER tcp_bad_checksum = lwip_stats.tcp.chkerr;
+
+    /* Vary the available bytes independently from the advertised lengths.
+     * Each iteration must dispose of the complete buffer without delivery. */
+    for (length = PTOS_XIF_ETH_HEADER_SIZE + 1; length < sizeof(ipv4_udp); length++) {
+        xif_probe_adapter_input(ipv4_udp, length, legacy);
+        CHECK(!lwip_xif_run() && *udp_delivered == delivered);
+        CHECK(MEMP_STATS_GET(used, MEMP_PBUF_POOL) == packet_buffers);
+    }
+    CHECK(lwip_stats.ip.drop != ip4_drops);
+
+    for (length = PTOS_XIF_ETH_HEADER_SIZE + 1; length < sizeof(ipv6_udp); length++) {
+        xif_probe_adapter_input(ipv6_udp, length, legacy);
+        CHECK(!lwip_xif_run() && *udp_delivered == delivered);
+        CHECK(MEMP_STATS_GET(used, MEMP_PBUF_POOL) == packet_buffers);
+    }
+    CHECK(lwip_stats.ip6.drop != ip6_drops);
+
+    memcpy(frame, ipv4_udp, sizeof(ipv4_udp));
+    frame[PTOS_XIF_ETH_HEADER_SIZE + 11] ^= 1; /* IPv4 header checksum. */
+    xif_probe_adapter_input(frame, sizeof(ipv4_udp), legacy);
+    CHECK(!lwip_xif_run() && lwip_stats.ip.chkerr == ip4_bad_checksum + 1);
+
+    memcpy(frame, ipv6_udp, sizeof(ipv6_udp));
+    frame[PTOS_XIF_ETH_HEADER_SIZE + IP6_HLEN + 6] ^= 1; /* UDP checksum. */
+    xif_probe_adapter_input(frame, sizeof(ipv6_udp), legacy);
+    CHECK(!lwip_xif_run() && *udp_delivered == delivered);
+    CHECK(lwip_stats.udp.chkerr == udp_bad_checksum + 1);
+
+    memcpy(frame, ipv6_syn, sizeof(ipv6_syn));
+    frame[PTOS_XIF_ETH_HEADER_SIZE + IP6_HLEN + 16] ^= 1; /* TCP checksum. */
+    xif_probe_adapter_input(frame, sizeof(ipv6_syn), legacy);
+    CHECK(!lwip_xif_run() && lwip_stats.tcp.chkerr == tcp_bad_checksum + 1);
+    CHECK(MEMP_STATS_GET(used, MEMP_TCP_PCB) == tcp_pcbs);
+    CHECK(MEMP_STATS_GET(used, MEMP_PBUF_POOL) == packet_buffers);
 }
 
 static void check_adapter(BOOL native_output)
@@ -257,6 +306,7 @@ static void check_adapter(BOOL native_output)
     udp_bind_netif(socket, netif);
     check_tcp_isolation(!native_output);
     check_wire_loopback_admission(!native_output);
+    check_malformed_input(!native_output, &received);
     xif_probe_adapter_input(arp_request, sizeof(arp_request), !native_output);
     xif_probe_adapter_input(ipv6_udp, sizeof(ipv6_udp), !native_output);
     CHECK(!lwip_xif_run() && received == 1 && xif_probe_adapter_replies() == 1);
@@ -280,4 +330,5 @@ void lwip_xif_probe(void)
     kprintf("native XIF IPv4 and IPv6 interface configuration: PASS\r\n");
     kprintf("native XIF lwIP Ethernet ARP and IPv6 UDP: PASS\r\n");
     kprintf("native lwIP wildcard ingress isolation: PASS\r\n");
+    kprintf("native lwIP malformed frame disposal: PASS\r\n");
 }

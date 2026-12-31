@@ -211,6 +211,37 @@ close_original:
         CHECK(close(sender) == 0);
 }
 
+static void check_pcb_limit(void)
+{
+    long used[4] = {-1, -1, -1, -1};
+    long extra;
+    unsigned i, attempt;
+
+    for (i = 0; i < 4; i++) {
+        used[i] = socket((i & 1) ? PTOS_AF_INET6 : PTOS_AF_INET, SOCK_DGRAM, 0);
+        CHECK(used[i] >= 0);
+        if (used[i] < 0)
+            goto done;
+    }
+    extra = socket(PTOS_AF_INET6, SOCK_DGRAM, 0);
+    CHECK(extra == -1 && errno == EMFILE);
+    if (extra >= 0)
+        close(extra);
+    CHECK(close(used[0]) == 0);
+    used[0] = -1;
+    for (attempt = 0; attempt < 10; attempt++) {
+        used[0] = socket(PTOS_AF_INET6, SOCK_DGRAM, 0);
+        if (used[0] >= 0 || errno != EMFILE)
+            break;
+        Fpoll_time64(NULL, 0, 10);
+    }
+    CHECK(used[0] >= 0);
+done:
+    for (i = 0; i < 4; i++)
+        if (used[i] >= 0)
+            CHECK(close(used[i]) == 0);
+}
+
 void test_udp_loopback(void)
 {
     LOOPBACK_ADDRESS ip4 = {.v4 = {.family = PTOS_AF_INET, .address = {127, 0, 0, 1}}};
@@ -225,5 +256,8 @@ void test_udp_loopback(void)
     roundtrip(PTOS_AF_INET6, ip6, sizeof(ip6.v6));
     connected_local_name(PTOS_AF_INET6, ip6, sizeof(ip6.v6), FALSE);
     connected_local_name(PTOS_AF_INET6, ip6, sizeof(ip6.v6), TRUE);
+    ptest_pass();
+    ptest_begin("UDP PCB exhaustion and reuse");
+    check_pcb_limit();
     ptest_pass();
 }

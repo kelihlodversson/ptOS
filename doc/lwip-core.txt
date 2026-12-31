@@ -494,8 +494,7 @@ until configured through the existing privileged XIF Fcntl controls.
 The registry releases incoming frames while the interface is down and
 flushes its receive queue when it is brought down.
 This profile accepts configured IPv4 and IPv6 addresses, wildcard binds
-and nonlocal peers. Binding an unassigned address is denied. Scoped
-IPv6 endpoints require stable XIF IDs and are tracked by #1221.
+and nonlocal peers. Binding an unassigned address is denied.
 TCP uses a bounded 512-byte MSS, a 2048-byte receive window and a
 1024-byte send buffer, without window scaling, timestamps, SACK or
 out-of-order queuing. IP fragmentation and reassembly remain disabled.
@@ -539,7 +538,7 @@ CONF_WITH_LWIP_LOOPBACK_TEST defaults off and is selectable for virt ARM,
 virt m68k and the x86-64 kernel when native IP is disabled. It uses a
 fixed protocol seed for the isolated test and restricts user sockets
 to its private loopback route. Synthetic XIF probes exercise Ethernet
-separately. #1224 tracks external peer qualification.
+separately.
 
 Validation
 ----------
@@ -574,3 +573,64 @@ storage before the XFS UDP adapter is approximately 27 KiB, 27 KiB and
 adapter adds approximately 19 KiB of receive records. These figures
 are sums of the object sections. The Falcon 68030 production preset still builds a 512 KiB ROM
 with the test profile disabled.
+
+Qualification evidence (#1224)
+------------------------------
+
+The pinned lwIP revision matched upstream master on 2026-12-31. The
+external inputs are XIF Ethernet frames, socket arguments and buffers,
+and interface-control requests. XIF and the protocol worker check the
+actual frame span before parsing and take bounded batches. The isolated
+probe varies the available IPv4 and IPv6 bytes over the full range below
+valid length and corrupts one checksum at a time. Native frame and
+legacy stripped-header receive must drop these packets, preserve pool
+and PCB counts, and accept the next valid traffic. The socket probes
+check the fifth UDP allocation fails with EMFILE across both families,
+then close and reuse a slot. TCP checks EPIPE after write shutdown,
+including one SIGPIPE and MSG_NOSIGNAL suppression on signal profiles.
+See doc/kernel-randomness.txt and doc/transport-randomness.txt for the
+initial seed, TCP ISN and port-allocation decisions and their tests.
+
+A Debian 13 Linux 6.12.117 peer ran on a second local VM at
+198.51.100.2/24 and 2001:db8:1::2/64. QEMU socket netdevs connected the
+VMs at Ethernet level. The Linux socket peer checked 8192-byte TCP
+streams, half-close and EOF, and the contents and boundaries of 19- and
+1103-byte UDP datagrams. TCP replies passed through a Linux netem qdisc
+with delay 45ms 8ms, loss 3%, reorder 20% 50%, and seed 1027. The qdisc
+reported six drops on ARM, five on m68k and one on x32. All four
+exchanges and normal shutdown checks passed on each architecture. ARM
+and m68k also passed with a shared-libc client in the same boot. A
+separate x32 MMU boot exercised its shared-libc client. The normal PR
+profile uses the Linux user-network peer described above.
+
+An independently linked FreeMiNT m68k PRG verified both IP families,
+truncated address results, scoped IPv6 and the two statistics queries
+through ParaTOS on ARM and x32 MMU. The native and classic descriptor
+tests run on all three native architectures. RTL8139 coverage uses QEMU's
+PC device model. The measurements and driver runs are emulator results.
+
+GNU size on the production networking-enabled images reported these
+section totals in bytes. Application allocations are outside the totals.
+
+  Profile                  Text      Data       BSS
+  virt ARM               942708       644    532200
+  virt m68k              934766       610    501438
+  x32 eager             1061793       692   2896888
+  x32 MMU shared        1217944       832   2915640
+
+The ARM and m68k ELF boot reports showed 1475616 and 1436816 bytes of
+resident image RAM. The constrained Build presets keep both native IP
+and the VM entropy provider disabled. Their boot checks remain active.
+
+Two device completions provided the initial seed after 631 ARM,
+625 m68k and 638 x32 ticks at 200 Hz from virtio RNG setup. Socket setup
+samples time socket creation, the nonblocking flag change, connect and
+its readiness/error check against the user-network peer. Each sample
+verified a nonzero ephemeral port. These elapsed QEMU times include
+scheduling and the TCP handshake. The monotonic sample resolution is
+5 ms.
+
+  Profile       IPv4 TCP    IPv6 TCP    IPv4 UDP    IPv6 UDP
+  virt ARM        155 ms       10 ms        5 ms       <5 ms
+  virt m68k        15 ms       10 ms       <5 ms       <5 ms
+  x32 eager        20 ms       10 ms       <5 ms        5 ms

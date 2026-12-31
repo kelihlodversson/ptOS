@@ -95,6 +95,46 @@ static void stream_vectors(long sender, long receiver)
     CHECK(recvmsg(receiver, &in, MSG_DONTWAIT) == 0 && in.msg_flags == 0);
 }
 
+#ifdef TEST_WITH_SIGNALS
+static volatile unsigned caught_pipe;
+
+static void catch_pipe(long signal)
+{
+    if (signal == MINT_SIGPIPE)
+        caught_pipe++;
+}
+#endif
+
+static void check_broken_pipe(long fd)
+{
+#ifdef TEST_WITH_SIGNALS
+    MINT_SIGACTION action = {.handler = (unsigned long)catch_pipe}, previous;
+    const unsigned long bit = 1UL << MINT_SIGPIPE;
+    long mask;
+    unsigned attempts;
+
+    caught_pipe = 0;
+    if (Psigaction(MINT_SIGPIPE, &action, &previous) != 0) {
+        ptest_assert_msg(0, "unable to install SIGPIPE handler");
+        return;
+    }
+    mask = Psigblock(bit);
+    CHECK(!(Psigpending() & bit));
+#endif
+    CHECK(send(fd, "!", 1, MSG_NOSIGNAL) == -1 && errno == EPIPE);
+#ifdef TEST_WITH_SIGNALS
+    CHECK(!(Psigpending() & bit));
+    CHECK(send(fd, "!", 1, 0) == -1 && errno == EPIPE);
+    CHECK((Psigpending() & bit) && caught_pipe == 0);
+    Psigsetmask(mask & ~bit);
+    for (attempts = 0; attempts < 10 && !caught_pipe; attempts++)
+        Fpoll_time64(NULL, 0, 10);
+    CHECK(caught_pipe == 1);
+    Psigsetmask(mask);
+    CHECK(Psigaction(MINT_SIGPIPE, &previous, NULL) == 0);
+#endif
+}
+
 static void tcp_roundtrip(int family, LOOPBACK_ADDRESS loopback, socklen_t address_size, BOOL nonblock)
 {
     const int32_t high_fd = 0x8000;
@@ -159,7 +199,7 @@ static void tcp_roundtrip(int family, LOOPBACK_ADDRESS loopback, socklen_t addre
     CHECK(recv(accepted, data, sizeof(data), MSG_DONTWAIT) == 2 && !memcmp(data, "ng", 2));
     check_stream_window(client, accepted);
     CHECK(shutdown(client, SHUT_WR) == 0);
-    CHECK(send(client, "!", 1, MSG_NOSIGNAL) == -1 && errno == EPIPE);
+    check_broken_pipe(client);
     CHECK(wait_event(accepted, POLLIN));
     CHECK(recv(accepted, data, sizeof(data), MSG_DONTWAIT) == 0);
     CHECK(send(accepted, "pong", 4, 0) == 4);
