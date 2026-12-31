@@ -61,7 +61,9 @@ receipt also checks IPv4 and IPv6 address assignment, carrier independent
 of administrative state, malformed settings, replacement at full projection
 capacity, and both successful IPv6 duplicate address detection and a peer
 advertising the same address. The Fcntl tests check PROCESS credentials
-and checked copies. On virtio-MMIO targets
+and checked copies. The classic Fcntl trap also verifies FreeMiNT
+name resolution, IPv4 address and mask changes, the derived broadcast,
+link metadata and shared state with native controls. On virtio-MMIO targets
 the same profile exercises two independent queue banks in a register fixture,
 including doorbell selection, queue exhaustion, completion isolation and
 retained DMA ownership through a reset timeout and successful retry. The

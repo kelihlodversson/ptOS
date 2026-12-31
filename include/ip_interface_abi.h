@@ -2,7 +2,7 @@
 #ifndef PTOS_IP_INTERFACE_ABI_H
 #define PTOS_IP_INTERFACE_ABI_H
 
-#include "portab.h"
+#include "socket_abi.h"
 
 #define PTOS_IP_IF_GET  0x4950
 #define PTOS_IP_IF_SET  0x4951
@@ -30,5 +30,38 @@ typedef struct {
 _Static_assert(sizeof(PTOS_IP_IF_CONFIG) == 76, "IP interface control ABI size");
 _Static_assert(offsetof(PTOS_IP_IF_CONFIG, ipv4) == 32, "IP interface IPv4 offset");
 _Static_assert(offsetof(PTOS_IP_IF_CONFIG, ipv6) == 44, "IP interface IPv6 offset");
+
+/* FreeMiNT sys/mint/sockio.h and sys/sockets/inet4/if.h. */
+#define GEMDOS_SIOCGIFFLAGS   0x530d
+#define GEMDOS_SIOCSIFFLAGS   0x530e
+#define GEMDOS_SIOCGIFADDR    0x530f
+#define GEMDOS_SIOCSIFADDR    0x5310
+#define GEMDOS_SIOCGIFBRDADDR 0x5313
+#define GEMDOS_SIOCGIFNETMASK 0x5315
+#define GEMDOS_SIOCSIFNETMASK 0x5316
+#define GEMDOS_SIOCGIFMTU     0x531b
+#define GEMDOS_SIOCGIFHWADDR  0x5332
+
+#define PTOS_MINT_IFF_UP        0x0001U
+#define PTOS_MINT_IFF_BROADCAST 0x0002U
+#define PTOS_MINT_IFF_RUNNING   0x0040U
+#define PTOS_MINT_AF_LINK      200
+
+typedef struct {
+    char name[16];
+    union {
+        PTOS_SOCKADDR_IN ipv4;
+        struct {
+            UWORD family, type, length;
+            UBYTE address[8];
+        } link;
+        UWORD flags;
+        LONG mtu;
+        ULONG statistics[5]; /* The largest member determines the wire size. */
+    } value;
+} PTOS_MINT_IFREQ;
+
+_Static_assert(sizeof(PTOS_MINT_IFREQ) == 36, "FreeMiNT ifreq ABI size");
+_Static_assert(offsetof(PTOS_MINT_IFREQ, value) == 16, "FreeMiNT ifreq value offset");
 
 #endif

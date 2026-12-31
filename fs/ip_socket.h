@@ -8,11 +8,7 @@
 #include "ip_socket_options.h"
 #include "socket_dispatch.h"
 
-static inline BOOL ip_socket_interface_ioctl(UWORD command)
-{
-    return command == PTOS_IP_IF_GET || command == PTOS_IP_IF_SET || command == PTOS_IP_IF_NEXT;
-}
-
+BOOL ip_socket_interface_ioctl(UWORD command);
 long _cdecl ip_socket_ioctl_spec(const FILEPTR *fp, UWORD command, XFS_IOCTL_SPEC *spec);
 LONG ip_socket_configure_interface(UWORD command, void *value, ULONG size);
 BOOL ip_socket_can_wait(void);

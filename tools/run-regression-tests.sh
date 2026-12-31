@@ -786,7 +786,8 @@ if grep -q '^#define CONF_WITH_LWIP_LOOPBACK_TEST 1' "$top/obj/autoconf.h"; then
         record 'native XIF lwIP adapter' FAIL 'configured wire protocol exchange did not pass'
     fi
     if grep -aqF 'native XIF IPv4 and IPv6 interface configuration: PASS' "$suite_log" &&
-       grep -aqF 'IP interface configuration controls... PASS' "$suite_log"; then
+       grep -aqF 'IP interface configuration controls... PASS' "$suite_log" &&
+       grep -aqF 'FreeMiNT IPv4 interface controls... PASS' "$suite_log"; then
         record 'native XIF interface configuration' PASS
     else
         record 'native XIF interface configuration' FAIL 'configured addressing and credential checks did not pass'

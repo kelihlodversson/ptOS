@@ -168,6 +168,33 @@ in lwIP. The XIF registry remains the authority for interface identity
 and link metadata. The current regression profile applies configuration
 to isolated fixtures and keeps ordinary IP sockets restricted to loopback.
 
+FreeMiNT IPv4 interface controls
+-------------------------------
+
+The classic Fcntl trap accepts the FreeMiNT 36-byte ifreq for the
+supported SIOC commands on IP sockets. Interface prefixes compare case
+insensitively and the decimal unit starts at the first digit. A prefix
+without a suffix selects unit zero. Ambiguous names are rejected. Native
+ID-based controls can address interfaces outside the classic naming
+rules. The scalar fields use caller byte order and IPv4 address bytes
+use network order.
+
+SIOCGIFADDR, SIOCGIFNETMASK and SIOCGIFBRDADDR return the configured IPv4
+address, mask and derived broadcast address. They take an AF_INET request.
+SIOCGIFMTU and SIOCGIFHWADDR use the XIF registry. SIOCGIFFLAGS reports
+administrative UP, physical carrier as RUNNING and Ethernet broadcast
+capability. SIOCSIFFLAGS changes UP. Settings for ARP, debugging and link
+modes use separate driver and protocol policy.
+
+The effective PROCESS UID check also covers SIOCSIFADDR, SIOCSIFNETMASK
+and SIOCSIFFLAGS. A legacy address assignment starts with the FreeMiNT
+classful mask. SIOCSIFNETMASK can then apply a contiguous subnet mask.
+The same validation and scheduler-root state apply to legacy and native
+writes, including gateway validation. Legacy IPv4 changes preserve the
+IPv6 configuration. This subset uses the native interface enumeration
+and default route controls for listing and routing. Unsupported classic
+SIOC commands return EINVFN.
+
 PC virtio PCI discovery and split queues
 ---------------------------------------
 
