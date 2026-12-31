@@ -41,7 +41,7 @@ static BOOL stream_ready(void *argument)
     switch (wait->op) {
     case TCP_RECEIVE: return status->readable || status->eof || status->state != STREAM_CONNECTED;
     case TCP_SEND: return status->writable || status->write_closed || status->state != STREAM_CONNECTED;
-    case TCP_ACCEPT: return status->pending != 0;
+    case TCP_ACCEPT: return status->pending || status->state != STREAM_LISTENING;
     default: return status->state != STREAM_CONNECTING;
     }
 }
@@ -312,15 +312,18 @@ static LONG tcp_accept_file(TCP_FILE *listener, const SOCKET_ENDPOINT *endpoint,
                             ULONG address, ULONG length, PROCESS_FD max_fd)
 {
     SOCKET_ADDRESS_OUTPUT output = {0};
+    const LWIP_STREAM_STATUS *status = lwip_stream_status(listener->stream);
     LWIP_STREAM *pending = NULL;
     TCP_FILE *child;
     LONG rc;
 
-    if (lwip_stream_status(listener->stream)->state != STREAM_LISTENING)
-        return EINVAL;
+    if (status->state != STREAM_LISTENING)
+        return status->error ? status->error : EINVAL;
     rc = socket_prepare_address(&output, address, length, ip_socket_address_size(listener->family));
     if (rc == E_OK)
         rc = wait_stream(listener, endpoint, TCP_ACCEPT, 0);
+    if (rc == E_OK && status->state != STREAM_LISTENING)
+        rc = status->error ? status->error : ENOTCONN;
     if (rc == E_OK) {
         pending = lwip_stream_pending(listener->stream);
         if (pending)
