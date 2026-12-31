@@ -12,6 +12,7 @@
 #endif
 #include "lwip/sys.h"
 #include "netif/ethernet.h"
+#include "lwip_local.h"
 #include "lwip_xif.h"
 
 #define XIF_RX_BATCH 4

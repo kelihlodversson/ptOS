@@ -19,6 +19,7 @@
 #include "lwip/timeouts.h"
 #include "lwip_commands.h"
 #include "lwip_random.h"
+#include "lwip_local.h"
 #include "lwip_xif.h"
 #if CONF_WITH_VIRTIO || CONF_WITH_PCI_PC
 #include "virtio_net.h"
