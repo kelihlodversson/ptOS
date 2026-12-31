@@ -116,7 +116,7 @@ static int connect_pair(unsigned family, int type, long *peer, long *endpoint)
     if (bind(bound, &address.generic, size) || getsockname(bound, &address.generic, &length) ||
         length != size)
         goto done;
-    if (type == SOCK_STREAM && listen(bound, 1))
+    if (type == SOCK_STREAM && (Fcntl(bound, O_NONBLOCK, F_SETFL) || listen(bound, 1)))
         goto done;
     if (Fcntl(*peer, O_NONBLOCK, F_SETFL))
         goto done;
@@ -148,7 +148,10 @@ static void descriptor_lifetime(unsigned family, int type)
 {
     const char *role = type == SOCK_STREAM ? "--ip-exec-tcp" : "--ip-exec-udp";
     long peer = -1, original = -1, duplicate = -1, replacement = -1, child, status, flags;
-    POLLFD empty = {.fd = KEEP_FD, .events = POLLIN};
+    POLLFD empty[] = {
+        {.fd = KEEP_FD, .events = POLLIN},
+        {.fd = FORK_FD, .events = POLLIN},
+    };
     LOOPBACK address, udp_name;
     socklen_t length, udp_length = sizeof(udp_name);
 
@@ -254,11 +257,12 @@ static void descriptor_lifetime(unsigned family, int type)
         if (type == SOCK_DGRAM)
             CHECK(bind(replacement, &udp_name.generic, udp_length) == 0);
         CHECK(Fforce(KEEP_FD, replacement) == 0);
+        CHECK(Fforce(FORK_FD, replacement) == 0);
         flags = Fcntl(KEEP_FD, 0, F_GETFL);
         CHECK(flags >= 0 && !(flags & O_NONBLOCK));
         length = sizeof(address);
         CHECK(getpeername(KEEP_FD, &address.generic, &length) == -1 && errno == ENOTCONN);
-        CHECK(Fpoll_time64(&empty, 1, 0) == 0);
+        CHECK(Fpoll_time64(empty, sizeof(empty) / sizeof(empty[0]), 0) == 0);
     }
 done:
     close(KEEP_FD);

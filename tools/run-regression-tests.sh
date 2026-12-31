@@ -695,6 +695,20 @@ finish_ip_peer() {
     ip_peer_pid=
 }
 
+check_ip_socket_lifetime() {
+    config="$top/obj/autoconf.h"
+    if grep -qx '#define CONF_WITH_LWIP 1' "$config" &&
+       grep -qx '#define CONF_WITH_FORK 1' "$config" &&
+       grep -qx '#define CONF_WITH_EXEC_REPLACE 1' "$config" &&
+       grep -qx '#define CONF_WITH_SIGNALS 1' "$config"; then
+        for protocol in 'IPv4 UDP' 'IPv6 UDP' 'IPv4 TCP' 'IPv6 TCP'; do
+            if ! grep -aqF "  $protocol descriptor lifetime across fork and exec... PASS" "$suite_log"; then
+                record "native $protocol descriptor lifetime" FAIL "missing fork and exec receipt"
+            fi
+        done
+    fi
+}
+
 # -- machine 1: the suite, then the power off ---------------------------------
 
 start_vm suite
@@ -744,6 +758,7 @@ done
 suite_log=$log
 finish_cuis_input
 finish_ip_peer
+check_ip_socket_lifetime
 
 if [ "${machine#raspi}" = "$machine" ] && grep -aq 'All tests passed\.' "$suite_log" && ! grep -aq 'FAIL' "$suite_log"; then
     if [ "$machine" = pc-x86_64 ] && [ "$autorun" = true ]; then
