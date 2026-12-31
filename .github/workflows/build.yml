@@ -711,20 +711,21 @@ jobs:
             test ! -f .config || cp .config native-preemption-standard.config
           ' EXIT
           tools/ci-regression.sh "${{ matrix.machine }}" 2>&1 | tee -a native-preemption.log
-      - name: Exercise m68k PROCESS descriptors in the standard profile
+      - name: Exercise m68k PROCESS descriptors and native IP admission
         if: ${{ !cancelled() && matrix.arch == 'm68k' && steps.standard.outcome != 'skipped' }}
         timeout-minutes: 20
         env:
           EXEC_REPLACEMENT_TEST: '1'
           EXEC_HANDOFF_TEST: '1'
           PROCESS_FILES_TEST: '1'
+          NATIVE_IP_TEST: '1'
           REGRESSION_RAW_DISK: '1'
         run: |
           set -o pipefail
           git show -s --format='source %H%nparents %P' HEAD | tee native-preemption-descriptors.log
           trap 'test ! -f obj/auto.conf || cp obj/auto.conf native-preemption-descriptors.conf' EXIT
           tools/ci-regression.sh "${{ matrix.machine }}" 2>&1 | tee -a native-preemption-descriptors.log
-      - name: Exercise eager x32 timer progress without fork test transports
+      - name: Exercise eager x32 timer progress and native IP admission
         if: matrix.arch == 'x86_64'
         env:
           REGRESSION_RAW_DISK: '1'
@@ -741,6 +742,9 @@ jobs:
                        'CONF_WITH_LWIP_LOOPBACK_TEST'):
               config.syms[name].set_value(0)
               assert config.syms[name].str_value == 'n', name
+          for name in ('CONF_WITH_NATIVE_IP', 'CONF_WITH_TRUSTED_VIRTIO_RNG'):
+              config.syms[name].set_value(2)
+              assert config.syms[name].str_value == 'y', name
           for name in ('CONF_WITH_SAVED_RETURN', 'CONF_WITH_FORK'):
               assert config.syms[name].str_value == 'y', name
           for name in ('CONF_WITH_MMAP', 'CONF_WITH_IRQ_RESTART_TEST',
@@ -764,6 +768,7 @@ jobs:
           EXEC_HANDOFF_TEST: '1'
           EXEC_STAGING_PROFILE: '1'
           PROCESS_FILES_TEST: '1'
+          NATIVE_IP_TEST: ${{ matrix.arch == 'arm' && '1' || '0' }}
         run: |
           set -o pipefail
           git show -s --format='source %H%nparents %P' HEAD | tee native-preemption-staging.log

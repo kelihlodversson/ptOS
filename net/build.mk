@@ -8,13 +8,14 @@ LWIP_SOURCES := core/def.c core/init.c core/inet_chksum.c core/ip.c \
                 core/ipv6/ip6.c core/ipv6/ip6_addr.c core/ipv6/mld6.c core/ipv6/nd6.c \
                 netif/ethernet.c
 LWIP_OBJECTS := $(addprefix lwip_src_,$(notdir $(LWIP_SOURCES:.c=.o)))
-obj-y += lwip_core.o lwip_commands.o lwip_probe.o lwip_udp.o lwip_tcp.o lwip_random.o \
-         xif_registry.o xif_buf.o xif_ethernet.o xif_dummyeth.o xif_probe.o lwip_xif.o lwip_xif_probe.o \
-         $(LWIP_OBJECTS)
+obj-y += lwip_core.o lwip_commands.o lwip_udp.o lwip_tcp.o lwip_random.o \
+         xif_registry.o xif_buf.o xif_ethernet.o lwip_xif.o $(LWIP_OBJECTS)
+obj-$(CONF_WITH_LWIP_LOOPBACK_TEST) += lwip_probe.o xif_dummyeth.o xif_probe.o lwip_xif_probe.o
 ifneq ($(filter y,$(CONF_WITH_VIRTIO) $(CONF_WITH_PCI_PC)),)
-obj-y += virtio_net.o virtio_net_probe.o
+obj-y += virtio_net.o
+obj-$(CONF_WITH_LWIP_LOOPBACK_TEST) += virtio_net_probe.o
 endif
 
 ifeq ($(CONF_WITH_PCI_PC),y)
-obj-y += xif_rtl8139.o xif_rtl8139_probe.o
+obj-$(CONF_WITH_LWIP_LOOPBACK_TEST) += xif_rtl8139.o xif_rtl8139_probe.o
 endif

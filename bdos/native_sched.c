@@ -34,7 +34,7 @@
 #if CONF_WITH_TRUSTED_VIRTIO_RNG
 #include "virtio_rng.h"
 #endif
-#if CONF_WITH_LWIP_LOOPBACK_TEST
+#if CONF_WITH_LWIP
 #include "lwip_core.h"
 #endif
 #if CONF_WITH_EXEC_REPLACE
@@ -3401,12 +3401,12 @@ static BOOL cancel_wait_ready(KERNEL_TASK *task)
 static void scheduler_root_entry(void) NORETURN;
 static void scheduler_root_entry(void)
 {
-#if CONF_WITH_LWIP_LOOPBACK_TEST
+#if CONF_WITH_LWIP
     BOOL after_idle;
 #endif
 
     if (setjmp(execution_cpu.resume)) native_sched_restore(&execution_cpu.root);
-#if CONF_WITH_LWIP_LOOPBACK_TEST
+#if CONF_WITH_LWIP
     after_idle = FALSE;
 #endif
     if (!execution_cpu.entered || execution_cpu.parked)
@@ -3427,7 +3427,7 @@ static void scheduler_root_entry(void)
     }
     for (;;) {
         BOOL pending = FALSE;
-#if CONF_WITH_LWIP_LOOPBACK_TEST
+#if CONF_WITH_LWIP
         BOOL network_pending = FALSE;
 #endif
         KERNEL_TASK *task, *first;
@@ -3484,7 +3484,7 @@ static void scheduler_root_entry(void)
 #if CONF_WITH_TRUSTED_VIRTIO_RNG
         virtio_rng_poll();
 #endif
-#if CONF_WITH_LWIP_LOOPBACK_TEST
+#if CONF_WITH_LWIP
         /* Service clock IRQs outside the lwIP callback chain. A batch that
          * generates more packets still yields to the normal task scan. */
         if (lwip_core_active()) {
@@ -3527,7 +3527,7 @@ static void scheduler_root_entry(void)
         } while ((task = task->next_task ? task->next_task : scheduler.tasks) != first);
         if (execution_cpu.waiter_attached && execution_cpu.pump) break; /* no runnable work: return, never spin */
         if (!pending && execution_cpu.waiter_attached) panic("scheduler: missing synchronous completion");
-#if CONF_WITH_LWIP_LOOPBACK_TEST
+#if CONF_WITH_LWIP
         if (network_pending) continue;
 #endif
         runqueue_unlocked();
@@ -3535,7 +3535,7 @@ static void scheduler_root_entry(void)
         if (!ksched_wake_arm(&execution_cpu.wake,wake_observed)) continue;
         native_sched_idle(); /* pending IRQ + idle is indivisible in each backend */
         ksched_wake_disarm(&execution_cpu.wake);
-#if CONF_WITH_LWIP_LOOPBACK_TEST
+#if CONF_WITH_LWIP
         after_idle = TRUE;
 #endif
     }

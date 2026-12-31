@@ -34,11 +34,11 @@
 #define LWIP_PLATFORM_ASSERT(message) panic("lwIP: %s (%s:%d)", message, __FILE__, __LINE__)
 
 void ptos_lwip_assert_core(void);
-uint32_t ptos_lwip_test_rand(void);
+uint32_t ptos_lwip_rand(void);
 int ptos_lwip_netif_number(const char *text);
 
 #define LWIP_ASSERT_CORE_LOCKED() ptos_lwip_assert_core()
-#define LWIP_RAND() ptos_lwip_test_rand()
+#define LWIP_RAND() ptos_lwip_rand()
 /* netif_find() only parses the decimal suffix of a two-letter netif name. */
 #define atoi ptos_lwip_netif_number
 

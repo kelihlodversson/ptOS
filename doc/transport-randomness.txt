@@ -2,8 +2,10 @@ TCP sequence numbers and ephemeral ports
 
 The isolated lwIP profile confines BSD TCP and UDP PCBs to its loopback
 netif, including wildcard binds. The packet qualification probes
-exercise the separate XIF path. External socket admission and routing
-are tracked in #1224. Loopback can run before trusted entropy arrives.
+exercise the separate XIF path. Its loopback sockets can run before
+trusted entropy arrives. The native IP profile gates all IP sockets
+and Ethernet startup on the seeded CSPRNG and uses real protocol
+time. External peer qualification is tracked in #1224.
 
 The lwIP TCP ISN hook derives a dedicated 32-byte key from the kernel
 CSPRNG. It uses keyed BLAKE2s on local and remote addresses and ports,

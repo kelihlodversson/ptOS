@@ -1,12 +1,8 @@
-/* Isolated loopback profile. GPL version 2 or later. */
+/* Native raw lwIP profile. GPL version 2 or later. */
 #ifndef PTOS_LWIPOPTS_H
 #define PTOS_LWIPOPTS_H
 
 #include "config.h"
-
-#if !CONF_WITH_LWIP_LOOPBACK_TEST
-#error The test RNG and loopback port require CONF_WITH_LWIP_LOOPBACK_TEST
-#endif
 
 #define NO_SYS 1
 #define SYS_LIGHTWEIGHT_PROT 0
@@ -26,6 +22,10 @@
 #define LWIP_UDP 1
 #define LWIP_HOOK_FILENAME "lwip_random.h"
 #define LWIP_HOOK_TCP_ISN ptos_lwip_tcp_isn
+#if CONF_WITH_NATIVE_IP
+#define LWIP_HOOK_IP4_INPUT ptos_lwip_ip4_input
+#define LWIP_HOOK_IP4_ROUTE_SRC ptos_lwip_ip4_route
+#endif
 #define LWIP_DHCP 0
 #define LWIP_DNS 0
 #define LWIP_AUTOIP 0

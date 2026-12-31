@@ -15,6 +15,9 @@
  */
 
 #include "emutos.h"
+#if CONF_WITH_NATIVE_IP
+#include "lwip_core.h"
+#endif
 #if CONF_WITH_EXT2
 #include "ext2_xfs.h"
 #endif
@@ -141,6 +144,9 @@ long xshutdown(LONG mode)
             kprintf("Shutdown: filesystem writeback error %ld\n", (long)rc);
     }
     flop_shutdown();
+#if CONF_WITH_NATIVE_IP
+    lwip_core_shutdown();
+#endif
 #if CONF_WITH_TRUSTED_VIRTIO_RNG
     virtio_rng_stop();
     krandom_invalidate();

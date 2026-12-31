@@ -6,6 +6,9 @@
 #include "lwip/etharp.h"
 #include "lwip/ethip6.h"
 #include "lwip/netif.h"
+#if CONF_WITH_NATIVE_IP
+#include "lwip/prot/ip4.h"
+#endif
 #include "lwip/sys.h"
 #include "netif/ethernet.h"
 #include "lwip_xif.h"
@@ -51,6 +54,18 @@ static err_t link_output(struct netif *netif, struct pbuf *packet)
     return result == ENSMEM || result == EAGAIN ? ERR_MEM : ERR_IF;
 }
 
+#if CONF_WITH_NATIVE_IP
+static err_t port_output4(struct netif *netif, struct pbuf *packet, const ip4_addr_t *destination)
+{
+    ip4_addr_t source;
+
+    if (pbuf_copy_partial(packet, &source.addr, sizeof(source.addr), offsetof(struct ip_hdr, src)) !=
+        sizeof(source.addr) || ip4_addr_isloopback(&source) || ip4_addr_isloopback(destination))
+        return ERR_RTE;
+    return etharp_output(netif, packet, destination);
+}
+#endif
+
 static err_t port_init(struct netif *netif)
 {
     const struct xif_port *port = netif->state;
@@ -67,7 +82,11 @@ static err_t port_init(struct netif *netif)
                    NETIF_FLAG_IGMP | NETIF_FLAG_MLD6;
     if (info.carrier)
         netif->flags |= NETIF_FLAG_LINK_UP;
+#if CONF_WITH_NATIVE_IP
+    netif->output = port_output4;
+#else
     netif->output = etharp_output;
+#endif
     netif->output_ip6 = ethip6_output;
     netif->linkoutput = link_output;
     return ERR_OK;
@@ -147,7 +166,7 @@ static BOOL ipv4_host(u32_t address, u32_t mask)
 static LONG set_config(const struct ptos_xif_info *info, const PTOS_IP_IF_CONFIG *config)
 {
     struct netif *netif = find_port(info->id);
-    ip4_addr_t address, mask, gateway;
+    ip4_addr_t address, mask, gateway, loopback;
     ip6_addr_t address6 = {0};
     BOOL up = (config->flags & PTOS_IP_IF_UP) != 0;
     BOOL make_default = (config->flags & PTOS_IP_IF_DEFAULT) != 0;
@@ -157,10 +176,12 @@ static LONG set_config(const struct ptos_xif_info *info, const PTOS_IP_IF_CONFIG
     memcpy(&address.addr, config->ipv4, sizeof(config->ipv4));
     memcpy(&mask.addr, config->mask, sizeof(config->mask));
     memcpy(&gateway.addr, config->gateway, sizeof(config->gateway));
+    IP4_ADDR(&loopback, 127, 0, 0, 1);
     if (!address.addr) {
         if (mask.addr || gateway.addr)
             return EINVAL;
     } else if (!mask.addr || !ip4_addr_netmask_valid(mask.addr) ||
+               ip4_addr_net_eq(&address, &loopback, &mask) ||
                !ipv4_host(address.addr, mask.addr)) {
         return EINVAL;
     }

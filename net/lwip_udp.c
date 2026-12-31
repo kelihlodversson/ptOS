@@ -8,6 +8,7 @@
 #include "lwip_udp.h"
 #include "socket_abi.h"
 #include "string.h"
+#include "lwip/ip.h"
 #include "lwip/udp.h"
 #include "lwip_commands.h"
 
@@ -91,7 +92,9 @@ static LONG udp_allocate(UDP_REQUEST *request)
         udp->options = (IP_SOCKET_OPTIONS){
             .send_limit = LWIP_UDP_PAYLOAD, .receive_limit = UDP_RECEIVE_BYTES
         };
+#if CONF_WITH_LWIP_LOOPBACK_TEST
         udp_bind_netif(udp->pcb, lwip_test_loopback());
+#endif
         udp_recv(udp->pcb, udp_received, udp);
         request->udp = udp;
         return E_OK;
@@ -179,6 +182,10 @@ static LONG dispatch_udp(const LWIP_COMMAND_ARGS *args)
             return EINVAL;
         if (!lwip_unpack_name(&address, udp->family, udp->options.v6only, &request->name))
             return EAFNOSUPPORT;
+#if CONF_WITH_NATIVE_IP
+        if (!lwip_socket_local_address(&address))
+            return EACCDN;
+#endif
         return udp_error(lwip_udp_bind_port(pcb, &address, request->name.port));
     case UDP_CONNECT:
         if (!lwip_unpack_name(&address, udp->family, udp->options.v6only, &request->name) ||
@@ -193,10 +200,14 @@ static LONG dispatch_udp(const LWIP_COMMAND_ARGS *args)
     case UDP_LOCAL: {
         const ip_addr_t *local = &pcb->local_ip;
 
-        /* A connected wildcard PCB sends from the only loopback address
-         * for this family, which is also the peer's address. */
-        if ((pcb->flags & UDP_FLAGS_CONNECTED) && ip_addr_isany(local))
-            local = &pcb->remote_ip;
+        if ((pcb->flags & UDP_FLAGS_CONNECTED) && ip_addr_isany(local)) {
+            struct netif *netif = pcb->netif_idx ? netif_get_by_index(pcb->netif_idx) :
+                                  ip_route(local, &pcb->remote_ip);
+            const ip_addr_t *source = netif ? ip_netif_get_local_ip(netif, &pcb->remote_ip) : NULL;
+
+            if (source)
+                local = source;
+        }
         lwip_pack_name(&request->name, udp->family, local, pcb->local_port);
         return E_OK;
     }
@@ -221,10 +232,10 @@ static LONG dispatch_udp(const LWIP_COMMAND_ARGS *args)
 LONG lwip_udp_open(ULONG family, LWIP_UDP_SOCKET **udp)
 {
     UDP_REQUEST request = {.operation = UDP_OPEN, .family = family};
-    LONG rc;
+    LONG rc = lwip_core_status();
 
-    if (!lwip_core_qualified())
-        return EACCDN;
+    if (rc != E_OK)
+        return rc;
     rc = lwip_command_call(dispatch_udp, &request);
     if (rc == E_OK)
         *udp = request.udp;

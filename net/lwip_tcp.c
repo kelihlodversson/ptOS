@@ -1,4 +1,4 @@
-/* Isolated TCP on the scheduler root. GPL version 2 or later. */
+/* Native TCP on the scheduler root. GPL version 2 or later. */
 #include "emutos.h"
 #include "fpoll_kernel.h"
 #include "gemerror.h"
@@ -312,6 +312,7 @@ void lwip_stream_service(void)
         service_stream(&streams[i], now);
 }
 
+#if CONF_WITH_LWIP_LOOPBACK_TEST
 void lwip_probe_tcp_retirement(struct tcp_pcb *retry, struct tcp_pcb *expire)
 {
     const u32_t start = UINT32_MAX - FIN_RETRY_MS / 2;
@@ -366,6 +367,7 @@ void lwip_probe_tcp_retirement(struct tcp_pcb *retry, struct tcp_pcb *expire)
     tcp_abort(retry);
     kprintf("native lwIP bounded TCP FIN retirement: PASS\r\n");
 }
+#endif
 
 static LONG stream_open(LWIP_STREAM_REQUEST *request)
 {
@@ -381,7 +383,9 @@ static LONG stream_open(LWIP_STREAM_REQUEST *request)
         stream->allocated = FALSE;
         return ENSMEM;
     }
+#if CONF_WITH_LWIP_LOOPBACK_TEST
     tcp_bind_netif(stream->pcb, lwip_test_loopback());
+#endif
     lwip_pack_name(&stream->status.local, stream->family, &stream->pcb->local_ip, 0);
     request->stream = stream;
     return E_OK;
@@ -458,6 +462,7 @@ static LONG stream_connect(LWIP_STREAM *stream, const ip_addr_t *address, UWORD 
     return E_OK;
 }
 
+#if CONF_WITH_LWIP_LOOPBACK_TEST
 void lwip_probe_tcp_bind_rollback(void)
 {
     LWIP_STREAM_REQUEST request = {.family = PTOS_AF_INET};
@@ -481,6 +486,7 @@ void lwip_probe_tcp_bind_rollback(void)
     request.stream->pcb = NULL;
     release_stream(request.stream);
 }
+#endif
 
 static LONG stream_send(LWIP_STREAM *stream, const LWIP_STREAM_REQUEST *request)
 {
@@ -599,6 +605,10 @@ static LONG dispatch_stream(const LWIP_COMMAND_ARGS *args)
             return EINVAL;
         if (!lwip_unpack_name(&address, stream->family, stream->status.options.v6only, &request->name))
             return EAFNOSUPPORT;
+#if CONF_WITH_NATIVE_IP
+        if (!lwip_socket_local_address(&address))
+            return EACCDN;
+#endif
         error = lwip_tcp_bind_port(stream->pcb, &address, request->name.port);
         if (error == ERR_OK)
             lwip_pack_name(&stream->status.local, stream->family, &stream->pcb->local_ip, stream->pcb->local_port);
@@ -618,8 +628,10 @@ static LONG dispatch_stream(const LWIP_COMMAND_ARGS *args)
 
 LONG lwip_stream_call(LWIP_STREAM_REQUEST *request)
 {
-    if (!lwip_core_qualified())
-        return EACCDN;
+    LONG status = lwip_core_status();
+
+    if (status != E_OK)
+        return status;
     return lwip_command_call(dispatch_stream, request);
 }
 

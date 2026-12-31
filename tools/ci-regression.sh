@@ -169,6 +169,25 @@ config.write_config()
 PYCONFIG
 fi
 
+if [ "${NATIVE_IP_TEST:-0}" = 1 ]; then
+    if [ "${LWIP_CORE_TEST:-0}" = 1 ] || [ "$pmmu_check" = true ]; then
+        echo "NATIVE_IP_TEST=1 requires a dedicated native IP profile." >&2
+        exit 2
+    fi
+    export VIRTIO_RNG_TEST=1
+    CONFIG_= python3 - <<'PYCONFIG'
+import kconfiglib
+
+config = kconfiglib.Kconfig()
+config.load_config()
+native_ip = config.syms['CONF_WITH_NATIVE_IP']
+native_ip.set_value(2)
+assert native_ip.str_value == 'y'
+assert config.syms['CONF_WITH_LWIP_LOOPBACK_TEST'].str_value == 'n'
+config.write_config()
+PYCONFIG
+fi
+
 if [ "${VIRTIO_RNG_TEST:-0}" = 1 ]; then
     CONFIG_= python3 - "$machine" <<'PYCONFIG'
 import sys

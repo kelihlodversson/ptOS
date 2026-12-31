@@ -115,7 +115,7 @@ core-dirs-y = bios bdos fs util
 optional-dirs-$(CONF_WITH_CUIS) += aes
 optional-dirs-$(CONF_EXTERNAL_DESK) += desk
 optional-dirs-$(CONF_WITH_USB) += usb
-optional-dirs-$(CONF_WITH_LWIP_LOOPBACK_TEST) += net
+optional-dirs-$(CONF_WITH_LWIP) += net
 
 core_dirs = $(core-dirs-y)
 optional_dirs = $(optional-dirs-y)
@@ -1245,7 +1245,7 @@ endif
 obj/%.o : %.c $(M68K_LOCAL_LABEL_FIX) | obj
 	$(compile_kernel_c)
 
-ifdef CONF_WITH_LWIP_LOOPBACK_TEST
+ifdef CONF_WITH_LWIP
 include net/lwip-rules.mk
 endif
 
@@ -1649,7 +1649,13 @@ TEST_SUITES := $(filter-out cdis,$(TEST_SUITES))
 endif
 
 ifneq ($(CONF_WITH_LWIP_LOOPBACK_TEST),y)
-TEST_SUITES := $(filter-out ip_dual_stack ip_socket_options tcp_loopback udp_loopback,$(TEST_SUITES))
+TEST_SUITES := $(filter-out ip_dual_stack ip_socket_options,$(TEST_SUITES))
+endif
+ifneq ($(CONF_WITH_LWIP),y)
+TEST_SUITES := $(filter-out tcp_loopback udp_loopback,$(TEST_SUITES))
+endif
+ifneq ($(CONF_WITH_NATIVE_IP),y)
+TEST_SUITES := $(filter-out native_ip,$(TEST_SUITES))
 endif
 
 # shared_vm tests shared-VM Pexec 4/104, which only m68k MMU kernels with the
@@ -1799,6 +1805,7 @@ TEST_CFLAGS = $(TEST_CPUFLAGS) $(CSTANDARD) $(OPTFLAGS) $(DEBUGFLAGS) \
               -DTEST_WITH_FPOLL_TIME64 \
               $(if $(filter local_sockets,$(TEST_SUITES)),-DTEST_WITH_LOCAL_SOCKET_SUITE) \
               -DTEST_WITH_FPIPE \
+              $(if $(CONF_WITH_NATIVE_IP),-DTEST_WITH_NATIVE_IP) \
               $(if $(filter y,$(CONF_WITH_VOLUMEFS)),-DTEST_WITH_VOLUMEFS) \
               $(if $(filter y,$(CONF_WITH_RAMFS)),-DTEST_WITH_RAMFS) \
               $(if $(filter y,$(CONF_WITH_SIGNALS)),-DTEST_WITH_SIGNALS) \

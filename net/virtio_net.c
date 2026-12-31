@@ -316,3 +316,22 @@ BOOL virtio_net_poll(void)
     }
     return pending;
 }
+
+unsigned virtio_net_start_all(void)
+{
+    unsigned count = 0;
+    UWORD index;
+
+    for (index = 0; index < VIRTIO_NET_PORTS; index++)
+        if (virtio_net_start(index))
+            count++;
+    return count;
+}
+
+void virtio_net_stop_all(void)
+{
+    UWORD index;
+
+    for (index = 0; index < VIRTIO_NET_PORTS; index++)
+        virtio_net_stop(index);
+}

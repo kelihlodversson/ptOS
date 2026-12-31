@@ -6,6 +6,29 @@
 #include "socket_abi.h"
 #include "string.h"
 #include "lwip/ip_addr.h"
+#include "lwip/netif.h"
+
+#if CONF_WITH_NATIVE_IP
+static inline BOOL lwip_socket_local_address(const ip_addr_t *address)
+{
+    struct netif *netif;
+
+    if (ip_addr_isany(address))
+        return TRUE;
+    NETIF_FOREACH(netif) {
+        if (IP_IS_V4(address)) {
+            if (ip4_addr_eq(ip_2_ip4(address), netif_ip4_addr(netif)))
+                return TRUE;
+        } else {
+            s8_t index = netif_get_ip6_addr_match(netif, ip_2_ip6(address));
+
+            if (index >= 0 && ip6_addr_isvalid(netif_ip6_addr_state(netif, index)))
+                return TRUE;
+        }
+    }
+    return FALSE;
+}
+#endif
 
 static inline u8_t lwip_socket_ip_type(ULONG family, BOOL v6only)
 {
