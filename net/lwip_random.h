@@ -17,6 +17,7 @@ void lwip_random_probe(void);
 void lwip_random_forget_isn(void);
 int ptos_lwip_ip4_input(struct pbuf *packet, struct netif *input);
 struct netif *ptos_lwip_ip4_route(const ip4_addr_t *source, const ip4_addr_t *destination);
+struct netif *ptos_lwip_ip6_route(const ip6_addr_t *source, const ip6_addr_t *destination);
 #endif
 
 #endif

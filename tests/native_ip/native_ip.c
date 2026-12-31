@@ -38,6 +38,19 @@ static void own_address_datagram(long sender, IP_ADDRESS destination, socklen_t 
     close(receiver);
 }
 
+static int ipv6_ready(long fd, PTOS_IP_IF_CONFIG *info)
+{
+    unsigned attempts;
+
+    for (attempts = 0; attempts < 40; attempts++) {
+        if (Fcntl(fd, (long)info, PTOS_IP_IF_GET) == 0 &&
+            (info->flags & PTOS_IP_IF_IPV6_READY))
+            return 1;
+        Fpoll_time64(NULL, 0, 100);
+    }
+    return 0;
+}
+
 void test_native_ip(void)
 {
     static const IP_ADDRESS peer4 = {
@@ -55,11 +68,12 @@ void test_native_ip(void)
         .ipv4 = {192, 0, 2, 1}, .mask = {255, 255, 255, 0},
         .ipv6 = {0x20, 1, 0x0d, 0xb8, [15] = 1},
     };
-    IP_ADDRESS local = {0}, own = {0};
+    PTOS_IP_IF_CONFIG other;
+    IP_ADDRESS local = {0}, own = {0}, source = {0};
+    long bound;
     socklen_t length;
     long udp4 = socket(AF_INET, SOCK_DGRAM, 0);
     long udp6 = socket(PTOS_AF_INET6, SOCK_DGRAM, 0);
-    unsigned attempts;
 
     ptest_begin("native IP interface admission");
     CHECK(udp4 >= 0 && udp6 >= 0);
@@ -79,12 +93,7 @@ void test_native_ip(void)
         ptest_assert_msg(0, "could not configure Ethernet");
         goto done;
     }
-    for (attempts = 0; attempts < 40; attempts++) {
-        if (Fcntl(udp6, (long)&info, PTOS_IP_IF_GET) == 0 &&
-            (info.flags & PTOS_IP_IF_IPV6_READY))
-            break;
-        Fpoll_time64(NULL, 0, 100);
-    }
+    CHECK(ipv6_ready(udp6, &info));
     CHECK((info.flags & (PTOS_IP_IF_UP | PTOS_IP_IF_CARRIER | PTOS_IP_IF_IPV6_READY)) ==
           (PTOS_IP_IF_UP | PTOS_IP_IF_CARRIER | PTOS_IP_IF_IPV6_READY));
     CHECK(connect(udp4, &peer4.sa, sizeof(peer4.v4)) == 0);
@@ -97,13 +106,47 @@ void test_native_ip(void)
     CHECK(getsockname(udp6, &local.sa, &length) == 0 && length == sizeof(local.v6) &&
           local.v6.family == PTOS_AF_INET6 && local.v6.port[0] >= 192 &&
           !memcmp(local.v6.address, config.ipv6, sizeof(config.ipv6)));
-    own.v4.family = AF_INET;
+    /* Bring a second interface with the same prefixes up later. Its
+     * subnet route can otherwise hide the first interface's exact address. */
+    if (Fcntl(udp4, (long)&info, PTOS_IP_IF_NEXT) != 0) {
+        ptest_assert_msg(0, "expected a second virtio Ethernet interface");
+        goto clear_first;
+    }
+    CHECK(!strcmp(info.name, "vnet") && info.unit == 1 && info.flags == PTOS_IP_IF_CARRIER);
+    other = config;
+    other.id = info.id;
+    other.ipv4[3] = other.ipv6[15] = 3;
+    CHECK(Fcntl(udp4, (long)&other, PTOS_IP_IF_SET) == 0);
+    CHECK(ipv6_ready(udp6, &info));
+
+    own.v4.family = source.v4.family = AF_INET;
     memcpy(own.v4.address, config.ipv4, sizeof(config.ipv4));
+    memcpy(source.v4.address, other.ipv4, sizeof(other.ipv4));
     own_address_datagram(udp4, own, sizeof(own.v4));
-    own = (IP_ADDRESS){.v6 = {.family = PTOS_AF_INET6}};
+    bound = socket(AF_INET, SOCK_DGRAM, 0);
+    CHECK(bound >= 0);
+    if (bound >= 0) {
+        CHECK(bind(bound, &source.sa, sizeof(source.v4)) == 0);
+        own_address_datagram(bound, own, sizeof(own.v4));
+        close(bound);
+    }
+
+    own = source = (IP_ADDRESS){.v6 = {.family = PTOS_AF_INET6}};
     memcpy(own.v6.address, config.ipv6, sizeof(config.ipv6));
+    memcpy(source.v6.address, other.ipv6, sizeof(other.ipv6));
     own_address_datagram(udp6, own, sizeof(own.v6));
-    config = (PTOS_IP_IF_CONFIG){.version = PTOS_IP_IF_VERSION, .size = sizeof(config), .id = info.id};
+    bound = socket(PTOS_AF_INET6, SOCK_DGRAM, 0);
+    CHECK(bound >= 0);
+    if (bound >= 0) {
+        CHECK(bind(bound, &source.sa, sizeof(source.v6)) == 0);
+        own_address_datagram(bound, own, sizeof(own.v6));
+        close(bound);
+    }
+
+    other = (PTOS_IP_IF_CONFIG){.version = PTOS_IP_IF_VERSION, .size = sizeof(other), .id = other.id};
+    CHECK(Fcntl(udp4, (long)&other, PTOS_IP_IF_SET) == 0);
+clear_first:
+    config = (PTOS_IP_IF_CONFIG){.version = PTOS_IP_IF_VERSION, .size = sizeof(config), .id = config.id};
     CHECK(Fcntl(udp4, (long)&config, PTOS_IP_IF_SET) == 0);
 done:
     if (udp4 >= 0)

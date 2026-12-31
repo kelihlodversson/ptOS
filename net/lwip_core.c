@@ -219,8 +219,16 @@ int ptos_lwip_ip4_input(struct pbuf *packet, struct netif *input)
 
 struct netif *ptos_lwip_ip4_route(const ip4_addr_t *source, const ip4_addr_t *destination)
 {
-    LWIP_UNUSED_ARG(source);
-    return ip4_addr_isloopback(destination) ? &loopback : NULL;
+    if (ip4_addr_isloopback(destination))
+        return &loopback;
+    return lwip_xif_local_route4(source, destination);
+}
+
+struct netif *ptos_lwip_ip6_route(const ip6_addr_t *source, const ip6_addr_t *destination)
+{
+    if (ip6_addr_isloopback(destination))
+        return &loopback;
+    return lwip_xif_local_route6(source, destination);
 }
 #endif
 

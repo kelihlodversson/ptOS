@@ -355,7 +355,9 @@ c.save(sys.argv[1])' "$disk/GEMSYS/FONTS/LIBSANS.TTC" \
         fi
         if [ "$native_ip" = true ] && { [ "$suite_network" = true ] || [ "$label" = coldboot ]; }; then
             set -- "$@" -netdev hubport,id=production,hubid=1 \
-                -device virtio-net-device,netdev=production,mac=52:54:00:12:24:01
+                -device virtio-net-device,netdev=production,mac=52:54:00:12:24:01 \
+                -netdev hubport,id=production-other,hubid=2 \
+                -device virtio-net-device,netdev=production-other,mac=52:54:00:12:24:02
         fi
         if [ "$label" = suite ] &&
            grep -qx '#define CONF_WITH_VIRTIO 1' "$top/obj/autoconf.h" &&
@@ -460,7 +462,9 @@ c.save(sys.argv[1])' "$disk/GEMSYS/FONTS/LIBSANS.TTC" \
         fi
         if [ "$native_ip" = true ] && { [ "$suite_network" = true ] || [ "$label" = coldboot ]; }; then
             set -- "$@" -netdev hubport,id=production,hubid=1 \
-                -device virtio-net-pci,disable-legacy=on,netdev=production,mac=52:54:00:12:24:01,addr=09,romfile=
+                -device virtio-net-pci,disable-legacy=on,netdev=production,mac=52:54:00:12:24:01,addr=09,romfile= \
+                -netdev hubport,id=production-other,hubid=2 \
+                -device virtio-net-pci,disable-legacy=on,netdev=production-other,mac=52:54:00:12:24:02,addr=0a,romfile=
         fi
         if [ "$label" = suite ] &&
            grep -qx '#define CONF_WITH_PCI_PC 1' "$top/obj/autoconf.h" &&
@@ -1388,7 +1392,7 @@ if [ "$virtio_entropy" = true ]; then
 fi
 
 if [ "$native_ip" = true ]; then
-    if grep -aqF 'native IP core: online with 1 virtio Ethernet interfaces' "$suite_log" &&
+    if grep -aqF 'native IP core: online with 2 virtio Ethernet interfaces' "$suite_log" &&
        grep -aqF 'native IP interface admission... PASS' "$suite_log"; then
         record "seeded native IP admission" PASS
     else

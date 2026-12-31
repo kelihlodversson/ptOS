@@ -57,13 +57,75 @@ static err_t link_output(struct netif *netif, struct pbuf *packet)
 }
 
 #if CONF_WITH_NATIVE_IP
+static struct xif_port *local_port4(const ip4_addr_t *address)
+{
+    struct ptos_xif_info info;
+    unsigned i;
+
+    if (!address || ip4_addr_isany(address))
+        return NULL;
+    for (i = 0; i < ARRAY_SIZE(ports); i++) {
+        struct xif_port *port = &ports[i];
+
+        if (port->id && netif_is_up(&port->netif) &&
+            ip4_addr_eq(address, netif_ip4_addr(&port->netif)) && ptos_xif_get(port->id, &info))
+            return port;
+    }
+    return NULL;
+}
+
+static struct xif_port *local_port6(const ip6_addr_t *address)
+{
+    struct ptos_xif_info info;
+    unsigned i;
+
+    if (!address || ip6_addr_isany(address))
+        return NULL;
+    for (i = 0; i < ARRAY_SIZE(ports); i++) {
+        struct xif_port *port = &ports[i];
+        s8_t index;
+
+        if (!port->id || !netif_is_up(&port->netif))
+            continue;
+        index = netif_get_ip6_addr_match(&port->netif, address);
+        if (index >= 0 && ip6_addr_isvalid(netif_ip6_addr_state(&port->netif, index)) &&
+            ptos_xif_get(port->id, &info))
+            return port;
+    }
+    return NULL;
+}
+
+struct netif *lwip_xif_local_route4(const ip4_addr_t *source, const ip4_addr_t *destination)
+{
+    struct xif_port *target = local_port4(destination);
+    struct xif_port *sender;
+
+    if (!target)
+        return NULL;
+    /* A bound UDP sender must retain its source netif. The output callback
+     * below resolves the delivery interface independently. */
+    sender = local_port4(source);
+    return sender ? &sender->netif : &target->netif;
+}
+
+struct netif *lwip_xif_local_route6(const ip6_addr_t *source, const ip6_addr_t *destination)
+{
+    struct xif_port *target = local_port6(destination);
+    struct xif_port *sender;
+
+    if (!target)
+        return NULL;
+    sender = local_port6(source);
+    return sender ? &sender->netif : &target->netif;
+}
+
 static err_t port_output4(struct netif *netif, struct pbuf *packet, const ip4_addr_t *destination)
 {
-    const struct xif_port *port = netif->state;
+    const struct xif_port *target = local_port4(destination);
     ip4_addr_t source;
 
-    if (ip4_addr_eq(destination, netif_ip4_addr(netif)))
-        return lwip_local_enqueue(packet, port->id);
+    if (target)
+        return lwip_local_enqueue(packet, target->id);
     if (pbuf_copy_partial(packet, &source.addr, sizeof(source.addr), offsetof(struct ip_hdr, src)) !=
         sizeof(source.addr) || ip4_addr_isloopback(&source) || ip4_addr_isloopback(destination))
         return ERR_RTE;
@@ -72,11 +134,10 @@ static err_t port_output4(struct netif *netif, struct pbuf *packet, const ip4_ad
 
 static err_t port_output6(struct netif *netif, struct pbuf *packet, const ip6_addr_t *destination)
 {
-    const struct xif_port *port = netif->state;
-    s8_t index = netif_get_ip6_addr_match(netif, destination);
+    const struct xif_port *target = local_port6(destination);
 
-    if (index >= 0 && ip6_addr_isvalid(netif_ip6_addr_state(netif, index)))
-        return lwip_local_enqueue(packet, port->id);
+    if (target)
+        return lwip_local_enqueue(packet, target->id);
     return ethip6_output(netif, packet, destination);
 }
 #endif

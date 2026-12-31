@@ -26,6 +26,7 @@
 #if CONF_WITH_NATIVE_IP
 #define LWIP_HOOK_IP4_INPUT ptos_lwip_ip4_input
 #define LWIP_HOOK_IP4_ROUTE_SRC ptos_lwip_ip4_route
+#define LWIP_HOOK_IP6_ROUTE ptos_lwip_ip6_route
 #endif
 #define LWIP_DHCP 0
 #define LWIP_DNS 0
