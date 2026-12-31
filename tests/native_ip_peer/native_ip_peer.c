@@ -2,6 +2,7 @@
 #include "test.h"
 #include <errno.h>
 #include <mint/mintbind.h>
+#include <mint/osbind.h>
 #include <mint/poll.h>
 #include <stdio.h>
 #include <string.h>
@@ -164,27 +165,27 @@ void test_native_ip_peer(void)
     };
     IP_ADDRESS peer4 = {.v4 = {.family = AF_INET, .address = {198, 51, 100, 2}}};
     IP_ADDRESS peer6 = {.v6 = {.family = PTOS_AF_INET6, .address = {0x20, 1, 0x0d, 0xb8, [5] = 1, [15] = 2}}};
-    unsigned char ports[8];
-    FILE *file = fopen("C:\\IPPEER.DAT", "rb");
+    unsigned char ports[9];
+    long file = Fopen("C:\\IPPEER.DAT", 0);
+    long count;
     unsigned i;
     long control = -1;
 
     /* Secondary boots have no Linux peer. The runner requires this suite's
      * four receipts for the primary production IP boot. */
-    if (!file && errno == ENOENT)
+    if (file == -ENOENT)
         return;
     ptest_begin("external IP peer setup");
-    if (!file) {
+    if (file < 0) {
         ptest_fail("unable to open the Linux peer port file");
         return;
     }
-    i = fread(ports, 1, sizeof(ports), file);
-    if (i != sizeof(ports) || fgetc(file) != EOF || ferror(file)) {
-        fclose(file);
+    count = Fread(file, sizeof(ports), ports);
+    Fclose(file);
+    if (count != 8) {
         ptest_fail("invalid Linux peer port file");
         return;
     }
-    fclose(file);
 
     control = socket(AF_INET, SOCK_DGRAM, 0);
     if (control < 0 || !find_peer_interface(control, &nic) || nic.flags != PTOS_IP_IF_CARRIER) {
