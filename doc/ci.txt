@@ -80,7 +80,11 @@ independent root bus. The probe preserves the firmware's BAR assignments,
 checks the full 64-bit BAR addresses and reads all three queue counts through
 the PCI configuration window. The root-bus device also writes a buffer
 through a split virtqueue and is reset, with queue ownership and the PCI
-command register checked afterward.
+command register checked afterward. The standard timer suite also
+boots a trusted virtio-rng backed by the runner's /dev/urandom. A
+16-byte device rate limit requires two partial completions for the
+32-byte initial seed on PCI and MMIO. The same kernel also runs the
+existing cold-boot check with the entropy device absent.
 The main regression boot on all three native QEMU lanes connects two
 virtio-net devices through a private QEMU hub. The XIF receipt requires
 unicast Ethernet, IPv6 multicast, TX queue backpressure and device restart

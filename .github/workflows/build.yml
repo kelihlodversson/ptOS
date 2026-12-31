@@ -701,6 +701,7 @@ jobs:
           EXEC_STAGING_PROFILE: ${{ matrix.arch == 'm68k' && '1' || '0' }}
           FPOLL_PROVIDER_TEST: '1'
           LWIP_CORE_TEST: '1'
+          VIRTIO_RNG_TEST: '1'
           REGRESSION_RAW_DISK: '1'
         run: |
           set -o pipefail

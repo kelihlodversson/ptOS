@@ -253,6 +253,14 @@ config CONF_WITH_VIRTIO
 	  'virt' boards expose. No effect without a device driver built on
 	  top of it (see CONF_WITH_VIRTIO_BLK).
 
+config CONF_WITH_TRUSTED_VIRTIO_RNG
+	bool "Trust a managed virtio entropy device"
+	depends on CONF_WITH_VIRTIO || CONF_WITH_PCI_PC
+	help
+	  Credit entropy from the first modern virtio RNG. Enable this in
+	  a VM whose operator guarantees a trusted host RNG and fresh
+	  cold boots. See doc/kernel-randomness.txt for the restore policy.
+
 config CONF_WITH_VIRTIO_BLK
 	bool "virtio-blk disk driver"
 	depends on CONF_WITH_VIRTIO

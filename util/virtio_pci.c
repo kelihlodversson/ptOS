@@ -425,7 +425,7 @@ static void probe_rng_config(UWORD index)
             (unsigned long)high, (unsigned long)(device.common.base & UINT32_MAX));
 }
 
-static void probe_rng_dma(void)
+static void probe_rng_dma(UWORD device_index)
 {
     static VIRTIO_DEV dev;
     static VIRTIO_QUEUE second;
@@ -433,9 +433,10 @@ static void probe_rng_dma(void)
     UWORD command;
     UQUAD address;
     ULONG index, length;
-    unsigned polls, i;
+    unsigned polls;
+    UBYTE initial[sizeof(buffer)];
 
-    CHECK(virtio_pci_open(4, 0, 0, 0, &dev));
+    CHECK(virtio_pci_open(4, device_index, 0, 0, &dev));
     CHECK(!virtio_start(&dev));
     CHECK(!virtio_attach_queue(&dev, &second, 1));
     CHECK(!virtio_dma_address(&dev, (const void *)(uintptr_t)1, sizeof(buffer), &address));
@@ -445,8 +446,8 @@ static void probe_rng_dma(void)
     CHECK((command & (PCI_COMMAND_BUS_MASTER | PCI_COMMAND_INTX_DISABLE)) ==
           (PCI_COMMAND_BUS_MASTER | PCI_COMMAND_INTX_DISABLE));
 
-    /* The CI device uses a zero source solely to verify the DMA write. */
-    memset(buffer, 0xa5, sizeof(buffer));
+    memset(initial, 0xa5, sizeof(initial));
+    memcpy(buffer, initial, sizeof(buffer));
     CHECK(virtio_queue_desc_set(&dev.queue0, 0, address, sizeof(buffer), VIRTIO_DESC_F_WRITE, 0));
     CHECK(virtio_queue_submit(&dev.queue0, 0));
     CHECK(virtio_queue_notify(&dev.queue0));
@@ -455,8 +456,7 @@ static void probe_rng_dma(void)
     CHECK(virtio_queue_pop_used(&dev.queue0, &index, &length));
     CHECK(index == 0 && length == sizeof(buffer));
     virtio_invalidate_buffer(buffer, sizeof(buffer));
-    for (i = 0; i < sizeof(buffer); i++)
-        CHECK(buffer[i] == 0);
+    CHECK(memcmp(buffer, initial, sizeof(buffer)));
 
     CHECK(virtio_reset(&dev) && !virtio_owns_queue_storage(&dev));
     CHECK(!virtio_queue_submit(&dev.queue0, 0));
@@ -470,19 +470,21 @@ void virtio_probe_pci(void)
     VIRTIO_PCI_DEVICE unused = {0};
     PCI_HANDLE bridge;
     UBYTE secondary;
+    /* Trusted profiles reserve the first RNG function for the provider. */
+    UWORD first_fixture = CONF_WITH_TRUSTED_VIRTIO_RNG ? 1 : 0;
 
     CHECK(read_capability(&unused, PCI_CAP_MIN_OFFSET, 6, VIRTIO_CAP_VENDOR_DATA) == PCI_SUCCESSFUL);
     CHECK(read_capability(&unused, PCI_CAP_MIN_OFFSET, 6, VIRTIO_CAP_COMMON) == PCI_BAD_RESOURCE);
-    probe_rng_config(0);
+    probe_rng_config(first_fixture);
     /* QEMU reserves subordinate buses on the first bridge so that the
      * second bridge's RNG tests discovery beyond the old eight-bus limit. */
     CHECK(pci_find_device(0x1b36, 0x0001, 1, &bridge) == PCI_SUCCESSFUL);
     CHECK(pci_read_config_byte(bridge, PCI_CONFIG_SECONDARY_BUS, &secondary) == PCI_SUCCESSFUL);
     CHECK(secondary >= 8U);
-    probe_rng_config(1);
+    probe_rng_config(first_fixture + 1);
     kprintf("native virtio PCI bridge bus %u: PASS\r\n", (unsigned)secondary);
-    probe_rng_config(2);
+    probe_rng_config(first_fixture + 2);
     kprintf("native virtio PCI independent root: PASS\r\n");
-    probe_rng_dma();
+    probe_rng_dma(first_fixture);
 }
 #endif
