@@ -1446,10 +1446,12 @@ if grep -q '^#define CONF_WITH_CUIS 1' "$top/obj/autoconf.h" &&
 fi
 
 if [ "$virtio_entropy" = true ]; then
-    if grep -aqE 'virtio-rng: CSPRNG ready in [0-9]+ ticks after 2 completions' "$suite_log"; then
+    # QEMU limits each response to 16 bytes, and can complete with fewer.
+    # A 32-byte seed takes at least two and at most 32 nonempty responses.
+    if grep -aqE 'virtio-rng: CSPRNG ready in [0-9]+ ticks after ([2-9]|[12][0-9]|3[0-2]) completions' "$suite_log"; then
         record "native virtio entropy partial completions" PASS
     else
-        record "native virtio entropy partial completions" FAIL "two 16-byte host responses did not seed the CSPRNG"
+        record "native virtio entropy partial completions" FAIL "the CSPRNG did not seed from bounded partial responses"
     fi
     if grep -aqF 'virtio-rng: no usable device' "$work/coldboot.log" &&
        { ! grep -qx '#define CONF_WITH_LWIP_LOOPBACK_TEST 1' "$top/obj/autoconf.h" ||

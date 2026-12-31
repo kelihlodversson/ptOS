@@ -86,8 +86,8 @@ the PCI configuration window. The root-bus device also writes a buffer
 through a split virtqueue and is reset, with queue ownership and the PCI
 command register checked afterward. The standard timer suite also
 boots a trusted virtio-rng backed by the runner's /dev/urandom. A
-16-byte device rate limit requires two partial completions for the
-32-byte initial seed on PCI and MMIO. The same kernel also runs the
+16-byte device rate limit requires at least two partial completions for
+the 32-byte initial seed on PCI and MMIO. The same kernel also runs the
 existing cold-boot check with the entropy device absent. Its loopback
 and global scheduler qualification still run. The main x86 suite
 continues to require the PCI discovery, configuration-window and DMA
@@ -131,7 +131,7 @@ Release presets leave the fixture disabled.
 The eager x32 run, ARM Pexec staging run and virt m68k descriptor run
 enable CONF_WITH_NATIVE_IP and CONF_WITH_TRUSTED_VIRTIO_RNG. These
 profiles use the existing runner jobs and regression boots. Each
-requires the trusted RNG's initial seed from two partial completions,
+requires the trusted RNG's initial seed from bounded partial completions,
 startup with two modern virtio Ethernet interfaces, and the userspace
 interface admission receipt. The tests configure both interfaces with
 overlapping prefixes and exercise routed UDP source selection,
