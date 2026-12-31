@@ -1,5 +1,5 @@
 /*
- * virtio.c - shared virtio-mmio transport (modern/version-2 only)
+ * virtio.c - shared modern virtio device and split-ring lifecycle
  *
  * This file is distributed under the GPL, version 2 or at your
  * option any later version.  See doc/license.txt for details.
@@ -7,205 +7,243 @@
 #include "config.h"
 #include "portab.h"
 #include "endian.h"
-#include "virtio.h"
+#include "string.h"
+#include "virtio_transport.h"
 
-#if defined(MACHINE_VIRT_ARM)
-#include "virt_memmap.h"
-/* The transports, at their virtual addresses (see virt_memmap.h). */
-#define VIRTIO_MMIO_BASE    VIRT_VIRTIO_MMIO_BASE
-#define VIRTIO_MMIO_STRIDE  VIRT_VIRTIO_MMIO_STRIDE
-#define VIRTIO_MMIO_COUNT   VIRT_VIRTIO_MMIO_COUNT
-#define VIRTIO_PHYS_OFFSET  VIRT_RAM_BASE
-#elif defined(MACHINE_VIRT_M68K)
-#define VIRTIO_MMIO_BASE    0xff010000UL
-#define VIRTIO_MMIO_STRIDE  0x200UL
-#define VIRTIO_MMIO_COUNT   128
-#define VIRTIO_PHYS_OFFSET  0UL
-#endif
+#define VIRTIO_VERSION_1_HIGH 1U
+#define VIRTIO_RESET_POLLS 10000U
+#define VIRTIO_CONFIG_RETRIES 4U
 
-#define VIRTIO_MAGIC  0x74726976UL   /* "virt" */
+_Static_assert(offsetof(VIRTIO_QUEUE, used) % VIRTIO_CACHE_LINE == 0, "virtio DMA used-ring alignment");
+_Static_assert(offsetof(VIRTIO_QUEUE, owner) % VIRTIO_CACHE_LINE == 0, "virtio CPU queue state alignment");
 
-#define VIRTIO_STATUS_ACKNOWLEDGE  0x01
-#define VIRTIO_STATUS_DRIVER       0x02
-#define VIRTIO_STATUS_DRIVER_OK    0x04
-#define VIRTIO_STATUS_FEATURES_OK  0x08
-#define VIRTIO_STATUS_FAILED       0x80
-
-typedef struct
+BOOL virtio_owns_queue_storage(const VIRTIO_DEV *dev)
 {
-    volatile ULONG magic_value;         /* 0x000 */
-    volatile ULONG version;             /* 0x004 */
-    volatile ULONG device_id;           /* 0x008 */
-    volatile ULONG vendor_id;           /* 0x00c */
-    volatile ULONG device_features;     /* 0x010 */
-    volatile ULONG device_features_sel; /* 0x014 */
-    ULONG pad1[2];                      /* 0x018 */
-    volatile ULONG driver_features;     /* 0x020 */
-    volatile ULONG driver_features_sel; /* 0x024 */
-    ULONG pad2[2];                      /* 0x028 */
-    volatile ULONG queue_sel;           /* 0x030 */
-    volatile ULONG queue_num_max;       /* 0x034 */
-    volatile ULONG queue_num;           /* 0x038 */
-    ULONG pad3[2];                      /* 0x03c */
-    volatile ULONG queue_ready;         /* 0x044 */
-    ULONG pad4[2];                      /* 0x048 */
-    volatile ULONG queue_notify;        /* 0x050 */
-    ULONG pad5[3];                      /* 0x054 */
-    volatile ULONG interrupt_status;    /* 0x060 */
-    volatile ULONG interrupt_ack;       /* 0x064 */
-    ULONG pad6[2];                      /* 0x068 */
-    volatile ULONG status;              /* 0x070 */
-    ULONG pad7[3];                      /* 0x074 */
-    volatile ULONG queue_desc_low;      /* 0x080 */
-    volatile ULONG queue_desc_high;     /* 0x084 */
-    ULONG pad8[2];                      /* 0x088 */
-    volatile ULONG queue_driver_low;    /* 0x090 */
-    volatile ULONG queue_driver_high;   /* 0x094 */
-    ULONG pad9[2];                      /* 0x098 */
-    volatile ULONG queue_device_low;    /* 0x0a0 */
-    volatile ULONG queue_device_high;   /* 0x0a4 */
-    ULONG pad10[21];                    /* 0x0a8 */
-    volatile ULONG config_generation;   /* 0x0fc */
-} VIRTIO_MMIO_REGS;
+    unsigned i;
 
-static ULONG vreg_read(volatile ULONG *reg)
-{
-    return le2cpu32(*reg);
-}
-
-static void vreg_write(volatile ULONG *reg, ULONG val)
-{
-    *reg = cpu2le32(val);
-}
-
-BOOL virtio_probe(ULONG base, UWORD want_device_id, VIRTIO_DEV *dev)
-{
-    volatile VIRTIO_MMIO_REGS *regs = (volatile VIRTIO_MMIO_REGS *)base;
-    ULONG feat_hi;
-
-    if (vreg_read(&regs->magic_value) != VIRTIO_MAGIC)
-        return FALSE;
-    if (vreg_read(&regs->version) != 2)
-        return FALSE;
-    if (vreg_read(&regs->device_id) != (ULONG)want_device_id)
-        return FALSE;
-
-    vreg_write(&regs->status, 0);
-    vreg_write(&regs->status, VIRTIO_STATUS_ACKNOWLEDGE);
-    vreg_write(&regs->status, VIRTIO_STATUS_ACKNOWLEDGE | VIRTIO_STATUS_DRIVER);
-
-    vreg_write(&regs->device_features_sel, 1);
-    feat_hi = vreg_read(&regs->device_features);
-    if (!(feat_hi & 1))   /* VIRTIO_F_VERSION_1 is bit 32 (bit 0 of the sel=1 word) */
-    {
-        vreg_write(&regs->status, VIRTIO_STATUS_FAILED);
-        return FALSE;
+    for (i = 0; i < VIRTIO_MAX_QUEUES; i++) {
+        if (dev->queues[i])
+            return TRUE;
     }
-
-    vreg_write(&regs->driver_features_sel, 0);
-    vreg_write(&regs->driver_features, 0);
-    vreg_write(&regs->driver_features_sel, 1);
-    vreg_write(&regs->driver_features, 1);
-
-    vreg_write(&regs->status, VIRTIO_STATUS_ACKNOWLEDGE | VIRTIO_STATUS_DRIVER | VIRTIO_STATUS_FEATURES_OK);
-    if (!(vreg_read(&regs->status) & VIRTIO_STATUS_FEATURES_OK))
-    {
-        vreg_write(&regs->status, VIRTIO_STATUS_FAILED);
-        return FALSE;
-    }
-
-    dev->base = base;
-    dev->phys_offset = 0;
-    dev->last_used_idx = 0;
-    dev->pop_idx = 0;
-    dev->done = FALSE;
-    return TRUE;
-}
-
-BOOL virtio_find_device(UWORD want_device_id, WORD nth, VIRTIO_DEV *dev, WORD *slot)
-{
-    WORD current_slot;
-    ULONG base;
-
-    for (current_slot = 0; current_slot < VIRTIO_MMIO_COUNT; current_slot++)
-    {
-        base = VIRTIO_MMIO_BASE + (ULONG)current_slot * VIRTIO_MMIO_STRIDE;
-        if (!virtio_probe(base, want_device_id, dev))
-            continue;
-        if (nth--)
-            continue;
-
-        dev->phys_offset = VIRTIO_PHYS_OFFSET;
-        if (slot)
-            *slot = current_slot;
-        return TRUE;
-    }
-
     return FALSE;
 }
 
-BOOL virtio_setup_queue(VIRTIO_DEV *dev)
+BOOL virtio_reset(VIRTIO_DEV *dev)
 {
-    volatile VIRTIO_MMIO_REGS *regs = (volatile VIRTIO_MMIO_REGS *)dev->base;
-    ULONG qmax;
-    WORD i;
+    const struct virtio_transport *transport = dev->transport;
+    unsigned polls, i;
 
-    vreg_write(&regs->queue_sel, 0);
-    if (vreg_read(&regs->queue_ready) != 0)
+    if (!transport)
+        return FALSE;
+    dev->running = FALSE;
+    dev->negotiated = FALSE;
+    dev->accepted_features = 0;
+    if (!transport->write_status(dev, 0))
+        return FALSE;
+    for (polls = 0; polls < VIRTIO_RESET_POLLS; polls++) {
+        if (!transport->read_status(dev))
+            break;
+    }
+    if (polls == VIRTIO_RESET_POLLS || (transport->finish_reset && !transport->finish_reset(dev)))
         return FALSE;
 
-    qmax = vreg_read(&regs->queue_num_max);
-    if (qmax < VIRTIO_QUEUE_SIZE)
-        return FALSE;
-
-    for (i = 0; i < VIRTIO_QUEUE_SIZE; i++)
-        virtio_desc_set(dev, i, 0, 0, 0, 0);
-    dev->avail.flags = 0;
-    dev->avail.idx = 0;
-    dev->used.flags = 0;
-    dev->used.idx = 0;
-
-    /* The device is not behind this port's MMU (where one exists), so the
-     * three queue base registers take physical addresses; dev->phys_offset
-     * turns our own linked addresses into those (0 where they coincide). */
-    vreg_write(&regs->queue_num, VIRTIO_QUEUE_SIZE);
-    vreg_write(&regs->queue_desc_low,   VIRTIO_PHYS(dev, dev->desc));
-    vreg_write(&regs->queue_desc_high,  0);
-    vreg_write(&regs->queue_driver_low, VIRTIO_PHYS(dev, &dev->avail));
-    vreg_write(&regs->queue_driver_high,0);
-    vreg_write(&regs->queue_device_low, VIRTIO_PHYS(dev, &dev->used));
-    vreg_write(&regs->queue_device_high,0);
-    vreg_write(&regs->queue_ready, 1);
-
-    vreg_write(&regs->status, VIRTIO_STATUS_ACKNOWLEDGE | VIRTIO_STATUS_DRIVER
-                             | VIRTIO_STATUS_FEATURES_OK | VIRTIO_STATUS_DRIVER_OK);
+    for (i = 0; i < VIRTIO_MAX_QUEUES; i++) {
+        if (dev->queues[i]) {
+            dev->queues[i]->owner = NULL;
+            dev->queues[i] = NULL;
+        }
+    }
+    dev->queue0.done = FALSE;
     return TRUE;
+}
+
+BOOL virtio_negotiate(VIRTIO_DEV *dev, ULONG required, ULONG optional)
+{
+    const struct virtio_transport *transport = dev->transport;
+    ULONG high, accepted;
+
+    if (virtio_owns_queue_storage(dev) || !virtio_reset(dev))
+        return FALSE;
+    if (!transport->write_status(dev, VIRTIO_STATUS_ACKNOWLEDGE) ||
+        !transport->write_status(dev, VIRTIO_STATUS_ACKNOWLEDGE | VIRTIO_STATUS_DRIVER) ||
+        !transport->read_features(dev, 1, &high) || !(high & VIRTIO_VERSION_1_HIGH) ||
+        !transport->read_features(dev, 0, &dev->features_low) ||
+        (dev->features_low & required) != required)
+        goto failed;
+    accepted = required | (dev->features_low & optional);
+    if (!transport->write_features(dev, 0, accepted) ||
+        !transport->write_features(dev, 1, VIRTIO_VERSION_1_HIGH) ||
+        !transport->write_status(dev, VIRTIO_READY_STATUS) ||
+        (transport->read_status(dev) & (VIRTIO_READY_STATUS | VIRTIO_STATUS_NEEDS_RESET |
+                                       VIRTIO_STATUS_FAILED)) != VIRTIO_READY_STATUS)
+        goto failed;
+    dev->accepted_features = accepted;
+    dev->negotiated = TRUE;
+    return TRUE;
+
+failed:
+    transport->write_status(dev, VIRTIO_STATUS_FAILED);
+    virtio_reset(dev);
+    return FALSE;
+}
+
+BOOL virtio_open(UWORD type, UWORD index, ULONG required, ULONG optional, VIRTIO_DEV *dev)
+{
+#if CONF_WITH_PCI_PC
+    return virtio_pci_open(type, index, required, optional, dev);
+#else
+    return virtio_mmio_open(type, index, required, optional, dev);
+#endif
+}
+
+static BOOL read_config(const VIRTIO_DEV *dev, ULONG offset, void *data, UWORD count, UWORD width)
+{
+    unsigned attempt;
+    UWORD i;
+    ULONG before, after, value;
+    ULONG length = (ULONG)count * width;
+
+    if (!dev->negotiated || !data || !length || offset > UINT32_MAX - (length - 1U) ||
+        (offset & (width - 1U)))
+        return FALSE;
+    for (attempt = 0; attempt < VIRTIO_CONFIG_RETRIES; attempt++) {
+        if (!dev->transport->read_generation(dev, &before))
+            return FALSE;
+        for (i = 0; i < count; i++) {
+            if (!dev->transport->read_config(dev, offset + (ULONG)i * width, width, &value))
+                return FALSE;
+            if (width == 1)
+                ((UBYTE *)data)[i] = (UBYTE)value;
+            else
+                ((UWORD *)data)[i] = (UWORD)value;
+        }
+        if (!dev->transport->read_generation(dev, &after))
+            return FALSE;
+        if (before == after)
+            return TRUE;
+    }
+    return FALSE;
+}
+
+BOOL virtio_read_device_bytes(const VIRTIO_DEV *dev, ULONG offset, UBYTE *data, UWORD length)
+{
+    return read_config(dev, offset, data, length, 1);
+}
+
+BOOL virtio_read_device_word(const VIRTIO_DEV *dev, ULONG offset, UWORD *value)
+{
+    return read_config(dev, offset, value, 1, 2);
+}
+
+BOOL virtio_dma_address(const VIRTIO_DEV *dev, const void *buf, ULONG length, UQUAD *address)
+{
+    if (!dev->transport || !buf || !length || !address ||
+        (uintptr_t)buf > UINTPTR_MAX - (length - 1U))
+        return FALSE;
+    return dev->transport->dma_address(dev, buf, length, address);
+}
+
+BOOL virtio_attach_queue(VIRTIO_DEV *dev, VIRTIO_QUEUE *queue, UWORD index)
+{
+    VIRTIO_RING_ADDRESSES address;
+
+    if (!dev->negotiated || dev->running || index >= VIRTIO_MAX_QUEUES || dev->queues[index] || queue->owner)
+        return FALSE;
+    if (!virtio_dma_address(dev, queue->desc, sizeof(queue->desc), &address.desc) ||
+        !virtio_dma_address(dev, &queue->avail, sizeof(queue->avail), &address.avail) ||
+        !virtio_dma_address(dev, &queue->used, sizeof(queue->used), &address.used))
+        return FALSE;
+
+    memset(queue, 0, sizeof(*queue));
+    queue->index = index;
+    virtio_flush_buffer(queue->desc, sizeof(queue->desc));
+    virtio_flush_buffer(&queue->avail, sizeof(queue->avail));
+    virtio_flush_buffer(&queue->used, sizeof(queue->used));
+
+    if (!dev->transport->prepare_queue(dev, queue, &address))
+        return FALSE;
+    queue->owner = dev;
+    dev->queues[index] = queue;
+    if (dev->transport->enable_queue(dev))
+        return TRUE;
+
+    /* Hardware may have accepted the enable even if the readback failed. */
+    dev->negotiated = FALSE;
+    return FALSE;
+}
+
+BOOL virtio_start(VIRTIO_DEV *dev)
+{
+    UBYTE required = VIRTIO_READY_STATUS | VIRTIO_STATUS_DRIVER_OK;
+
+    if (!dev->negotiated || dev->running || !dev->queues[0])
+        return FALSE;
+    if (dev->transport->write_status(dev, required))
+        dev->running = (dev->transport->read_status(dev) &
+                        (required | VIRTIO_STATUS_NEEDS_RESET | VIRTIO_STATUS_FAILED)) == required;
+    return dev->running;
+}
+
+BOOL virtio_device_healthy(const VIRTIO_DEV *dev)
+{
+    UBYTE required = VIRTIO_READY_STATUS | VIRTIO_STATUS_DRIVER_OK;
+    UBYTE status;
+
+    if (!dev->running)
+        return FALSE;
+    status = dev->transport->read_status(dev);
+    return (status & (required | VIRTIO_STATUS_NEEDS_RESET | VIRTIO_STATUS_FAILED)) == required;
+}
+
+VIRTIO_SETUP_RESULT virtio_setup_queue(VIRTIO_DEV *dev)
+{
+    if (virtio_owns_queue_storage(dev))
+        return VIRTIO_SETUP_DMA_PENDING;
+    if (virtio_attach_queue(dev, &dev->queue0, 0) && virtio_start(dev))
+        return VIRTIO_SETUP_OK;
+    if (!virtio_reset(dev) && virtio_owns_queue_storage(dev))
+        return VIRTIO_SETUP_DMA_PENDING;
+    return VIRTIO_SETUP_FAILED;
 }
 
 ULONG virtio_features_low(const VIRTIO_DEV *dev)
 {
-    volatile VIRTIO_MMIO_REGS *regs = (volatile VIRTIO_MMIO_REGS *)dev->base;
+    return dev->features_low;
+}
 
-    vreg_write(&regs->device_features_sel,0);
-    return vreg_read(&regs->device_features);
+BOOL virtio_queue_desc_set(VIRTIO_QUEUE *queue, UWORD index, UQUAD addr, ULONG len, UWORD flags, UWORD next)
+{
+    if (!queue->owner || index >= VIRTIO_QUEUE_SIZE || ((flags & VIRTIO_DESC_F_NEXT) && next >= VIRTIO_QUEUE_SIZE))
+        return FALSE;
+    queue->desc[index].addr_lo = cpu2le32((ULONG)addr);
+    queue->desc[index].addr_hi = cpu2le32((ULONG)(addr >> 32));
+    queue->desc[index].len     = cpu2le32(len);
+    queue->desc[index].flags   = cpu2le16(flags);
+    queue->desc[index].next    = cpu2le16(next);
+    return TRUE;
 }
 
 void virtio_desc_set(VIRTIO_DEV *dev, UWORD index, ULONG addr, ULONG len, UWORD flags, UWORD next)
 {
-    dev->desc[index].addr_lo = cpu2le32(addr);
-    dev->desc[index].addr_hi = cpu2le32(0);
-    dev->desc[index].len     = cpu2le32(len);
-    dev->desc[index].flags   = cpu2le16(flags);
-    dev->desc[index].next    = cpu2le16(next);
+    virtio_queue_desc_set(&dev->queue0, index, addr, len, flags, next);
+}
+
+BOOL virtio_queue_submit(VIRTIO_QUEUE *queue, UWORD head_index)
+{
+    UWORD index = le2cpu16(queue->avail.idx);
+
+    if (!queue->owner || !queue->owner->running || head_index >= VIRTIO_QUEUE_SIZE ||
+        (UWORD)(index - queue->last_used_idx) >= VIRTIO_QUEUE_SIZE)
+        return FALSE;
+    queue->done = FALSE;
+    queue->avail.ring[index % VIRTIO_QUEUE_SIZE] = cpu2le16(head_index);
+    queue->avail.idx = cpu2le16(index + 1);
+    return TRUE;
 }
 
 void virtio_submit(VIRTIO_DEV *dev, UWORD head_index)
 {
-    UWORD slot = le2cpu16(dev->avail.idx) % VIRTIO_QUEUE_SIZE;
-
-    dev->avail.ring[slot] = cpu2le16(head_index);
-    dev->avail.idx = cpu2le16((UWORD)(le2cpu16(dev->avail.idx) + 1));
-    dev->done = FALSE;
+    virtio_queue_submit(&dev->queue0, head_index);
 }
 
 #if ARCH_ARM
@@ -213,32 +251,47 @@ extern void flush_data_cache(void *start, long size);
 extern void invalidate_data_cache(void *start, long size);
 #endif
 
+BOOL virtio_queue_notify(VIRTIO_QUEUE *queue)
+{
+    if (!queue->owner || !queue->owner->running)
+        return FALSE;
+    virtio_flush_buffer(queue->desc, sizeof(queue->desc));
+    virtio_flush_buffer(&queue->avail, sizeof(queue->avail));
+    __asm__ volatile("" : : : "memory");
+    return queue->owner->transport->notify(queue);
+}
+
 void virtio_notify(VIRTIO_DEV *dev)
 {
-    volatile VIRTIO_MMIO_REGS *regs = (volatile VIRTIO_MMIO_REGS *)dev->base;
+    virtio_queue_notify(&dev->queue0);
+}
 
-#if ARCH_ARM
-    flush_data_cache(dev->desc, sizeof(dev->desc));
-    flush_data_cache(&dev->avail, sizeof(dev->avail));
-#endif
-    vreg_write(&regs->queue_notify, 0);
+static void check_completion(VIRTIO_QUEUE *queue)
+{
+    UWORD used, pending;
+
+    virtio_invalidate_buffer(&queue->used, sizeof(queue->used));
+    used = le2cpu16(queue->used.idx);
+    pending = (UWORD)(le2cpu16(queue->avail.idx) - queue->last_used_idx);
+    if (used != queue->last_used_idx && (UWORD)(used - queue->last_used_idx) <= pending) {
+        queue->last_used_idx = used;
+        queue->done = TRUE;
+    }
 }
 
 void virtio_handle_interrupt(VIRTIO_DEV *dev)
 {
-    volatile VIRTIO_MMIO_REGS *regs = (volatile VIRTIO_MMIO_REGS *)dev->base;
-    ULONG isr = vreg_read(&regs->interrupt_status);
+    unsigned i;
 
-    vreg_write(&regs->interrupt_ack, isr);
-
-#if ARCH_ARM
-    invalidate_data_cache(&dev->used, sizeof(dev->used));
-#endif
-
-    if (le2cpu16(dev->used.idx) != dev->last_used_idx)
-    {
-        dev->last_used_idx = le2cpu16(dev->used.idx);
-        dev->done = TRUE;
+    if (!dev->transport)
+        return;
+    /* A timed-out reset can leave a level-triggered interrupt asserted. */
+    dev->transport->ack_interrupt(dev);
+    if (!dev->running)
+        return;
+    for (i = 0; i < VIRTIO_MAX_QUEUES; i++) {
+        if (dev->queues[i])
+            check_completion(dev->queues[i]);
     }
 }
 
@@ -265,19 +318,30 @@ void virtio_invalidate_buffer(void *start, ULONG size)
     UNUSED(start);
     UNUSED(size);
 #endif
+    __asm__ volatile("" : : : "memory");
+}
+
+BOOL virtio_queue_has_used(const VIRTIO_QUEUE *queue)
+{
+    return queue->owner && queue->pop_idx != queue->last_used_idx;
+}
+
+BOOL virtio_queue_pop_used(VIRTIO_QUEUE *queue, ULONG *out_index, ULONG *out_len)
+{
+    UWORD slot;
+
+    if (!virtio_queue_has_used(queue))
+        return FALSE;
+
+    slot = queue->pop_idx % VIRTIO_QUEUE_SIZE;
+    *out_index = le2cpu32(queue->used.ring[slot].id);
+    *out_len = le2cpu32(queue->used.ring[slot].len);
+    queue->pop_idx++;
+
+    return TRUE;
 }
 
 BOOL virtio_pop_used(VIRTIO_DEV *dev, ULONG *out_index, ULONG *out_len)
 {
-    UWORD slot;
-
-    if (dev->pop_idx == le2cpu16(dev->used.idx))
-        return FALSE;
-
-    slot = dev->pop_idx % VIRTIO_QUEUE_SIZE;
-    *out_index = le2cpu32(dev->used.ring[slot].id);
-    *out_len = le2cpu32(dev->used.ring[slot].len);
-    dev->pop_idx++;
-
-    return TRUE;
+    return virtio_queue_pop_used(&dev->queue0, out_index, out_len);
 }

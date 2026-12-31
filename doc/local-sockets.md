@@ -10,6 +10,11 @@ lengths in the six-field FreeMiNT message header and its iovecs are 32-bit.
 Legacy Fsocketpair copies out two GEMDOS WORD handles. Native Fsocketpair
 copies out two signed LONG descriptors.
 
+Both trap ranges use the common kernel socket dispatcher. Creation selects
+the backend by family. Calls on existing descriptors select the backend
+from the XFS device driver, retain that description across the call, and
+provide the descriptor's binding generation to detect close and reuse.
+
 The implementation follows FreeMiNT's default close-on-exec policy for
 Fsocket, Fsocketpair and Faccept. Fcntl can change inheritance and
 O_NDELAY. A stream blocking connect waits for accept. A nonblocking stream

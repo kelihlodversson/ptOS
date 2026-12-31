@@ -52,8 +52,14 @@ typedef ULONG PCI_HANDLE;
 #define PCI_CONFIG_SECONDARY_BUS 0x19U
 #define PCI_CONFIG_SUBORDINATE_BUS 0x1aU
 #define PCI_CONFIG_BAR0         0x10U
+#define PCI_CONFIG_CAPABILITIES 0x34U
 #define PCI_CONFIG_INTERRUPT_LINE 0x3cU
 #define PCI_CONFIG_INTERRUPT_PIN  0x3dU
+
+#define PCI_STATUS_CAPABILITIES 0x0010U
+#define PCI_COMMAND_MEMORY      0x0002U
+#define PCI_COMMAND_BUS_MASTER  0x0004U
+#define PCI_COMMAND_INTX_DISABLE 0x0400U
 
 #define PCI_MAX_BARS            6
 
@@ -83,6 +89,8 @@ LONG pci_read_config_long(PCI_HANDLE handle, UWORD reg, ULONG *value);
 LONG pci_write_config_byte(PCI_HANDLE handle, UWORD reg, UBYTE value);
 LONG pci_write_config_word(PCI_HANDLE handle, UWORD reg, UWORD value);
 LONG pci_write_config_long(PCI_HANDLE handle, UWORD reg, ULONG value);
+/* Read an assigned memory BAR address without changing its size or decoding. */
+LONG pci_read_memory_bar(PCI_HANDLE handle, UWORD bar, UQUAD *address);
 LONG pci_get_resource(PCI_HANDLE handle, UWORD bar, pci_resource_t *resource);
 LONG pci_read_mem_byte(PCI_HANDLE handle, ULONG address, UBYTE *value);
 LONG pci_read_mem_word(PCI_HANDLE handle, ULONG address, UWORD *value);

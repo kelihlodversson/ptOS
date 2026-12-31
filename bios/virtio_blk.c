@@ -76,7 +76,7 @@ static VIRTIO_BLK_STATUS_SLOT virtio_blk_status[DEVICES_PER_BUS] __attribute__((
 
 /* Latched when a unit's I/O times out: the abandoned request may still be
  * completed by the device afterwards (DMA'ing into a buffer the caller has
- * since reused, and setting dev->done for a request nobody is waiting on),
+ * since reused, and setting the queue completion flag with no waiter),
  * so the queue's state is no longer trustworthy.  Refuse further I/O on
  * that unit rather than keep sharing it. */
 static BOOL virtio_blk_failed[DEVICES_PER_BUS];
@@ -166,6 +166,7 @@ void virtio_blk_init(void)
 {
     WORD slot;
     ULONG base;
+    VIRTIO_SETUP_RESULT setup;
 
     virtio_blk_count = 0;
 
@@ -187,9 +188,12 @@ void virtio_blk_init(void)
         virtio_blk_dev[virtio_blk_count].phys_offset = 0;
 #endif
 
-        if (!virtio_setup_queue(&virtio_blk_dev[virtio_blk_count]))
+        setup = virtio_setup_queue(&virtio_blk_dev[virtio_blk_count]);
+        if (setup != VIRTIO_SETUP_OK)
         {
             KDEBUG(("virtio_blk_init: slot %d found but queue setup failed\n", slot));
+            if (setup == VIRTIO_SETUP_DMA_PENDING)
+                break;
             continue;
         }
 
@@ -305,7 +309,7 @@ LONG virtio_blk_rw(WORD rw, LONG sector, WORD count, UBYTE *buf, WORD dev)
              * unresponsive device must not hang the BIOS permanently. */
             ULONG start = (ULONG)hz_200;
 
-            while (!virtio_blk_dev[dev].done)
+            while (!virtio_blk_dev[dev].queue0.done)
             {
                 if ((ULONG)hz_200 - start >= VIRTIO_BLK_TIMEOUT_TICKS)
                 {
@@ -314,7 +318,7 @@ LONG virtio_blk_rw(WORD rw, LONG sector, WORD count, UBYTE *buf, WORD dev)
                      * or coalesced interrupt can lag behind completion. */
                     virtio_poll(&virtio_blk_dev[dev]);
                     kowner_irq_restore(saved);
-                    if (virtio_blk_dev[dev].done)
+                    if (virtio_blk_dev[dev].queue0.done)
                         break;
                     /* The request stays in flight: the device may still
                      * complete it later, into a buffer the caller is free

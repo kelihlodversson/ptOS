@@ -12,8 +12,8 @@
  *
  * Single-register access (inb()/outb()) reuses bios/arch/x86_64/io.h's
  * existing port_inb()/port_outb() -- this file only adds what that
- * one doesn't already have: word-wide single-register access and the
- * block transfer primitives PIO sector reads/writes need.
+ * one doesn't already have: word and long register access and the block
+ * transfer primitives PIO sector reads/writes need.
  *
  * Copyright (C) 2025-2026 The pTOS development team.
  *
@@ -28,6 +28,8 @@
 
 UWORD port_inw(UWORD port);
 void port_outw(UWORD port, UWORD val);
+ULONG port_inl(UWORD port);
+void port_outl(UWORD port, ULONG val);
 
 /*
  * Block-transfers `count` UWORDs between `port` and `buffer` via the

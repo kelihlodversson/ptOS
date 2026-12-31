@@ -425,7 +425,7 @@ void virtio_input_init(void)
 {
     WORD slot;
     ULONG base;
-    VIRTIO_DEV probe_dev;
+    VIRTIO_DEV probe_dev = {0};
 
     virtio_input_keytbl_init();
 
@@ -447,7 +447,7 @@ void virtio_input_init(void)
          * not" is what actually identifies a keyboard. */
         if (virtio_input_cfg_query(base, VIRTIO_INPUT_CFG_EV_BITS, EV_ABS) != 0)
         {
-            if (virtio_input_ptr_present)
+            if (virtio_owns_queue_storage(&virtio_input_ptr_dev))
             {
                 KDEBUG(("virtio_input_init: slot %d is another pointer, ignored\n", slot));
                 continue;
@@ -460,7 +460,7 @@ void virtio_input_init(void)
 #elif defined(MACHINE_VIRT_M68K)
             virtio_input_ptr_dev.phys_offset = 0;
 #endif
-            if (!virtio_setup_queue(&virtio_input_ptr_dev))
+            if (virtio_setup_queue(&virtio_input_ptr_dev) != VIRTIO_SETUP_OK)
             {
                 KDEBUG(("virtio_input_init: slot %d tablet queue setup failed\n", slot));
                 continue;
@@ -476,7 +476,7 @@ void virtio_input_init(void)
         }
         else if (virtio_input_cfg_query(base, VIRTIO_INPUT_CFG_EV_BITS, EV_REL) != 0)
         {
-            if (virtio_input_ptr_present)
+            if (virtio_owns_queue_storage(&virtio_input_ptr_dev))
             {
                 KDEBUG(("virtio_input_init: slot %d is another pointer, ignored\n", slot));
                 continue;
@@ -489,7 +489,7 @@ void virtio_input_init(void)
 #elif defined(MACHINE_VIRT_M68K)
             virtio_input_ptr_dev.phys_offset = 0;
 #endif
-            if (!virtio_setup_queue(&virtio_input_ptr_dev))
+            if (virtio_setup_queue(&virtio_input_ptr_dev) != VIRTIO_SETUP_OK)
             {
                 KDEBUG(("virtio_input_init: slot %d mouse queue setup failed\n", slot));
                 continue;
@@ -501,7 +501,7 @@ void virtio_input_init(void)
         }
         else if (virtio_input_cfg_query(base, VIRTIO_INPUT_CFG_EV_BITS, EV_KEY) != 0)
         {
-            if (virtio_input_kbd_present)
+            if (virtio_owns_queue_storage(&virtio_input_kbd_dev))
             {
                 KDEBUG(("virtio_input_init: slot %d is another keyboard, ignored\n", slot));
                 continue;
@@ -513,7 +513,7 @@ void virtio_input_init(void)
 #elif defined(MACHINE_VIRT_M68K)
             virtio_input_kbd_dev.phys_offset = 0;
 #endif
-            if (!virtio_setup_queue(&virtio_input_kbd_dev))
+            if (virtio_setup_queue(&virtio_input_kbd_dev) != VIRTIO_SETUP_OK)
             {
                 KDEBUG(("virtio_input_init: slot %d keyboard queue setup failed\n", slot));
                 continue;

@@ -537,7 +537,8 @@ static pci_backend_t raspi_pci_backend_ops = {
     raspi_pci_bus_to_phys,
     raspi_pci_phys_to_bus,
     raspi_pci_hook_interrupt,
-    raspi_pci_unhook_interrupt
+    raspi_pci_unhook_interrupt,
+    FALSE
 };
 
 const pci_backend_t *raspi_pci_backend(void)

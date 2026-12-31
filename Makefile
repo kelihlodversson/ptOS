@@ -115,6 +115,7 @@ core-dirs-y = bios bdos fs util
 optional-dirs-$(CONF_WITH_CUIS) += aes
 optional-dirs-$(CONF_EXTERNAL_DESK) += desk
 optional-dirs-$(CONF_WITH_USB) += usb
+optional-dirs-$(CONF_WITH_LWIP) += net
 
 core_dirs = $(core-dirs-y)
 optional_dirs = $(optional-dirs-y)
@@ -152,6 +153,11 @@ $(foreach d,$(optional_dirs),$(eval $(call collect-objects,$(d),OPTIONAL_OBJ)))
 
 CORE_OBJ += obj/version.o
 OBJECTS = $(CORE_OBJ) $(OPTIONAL_OBJ)
+
+# ROM and ELF boot images link the CSPRNG only when they have a caller.
+# The x86 EFI image links the ELF objects directly through its PE linker.
+KRANDOM_OBJ = obj/krandom.o obj/krandom_blake2s.o obj/krandom_chacha20.o
+KRANDOM_LIB = obj/libkrandom.a
 
 #
 # Toolchain and compilation flags
@@ -401,6 +407,7 @@ bdos_copts = -Ifs
 # private headers.  virtio_9p_xfs.c similarly wraps bios/virtio_9p.c's
 # fid-level API, needing -Ibios.
 fs_copts = -Ibdos -Ibios
+net_copts = -Inet -Inet/lwip -Iutil -Ilib/lwip/src/include -idirafter lib/pt-libc/include
 
 # emutos.ld places the variables of obj/lowstram.o in low ST-RAM by object
 # file name; LTO would move them into its own generated objects.
@@ -458,7 +465,7 @@ else
 CORE = core
 endif
 
-TOCLEAN = *~ */*~ $(CORE) *.tmp obj/*.tmp obj/*.o obj/*.d obj/*.h obj/*.c \
+TOCLEAN = *~ */*~ $(CORE) *.tmp obj/*.tmp obj/*.o obj/*.d obj/*.h obj/*.c $(KRANDOM_LIB) \
           obj/*.ld obj/auto.conf */*.dsm obj/x32/*
 
 #
@@ -683,14 +690,14 @@ ifdef ARCH_X86_64
 X86_64_LD = $(CROSS_COMPILE)ld
 X86_64_LIBGCC_DIR = $(shell dirname $(shell $(CC) $(MULTILIBFLAGS) -print-libgcc-file-name))
 
-$(EMUTOS_IMG): $(OBJECTS)
+$(EMUTOS_IMG): $(OBJECTS) $(KRANDOM_OBJ)
 	$(X86_64_LD) -m i386pep -pie --subsystem 10 -e efi_main \
 	  --dynamicbase --high-entropy-va --nxcompat \
 	  -L$(X86_64_LIBGCC_DIR) \
-	  -Map=emutos.map -o $@ $(CORE_OBJ) $(LIBS) $(OPTIONAL_OBJ) $(LIBS)
+	  -Map=emutos.map -o $@ $(CORE_OBJ) $(LIBS) $(OPTIONAL_OBJ) $(KRANDOM_OBJ) $(LIBS)
 else
-$(EMUTOS_IMG): $(OBJECTS) obj/emutospp.ld
-	$(LD) $(CORE_OBJ) $(LIBS) $(OPTIONAL_OBJ) $(LIBS) $(LDFLAGS) \
+$(EMUTOS_IMG): $(OBJECTS) $(KRANDOM_LIB) obj/emutospp.ld
+	$(LD) $(CORE_OBJ) $(LIBS) $(OPTIONAL_OBJ) $(KRANDOM_LIB) $(LIBS) $(LDFLAGS) \
 	  -Wl,-Map=emutos.map -o $@
 	@echo "# TEXT=$(call SHELL_SYMADDR,__text,emutos.map)"\
 " STKBOT=$(call SHELL_SYMADDR,_stkbot,emutos.map)"\
@@ -1220,22 +1227,26 @@ obj/version.c: obj/version2.c
 obj:
 	@mkdir -p obj
 
-ifdef ARCH_M68K
-ifdef BUILD_TOOLCHAIN_IS_ELF
+ifeq ($(ARCH_M68K)$(BUILD_TOOLCHAIN_IS_ELF),yy)
 M68K_LOCAL_LABEL_FIX = tools/fix-m68k-local-labels.py
 
-obj/%.o : %.c $(M68K_LOCAL_LABEL_FIX) | obj
+define compile_kernel_c
 	$(CC) $(CFILE_FLAGS) $(DEPFLAGS) -MF $(@:.o=.d) -MT $@ -S $< -o $@.s
 	python3 $(M68K_LOCAL_LABEL_FIX) $@.s $@.fixed.s
 	$(CC) $(SFILE_FLAGS) -x assembler -c $@.fixed.s -o $@
 	rm -f $@.s $@.fixed.s
+endef
 else
-obj/%.o : %.c | obj
+define compile_kernel_c
 	$(CC) $(CFILE_FLAGS) $(DEPFLAGS) -c $< -o $@
+endef
 endif
-else
-obj/%.o : %.c | obj
-	$(CC) $(CFILE_FLAGS) $(DEPFLAGS) -c $< -o $@
+
+obj/%.o : %.c $(M68K_LOCAL_LABEL_FIX) | obj
+	$(compile_kernel_c)
+
+ifdef CONF_WITH_LWIP
+include net/lwip-rules.mk
 endif
 
 obj/%.o : %.S | obj
@@ -1247,6 +1258,10 @@ obj/%.o : %.S | obj
 # The version string is generated into obj/, which is not in the vpath.
 obj/version.o: obj/version.c
 	$(CC) $(CFILE_FLAGS) $(DEPFLAGS) -c $< -o $@
+
+$(KRANDOM_LIB): $(KRANDOM_OBJ)
+	$(RM) $@
+	$(CROSS_COMPILE)gcc-ar rcs $@ $^
 
 # Objects used by the standalone utility programs.
 EXTRA_OBJ = obj/minicrt.o obj/date.o obj/dumpkbd.o
@@ -1633,6 +1648,19 @@ ifndef CONF_WITH_CDIS_SURFACES
 TEST_SUITES := $(filter-out cdis,$(TEST_SUITES))
 endif
 
+ifneq ($(CONF_WITH_LWIP_LOOPBACK_TEST),y)
+TEST_SUITES := $(filter-out ip_dual_stack ip_socket_options,$(TEST_SUITES))
+endif
+ifneq ($(CONF_WITH_LWIP),y)
+TEST_SUITES := $(filter-out tcp_loopback udp_loopback,$(TEST_SUITES))
+endif
+ifneq ($(CONF_WITH_LWIP)$(CONF_WITH_FORK)$(CONF_WITH_EXEC_REPLACE)$(CONF_WITH_SIGNALS),yyyy)
+TEST_SUITES := $(filter-out ip_socket_lifetime,$(TEST_SUITES))
+endif
+ifneq ($(CONF_WITH_NATIVE_IP),y)
+TEST_SUITES := $(filter-out native_ip native_ip_peer,$(TEST_SUITES))
+endif
+
 # shared_vm tests shared-VM Pexec 4/104, which only m68k MMU kernels with the
 # native scheduler have (CONF_WITH_SHARED_VM_PEXEC). It stages its probe as a
 # PRG, which the legacy m68k-elf toolchain cannot link.
@@ -1779,7 +1807,9 @@ TEST_CFLAGS = $(TEST_CPUFLAGS) $(CSTANDARD) $(OPTFLAGS) $(DEBUGFLAGS) \
               $(if $(filter y,$(CONF_WITH_PROCESS_FILES_TEST)),-DTEST_WITH_PROCESS_FILES) \
               -DTEST_WITH_FPOLL_TIME64 \
               $(if $(filter local_sockets,$(TEST_SUITES)),-DTEST_WITH_LOCAL_SOCKET_SUITE) \
+              $(if $(filter ip_socket_lifetime,$(TEST_SUITES)),-DTEST_WITH_IP_SOCKET_LIFETIME) \
               -DTEST_WITH_FPIPE \
+              $(if $(CONF_WITH_NATIVE_IP),-DTEST_WITH_NATIVE_IP) \
               $(if $(filter y,$(CONF_WITH_VOLUMEFS)),-DTEST_WITH_VOLUMEFS) \
               $(if $(filter y,$(CONF_WITH_RAMFS)),-DTEST_WITH_RAMFS) \
               $(if $(filter y,$(CONF_WITH_SIGNALS)),-DTEST_WITH_SIGNALS) \
@@ -2004,7 +2034,7 @@ rebootv.tos: obj/reboot.o
 coldbtv.tos: obj/coldboot.o
 haltv.tos: obj/halt.o
 pwroffv.tos rebootv.tos coldbtv.tos haltv.tos: $(TEST_VECTOR_STARTUP) $(LIBCMINI_LIB)
-	$(TEST_LD) $(TEST_LDFLAGS) $^ $(TEST_LIBS) -o $@
+	$(TEST_LD) $(TEST_LDFLAGS) $(filter-out $(LIBCMINI_LIB),$^) $(LIBCMINI_LIB) $(TEST_LIBS) -o $@
 
 ifeq ($(TEST_VECTOR_CONSOLE),y)
 TEST_VECTOR_FILES += cliargs.tos
@@ -2292,6 +2322,14 @@ $(LDSO_RUNTIME_DIR)/LIB/X32/LIBDYN.SO: obj/ldso/test/libdyn.so
 endif
 endif
 
+ifeq ($(CONF_WITH_NATIVE_IP)$(CONF_WITH_ELF_SHARED),yy)
+LDSO_TEST_APP += obj/IPPEER.ELF
+obj/ip_peer_shared.o: tests/native_ip_peer/native_ip_peer.c $(AUTOCONF_H) | obj
+	$(TEST_CC) $(TEST_CFLAGS) $(LDSO_APP_CFLAGS) -DTEST_SHARED_IP_PEER $(DEPFLAGS) -c $< -o $@
+obj/IPPEER.ELF: $(PTLIBC_CRT) obj/ip_peer_shared.o $(PTLIBC_SHARED_DIR)/libc.so
+	$(TEST_CC) $(LDSO_APP_LDFLAGS) -o $@ $(filter %.o,$^) $(PTLIBC_LINK) $(TEST_LIBS)
+endif
+
 TEST_HD_FILES = $(LIBVDI_TEST) $(TEST_PREEMPT_FILES) $(TEST_FORK_PARENT_FILES) $(TEST_EXEC_HANDOFF_FILES) $(TEST_EXEC200_FILES) $(TEST_IMAGE_POLICY_FILES) $(TEST_CLONE_ABI_FILES) $(TEST_GLOBAL_FILES) $(TEST_PROCESS_EXEC_FILES) $(TEST_GROUP_FILES) $(TEST_NESTED_FILES) $(LDSO_RUNTIME_DIR) $(LDSO_TEST_APP) $(LDSO_STATIC_TEST_APP) runtests.tos $(EMUCON_TOS) $(EMUDESK_PRG) $(TEST_SHUTDOWN_FILES) $(TEST_VECTOR_FILES) $(TEST_DESK_INF) $(TEST_PIE_FILES) $(TEST_SHARED_VM_FILES) $(TEST_LOAD_FAIL_FILES) $(TEST_PTOS_RELOC_FILES) $(TEST_ISO_FILES) $(TEST_BROAD_VA_FILES)
 
 $(TEST_FONT_STAGE)/FONTS/PTOSTEST.TTF: tests/fonts/PTOSTEST.TTF
@@ -2423,8 +2461,8 @@ distclean: clean
 # GEN_SRC assignment, because prerequisites are expanded when read.
 #
 
-$(OBJECTS) $(EXTRA_OBJ): $(AUTOCONF_H)
-$(OBJECTS) $(EXTRA_OBJ): | $(GEN_SRC)
+$(OBJECTS) $(KRANDOM_OBJ) $(EXTRA_OBJ): $(AUTOCONF_H)
+$(OBJECTS) $(KRANDOM_OBJ) $(EXTRA_OBJ): | $(GEN_SRC)
 $(DESK_OBJ): $(AUTOCONF_H)
 $(DESK_OBJ): | $(GEN_SRC)
 

@@ -101,8 +101,10 @@ obj-$(CONF_WITH_X86_64_MEMTEST) += memtest.o x32probe_image.o
 obj-$(CONF_WITH_PCI) += pci_core.o
 obj-$(CONF_WITH_PCI_VIRT_ECAM) += virt_pci.o
 obj-$(CONF_WITH_PCI_RPI4_BRCMSTB) += raspi_pci.o
+obj-$(CONF_WITH_PCI_PC) += pc_pci.o
 
 obj-$(CONF_WITH_VIRTIO_BLK) += virtio_blk.o
+obj-$(CONF_WITH_TRUSTED_VIRTIO_RNG) += virtio_rng.o
 
 obj-$(CONF_WITH_VIRTIO_GPU) += virtio_gpu.o
 

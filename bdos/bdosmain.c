@@ -49,7 +49,7 @@
 #include "../lib/pt-libc/include/mint/pinfo.h"
 #include "fpoll_kernel.h"
 #include "fpipe.h"
-#include "unix_socket.h"
+#include "socket_dispatch.h"
 #include "process_fd.h"
 #include "process_fd_abi.h"
 #include "native_fd_abi.h"
@@ -874,7 +874,7 @@ restrt:
         for (n = 0; n < count; n++)
             args[n] = (ULONG)pw[n + 1];
 #endif
-        return unix_socket_call(fn, args, wide ? INT32_MAX : INT16_MAX);
+        return socket_dispatch(fn, args, wide ? INT32_MAX : INT16_MAX);
     }
 #undef POLL_ARG
 

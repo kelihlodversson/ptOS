@@ -46,9 +46,26 @@ machine=${1:-}
 limit=${2:-300}
 tools=$(cd "$(dirname "$0")" && pwd)
 top=$(dirname "$tools")
+if [ "${LWIP_CORE_TEST:-0}" = 1 ] &&
+   ! grep -qx '#define CONF_WITH_LWIP_LOOPBACK_TEST 1' "$top/obj/autoconf.h" 2>/dev/null; then
+    echo "$0: LWIP_CORE_TEST=1 requires CONF_WITH_LWIP_LOOPBACK_TEST in the built kernel." >&2
+    exit 1
+fi
+native_ip=false
+if grep -qx '#define CONF_WITH_NATIVE_IP 1' "$top/obj/autoconf.h"; then
+    native_ip=true
+fi
+virtio_entropy=false
+if grep -qx '#define CONF_WITH_TRUSTED_VIRTIO_RNG 1' "$top/obj/autoconf.h"; then
+    virtio_entropy=true
+elif [ "${VIRTIO_RNG_TEST:-0}" = 1 ]; then
+    echo "$0: VIRTIO_RNG_TEST=1 requires CONF_WITH_TRUSTED_VIRTIO_RNG in the built kernel." >&2
+    exit 1
+fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/ptos-regression.XXXXXX")
 qemu_pid=
 cuis_input_pid=
+ip_peer_pid=
 qemu_status=0
 log=
 disk=
@@ -93,6 +110,10 @@ stop_vm() {
 
 cleanup() {
     stop_vm
+    if [ -n "$ip_peer_pid" ]; then
+        kill "$ip_peer_pid" 2>/dev/null
+        wait "$ip_peer_pid" 2>/dev/null
+    fi
     rm -rf "$work"
 }
 trap cleanup EXIT
@@ -114,6 +135,11 @@ record() {
 # the console log on x86-64: a missing firmware file or a bad drive option ends
 # up there, and the work directory is deleted on exit)
 show_logs() {
+    if [ -f "$work/ip-peer.log" ]; then
+        echo "::group::Linux socket peer ($machine)"
+        cat "$work/ip-peer.log"
+        echo "::endgroup::"
+    fi
     for l in $(cat "$logs"); do
         echo "::group::Console log ($machine, ${l##*/})"
         cat "$l" 2>/dev/null
@@ -213,16 +239,43 @@ for character in sys.argv[1] + "\r":
     esac
 }
 
+start_ip_peer() {
+    clients=1
+    if grep -qx '#define CONF_WITH_ELF_SHARED 1' "$top/obj/autoconf.h"; then
+        clients=2
+    fi
+    python3 "$tools/regression-ip-peer.py" "$disk/IPPEER.DAT" "$((limit + 120))" --clients "$clients" >"$work/ip-peer.log" 2>&1 &
+    ip_peer_pid=$!
+    n=0
+    while [ ! -f "$disk/IPPEER.DAT" ] && kill -0 "$ip_peer_pid" 2>/dev/null && [ "$n" -lt 10 ]; do
+        sleep 1
+        n=$((n + 1))
+    done
+    if [ ! -f "$disk/IPPEER.DAT" ]; then
+        die "Linux socket peer did not publish its ports" "never started"
+    fi
+}
+
 # start_vm <label>: boot a machine on a copy of test-dir/ and get it to the
 # EmuCON prompt on C:, or to the desktop's INF autorun.
 start_vm() {
     label=$1
+    suite_network=false
+    case $label in
+        suite) suite_network=true ;;
+        cuis | sysfont) suite_network=$native_ip ;;
+    esac
     stop_vm
     log=$work/$label.log
     echo "$log" >>"$logs"
     disk=$work/disk-$label
     mkdir -p "$disk"
     cp -R "$top/test-dir/." "$disk/"
+    production_other_net=hubport,id=production-other,hubid=2
+    if [ "$label" = suite ] && [ "$native_ip" = true ]; then
+        start_ip_peer
+        production_other_net=user,id=production-other,net=198.51.100.0/24,host=198.51.100.2,ipv6-prefix=2001:db8:1::,ipv6-prefixlen=64,ipv6-host=2001:db8:1::2
+    fi
     if [ "$label" = cuis ]; then
         harness=runtests.tos
         [ "$vector_autorun" != true ] || harness=runvec.tos
@@ -328,6 +381,23 @@ c.save(sys.argv[1])' "$disk/GEMSYS/FONTS/LIBSANS.TTC" \
             set -- qemu-system-m68k -M virt -cpu m68040 -m 128 \
                 -kernel "$top/virt-m68k.elf"
         fi
+        if [ "$suite_network" = true ] && [ "$virtio_entropy" = true ]; then
+            set -- "$@" -object rng-random,id=trusted-entropy,filename=/dev/urandom \
+                -device virtio-rng-device,rng=trusted-entropy,max-bytes=16,period=10
+        fi
+        if [ "$native_ip" = true ] && { [ "$suite_network" = true ] || [ "$label" = coldboot ]; }; then
+            set -- "$@" -netdev hubport,id=production,hubid=1 \
+                -device virtio-net-device,netdev=production,mac=52:54:00:12:24:01 \
+                -netdev "$production_other_net" \
+                -device virtio-net-device,netdev=production-other,mac=52:54:00:12:24:02
+        fi
+        if [ "$label" = suite ] &&
+           grep -qx '#define CONF_WITH_VIRTIO 1' "$top/obj/autoconf.h" &&
+           grep -qx '#define CONF_WITH_LWIP_LOOPBACK_TEST 1' "$top/obj/autoconf.h"; then
+            set -- "$@" -netdev hubport,id=xif0,hubid=1 -netdev hubport,id=xif1,hubid=1 \
+                -device virtio-net-device,netdev=xif0,mac=52:54:00:12:22:01,host_mtu=1400 \
+                -device virtio-net-device,netdev=xif1,mac=52:54:00:12:22:02
+        fi
         if [ -n "${QEMU_DATA_DIR:-}" ]; then
             set -- "$@" -L "$QEMU_DATA_DIR"
         fi
@@ -418,6 +488,32 @@ c.save(sys.argv[1])' "$disk/GEMSYS/FONTS/LIBSANS.TTC" \
         fi
         rm -f "$work/mon.sock"
         set -- qemu-system-x86_64 -machine pc -m 256 -cpu qemu64,+pdpe1gb
+        if [ "$suite_network" = true ] && [ "$virtio_entropy" = true ]; then
+            set -- "$@" -object rng-random,id=trusted-entropy,filename=/dev/urandom \
+                -device virtio-rng-pci,disable-legacy=on,addr=04,rng=trusted-entropy,max-bytes=16,period=10
+        fi
+        if [ "$native_ip" = true ] && { [ "$suite_network" = true ] || [ "$label" = coldboot ]; }; then
+            set -- "$@" -netdev hubport,id=production,hubid=1 \
+                -device virtio-net-pci,disable-legacy=on,netdev=production,mac=52:54:00:12:24:01,addr=09,romfile= \
+                -netdev "$production_other_net" \
+                -device virtio-net-pci,disable-legacy=on,netdev=production-other,mac=52:54:00:12:24:02,addr=0a,romfile=
+        fi
+        if [ "$label" = suite ] &&
+           grep -qx '#define CONF_WITH_PCI_PC 1' "$top/obj/autoconf.h" &&
+           grep -qx '#define CONF_WITH_LWIP_LOOPBACK_TEST 1' "$top/obj/autoconf.h"; then
+            set -- "$@" -object rng-random,id=fixture-dma,filename=/dev/urandom \
+                -device virtio-rng-pci,disable-legacy=on,addr=05,rng=fixture-dma \
+                -device pci-bridge,chassis_nr=1,addr=06,bus-reserve=8 \
+                -device pci-bridge,chassis_nr=2,addr=07,id=fixture-bridge \
+                -device virtio-rng-pci,disable-legacy=on,bus=fixture-bridge \
+                -device pxb,addr=08,bus_nr=64,id=fixture-root \
+                -device virtio-rng-pci,disable-legacy=on,bus=fixture-root
+            set -- "$@" -netdev hubport,id=xif0,hubid=1 -netdev hubport,id=xif1,hubid=1 \
+                -device virtio-net-pci,disable-legacy=on,netdev=xif0,mac=52:54:00:12:22:01,bus=pci.0,addr=09,romfile=,host_mtu=1400 \
+                -device virtio-net-pci,disable-legacy=on,netdev=xif1,mac=52:54:00:12:22:02,bus=pci.0,addr=0a,romfile= \
+                -netdev hubport,id=xif2,hubid=1 \
+                -device rtl8139,netdev=xif2,mac=52:54:00:12:19:03,bus=pci.0,addr=0b,romfile=
+        fi
         if [ -n "${QEMU_DATA_DIR:-}" ]; then
             set -- "$@" -L "$QEMU_DATA_DIR"
         fi
@@ -575,6 +671,52 @@ finish_cuis_input() {
     fi
 }
 
+finish_ip_peer() {
+    [ -n "$ip_peer_pid" ] || return 0
+    set -- 'IPv4 TCP' 'IPv4 UDP' 'IPv6 TCP' 'IPv6 UDP' 'XIF traffic counters'
+    if grep -qx '#define CONF_WITH_ELF_SHARED 1' "$top/obj/autoconf.h"; then
+        set -- "$@" 'shared libc IPv4 and IPv6'
+    fi
+    for exchange do
+        if ! grep -aqF "  external $exchange... PASS" "$suite_log"; then
+            record "Linux socket peer" FAIL "missing guest receipt for $exchange"
+            kill "$ip_peer_pid" 2>/dev/null
+            wait "$ip_peer_pid" 2>/dev/null
+            ip_peer_pid=
+            return
+        fi
+    done
+
+    n=0
+    while kill -0 "$ip_peer_pid" 2>/dev/null && [ "$n" -lt 5 ]; do
+        sleep 1
+        n=$((n + 1))
+    done
+    if kill -0 "$ip_peer_pid" 2>/dev/null; then
+        kill "$ip_peer_pid" 2>/dev/null
+    fi
+    if wait "$ip_peer_pid"; then
+        record "Linux socket peer" PASS
+    else
+        record "Linux socket peer" FAIL "host exchange did not finish successfully"
+    fi
+    ip_peer_pid=
+}
+
+check_ip_socket_lifetime() {
+    config="$top/obj/autoconf.h"
+    if grep -qx '#define CONF_WITH_LWIP 1' "$config" &&
+       grep -qx '#define CONF_WITH_FORK 1' "$config" &&
+       grep -qx '#define CONF_WITH_EXEC_REPLACE 1' "$config" &&
+       grep -qx '#define CONF_WITH_SIGNALS 1' "$config"; then
+        for protocol in 'IPv4 UDP' 'IPv6 UDP' 'IPv4 TCP' 'IPv6 TCP'; do
+            if ! grep -aqF "  $protocol descriptor lifetime across fork and exec... PASS" "$suite_log"; then
+                record "native $protocol descriptor lifetime" FAIL "missing fork and exec receipt"
+            fi
+        done
+    fi
+}
+
 # -- machine 1: the suite, then the power off ---------------------------------
 
 start_vm suite
@@ -623,6 +765,7 @@ while [ "$n" -lt "$limit" ]; do
 done
 suite_log=$log
 finish_cuis_input
+finish_ip_peer
 
 if [ "${machine#raspi}" = "$machine" ] && grep -aq 'All tests passed\.' "$suite_log" && ! grep -aq 'FAIL' "$suite_log"; then
     if [ "$machine" = pc-x86_64 ] && [ "$autorun" = true ]; then
@@ -709,6 +852,127 @@ if [ "${machine#raspi}" = "$machine" ] && grep -aq 'All tests passed\.' "$suite_
     fi
     finish_cuis_input
     stop_vm
+fi
+
+# The kernel fixture must complete real protocol exchange and idle timers.
+if grep -q '^#define CONF_WITH_LWIP_LOOPBACK_TEST 1' "$top/obj/autoconf.h"; then
+    if grep -qx '#define CONF_WITH_VIRTIO 1' "$top/obj/autoconf.h" ||
+       grep -qx '#define CONF_WITH_PCI_PC 1' "$top/obj/autoconf.h"; then
+        if grep -aqF 'native virtio-net XIF Ethernet on two queues: PASS' "$suite_log"; then
+            record 'native virtio-net XIF' PASS
+        else
+            record 'native virtio-net XIF' FAIL 'configured Ethernet exchange did not pass'
+        fi
+    fi
+    if grep -qx '#define CONF_WITH_PCI_PC 1' "$top/obj/autoconf.h"; then
+        if grep -aqE 'native virtio PCI firmware BAR [0-9a-f]{8}:[0-9a-f]{8} and config window: PASS' "$suite_log" &&
+           grep -aqE 'native virtio PCI bridge bus [0-9]+: PASS' "$suite_log" &&
+           grep -aqF 'native virtio PCI independent root: PASS' "$suite_log" &&
+           grep -aqF 'native virtio PCI split-ring DMA and reset: PASS' "$suite_log"; then
+            record 'native virtio PCI discovery' PASS
+        else
+            record 'native virtio PCI discovery' FAIL 'configured PCI discovery and queue probe did not pass'
+        fi
+        if grep -aqF 'native XIF FreeMiNT RTL8139 PCI Ethernet: PASS' "$suite_log"; then
+            record 'native XIF FreeMiNT RTL8139' PASS
+        else
+            record 'native XIF FreeMiNT RTL8139' FAIL 'configured RTL8139 Ethernet exchange did not pass'
+        fi
+    fi
+    if grep -qx '#define CONF_WITH_VIRTIO 1' "$top/obj/autoconf.h"; then
+        if grep -aqF 'native virtio MMIO independent queues and reset: PASS' "$suite_log"; then
+            record 'native virtio MMIO queues' PASS
+        else
+            record 'native virtio MMIO queues' FAIL 'configured multi-queue transport probe did not pass'
+        fi
+    fi
+    if grep -aqF 'native XIF registry and stable interface IDs: PASS' "$suite_log"; then
+        record 'native XIF registry' PASS
+    else
+        record 'native XIF registry' FAIL 'configured interface registry probe did not pass'
+    fi
+    if grep -aqF 'native XIF packet buffers and queue ownership: PASS' "$suite_log"; then
+        record 'native XIF packet buffers' PASS
+    else
+        record 'native XIF packet buffers' FAIL 'configured packet buffer and queue probe did not pass'
+    fi
+    if grep -aqF 'native XIF Ethernet II framing and admission: PASS' "$suite_log"; then
+        record 'native XIF Ethernet' PASS
+    else
+        record 'native XIF Ethernet' FAIL 'configured Ethernet ingress probe did not pass'
+    fi
+    if grep -aqF 'native XIF FreeMiNT dummyeth loopback: PASS' "$suite_log"; then
+        record 'native XIF FreeMiNT dummyeth' PASS
+    else
+        record 'native XIF FreeMiNT dummyeth' FAIL 'rebuilt dummy Ethernet driver did not pass'
+    fi
+    if grep -aqF 'native XIF lwIP Ethernet ARP and IPv6 UDP: PASS' "$suite_log"; then
+        record 'native XIF lwIP adapter' PASS
+    else
+        record 'native XIF lwIP adapter' FAIL 'configured wire protocol exchange did not pass'
+    fi
+    if grep -aqF 'native XIF IPv4 and IPv6 interface configuration: PASS' "$suite_log" &&
+       grep -aqF 'IP interface configuration controls... PASS' "$suite_log" &&
+       grep -aqF 'FreeMiNT IPv4 interface controls... PASS' "$suite_log"; then
+        record 'native XIF interface configuration' PASS
+    else
+        record 'native XIF interface configuration' FAIL 'configured addressing and credential checks did not pass'
+    fi
+    if grep -aqF 'native kernel randomness primitives: PASS' "$suite_log"; then
+        record 'native kernel randomness primitives' PASS
+    else
+        record 'native kernel randomness primitives' FAIL 'configured known-answer probe did not pass'
+    fi
+    if grep -aqF 'native lwIP wildcard ingress isolation: PASS' "$suite_log"; then
+        record 'native lwIP wildcard ingress isolation' PASS
+    else
+        record 'native lwIP wildcard ingress isolation' FAIL 'the XIF frames were not isolated from loopback sockets'
+    fi
+    if grep -aqF 'native lwIP transport randomness policy: PASS' "$suite_log"; then
+        record 'native lwIP transport randomness' PASS
+    else
+        record 'native lwIP transport randomness' FAIL 'configured sequence, port and rollback checks did not pass'
+    fi
+    if [ "$virtio_entropy" = true ] &&
+       ! grep -aqF 'native lwIP trusted transport randomness: PASS' "$suite_log"; then
+        record 'native lwIP trusted transport randomness' FAIL 'sequence and port probes did not use trusted kernel randomness'
+    fi
+    if grep -aqF 'native lwIP dual-stack loopback, bounded queues and idle timers: PASS' "$suite_log"; then
+        record 'native lwIP loopback' PASS
+    else
+        record 'native lwIP loopback' FAIL 'configured root-worker probe did not complete'
+    fi
+    if grep -aqF 'native lwIP bounded command queue: PASS' "$suite_log"; then
+        record 'native lwIP command queue' PASS
+    else
+        record 'native lwIP command queue' FAIL 'configured command probe did not complete'
+    fi
+    if grep -aqF 'native lwIP bounded TCP FIN retirement: PASS' "$suite_log"; then
+        record 'native lwIP TCP FIN retirement' PASS
+    else
+        record 'native lwIP TCP FIN retirement' FAIL 'configured FIN exhaustion probe did not pass'
+    fi
+    for family in IPv4 IPv6; do
+        for protocol in UDP TCP; do
+            if grep -aqF "$family $protocol loopback sockets... PASS" "$suite_log"; then
+                record "$family $protocol loopback sockets" PASS
+            else
+                record "$family $protocol loopback sockets" FAIL 'configured XFS round trip did not pass'
+            fi
+        done
+    done
+    for protocol in UDP TCP; do
+        if grep -aqF "IPv4-mapped $protocol and IPv6-only binding... PASS" "$suite_log"; then
+            record "IPv4-mapped $protocol and IPv6-only binding" PASS
+        else
+            record "IPv4-mapped $protocol and IPv6-only binding" FAIL 'configured dual-stack case did not pass'
+        fi
+        if grep -aqF "$protocol socket options... PASS" "$suite_log"; then
+            record "$protocol socket options" PASS
+        else
+            record "$protocol socket options" FAIL 'configured socket option case did not pass'
+        fi
+    done
 fi
 
 # A configured image-policy probe must execute in the native kernel suite.
@@ -1187,6 +1451,55 @@ fi
 if grep -q '^#define CONF_WITH_CUIS 1' "$top/obj/autoconf.h" &&
    ! grep -aq 'native CUIS exclusive combined wait lifetime: PASS' "$suite_log"; then
     record "native CUIS exclusive combined wait lifetime" FAIL "combined wait lifetime worker did not pass"
+fi
+
+if [ "$virtio_entropy" = true ]; then
+    # QEMU limits each response to 16 bytes, and can complete with fewer.
+    # A 32-byte seed takes at least two and at most 32 nonempty responses.
+    if grep -aqE 'virtio-rng: CSPRNG ready in [0-9]+ ticks after ([2-9]|[12][0-9]|3[0-2]) completions' "$suite_log"; then
+        record "native virtio entropy partial completions" PASS
+    else
+        record "native virtio entropy partial completions" FAIL "the CSPRNG did not seed from bounded partial responses"
+    fi
+    if grep -aqF 'virtio-rng: no usable device' "$work/coldboot.log" &&
+       { ! grep -qx '#define CONF_WITH_LWIP_LOOPBACK_TEST 1' "$top/obj/autoconf.h" ||
+         { grep -aqF 'native lwIP transport randomness policy: PASS' "$work/coldboot.log" &&
+           grep -aqF 'native lwIP wildcard ingress isolation: PASS' "$work/coldboot.log"; }; } &&
+       ! grep -aqE 'virtio-rng: CSPRNG ready|native lwIP trusted transport randomness' "$work/coldboot.log"; then
+        record "native virtio entropy absent device" PASS
+    else
+        record "native virtio entropy absent device" FAIL "cold boot without the device did not stay unseeded"
+    fi
+fi
+
+if [ "$native_ip" = true ]; then
+    if grep -aqF 'native IP core: online with 2 virtio Ethernet interfaces' "$suite_log" &&
+       grep -aqF 'native IP interface admission... PASS' "$suite_log"; then
+        record "seeded native IP admission" PASS
+    else
+        record "seeded native IP admission" FAIL "the kernel or user-space interface receipt is missing"
+    fi
+    if grep -aqF 'native IP without trusted entropy: PASS' "$work/coldboot.log" &&
+       ! grep -aqF 'native IP core: online' "$work/coldboot.log"; then
+        record "unseeded native IP admission" PASS
+    else
+        record "unseeded native IP admission" FAIL "IP socket operations must stay unavailable"
+    fi
+fi
+
+check_ip_socket_lifetime
+
+if grep -qx '#define CONF_WITH_LWIP 1' "$top/obj/autoconf.h" &&
+   ! grep -aqF '  UDP PCB exhaustion and reuse... PASS' "$suite_log"; then
+    record "native UDP PCB bounds" FAIL "missing exhaustion and reuse receipt"
+fi
+if grep -qx '#define CONF_WITH_LWIP_LOOPBACK_TEST 1' "$top/obj/autoconf.h" &&
+   ! grep -aqF 'native lwIP malformed frame disposal: PASS' "$suite_log"; then
+    record "native lwIP malformed frames" FAIL "missing input validation and disposal receipt"
+fi
+if grep -qx '#define CONF_WITH_LWIP_LOOPBACK_TEST 1' "$top/obj/autoconf.h" &&
+   ! grep -aqF '  IP privileged bind policy... PASS' "$suite_log"; then
+    record "native IP privileged bind" FAIL "missing effective UID bind policy receipt"
 fi
 
 # -- the verdict ----------------------------------------------------------------

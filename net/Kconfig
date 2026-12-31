@@ -1,0 +1,21 @@
+config CONF_WITH_NATIVE_IP
+    bool "Native IPv4 and IPv6 networking"
+    depends on CONF_WITH_PROCESS_ASPACES || MACHINE_PC_X86_64
+    help
+      Enable native IP sockets on the raw lwIP worker. The worker waits
+      for trusted kernel randomness before serving IP sockets or
+      opening external Ethernet interfaces. Local boot and AF_UNIX
+      remain available while the worker waits.
+
+config CONF_WITH_LWIP_LOOPBACK_TEST
+    bool "lwIP dual-stack loopback qualification"
+    depends on MACHINE_VIRT_ARM || MACHINE_VIRT_M68K || MACHINE_PC_X86_64
+    depends on CONF_WITH_REGRESSION_TESTS && !CONF_WITH_NATIVE_IP
+    help
+      Build the raw lwIP core and exercise TCP, UDP and timers on a private
+      loopback interface. Exercise Ethernet input and output with synthetic
+      XIF devices. This kernel regression fixture uses test randomness and
+      provides local IP sockets and synthetic Ethernet traffic only.
+
+config CONF_WITH_LWIP
+    def_bool CONF_WITH_NATIVE_IP || CONF_WITH_LWIP_LOOPBACK_TEST

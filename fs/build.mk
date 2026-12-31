@@ -6,7 +6,8 @@
 obj-y += vfs_encoding.o
 obj-y += xfs_namespace.o xfs.o mint_fat.o vfat_name.o
 obj-$(CONF_WITH_XFS_BIO) += xfs_bio.o
-obj-y += pipe_xfs.o unix_socket.o
+obj-y += pipe_xfs.o socket_dispatch.o unix_socket.o
+obj-$(CONF_WITH_LWIP) += ip_socket.o ip_interface_control.o ip_udp_socket.o ip_tcp_socket.o
 obj-y += xep.o
 obj-$(CONF_WITH_VOLUMEFS) += volumefs.o procfs.o devfs.o pty_xfs.o
 obj-$(CONF_WITH_RAMFS) += ram_xfs.o

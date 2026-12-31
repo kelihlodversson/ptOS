@@ -15,6 +15,9 @@
  */
 
 #include "emutos.h"
+#if CONF_WITH_NATIVE_IP
+#include "lwip_core.h"
+#endif
 #if CONF_WITH_EXT2
 #include "ext2_xfs.h"
 #endif
@@ -28,6 +31,10 @@
 #include "ksched.h"
 #include "kproc.h"
 #include "xfs_namespace.h"
+#if CONF_WITH_TRUSTED_VIRTIO_RNG
+#include "krandom.h"
+#include "virtio_rng.h"
+#endif
 
 /* set when a Shutdown() has started; a second one is refused */
 static BOOL shutting_down;
@@ -113,6 +120,10 @@ static void close_files(void)
 
 long xshutdown(LONG mode)
 {
+#if CONF_WITH_NATIVE_IP
+    BOOL ethernet_stopped;
+#endif
+
     if (mode < SHUT_POWER || mode > SHUT_HALT)
         return ERANGE;
     if (shutting_down)
@@ -137,6 +148,20 @@ long xshutdown(LONG mode)
             kprintf("Shutdown: filesystem writeback error %ld\n", (long)rc);
     }
     flop_shutdown();
+#if CONF_WITH_NATIVE_IP
+    ethernet_stopped = lwip_core_shutdown();
+#endif
+#if CONF_WITH_TRUSTED_VIRTIO_RNG
+    virtio_rng_stop();
+    krandom_invalidate();
+#endif
+
+#if CONF_WITH_NATIVE_IP
+    if (!ethernet_stopped) {
+        kprintf("Shutdown: virtio Ethernet reset incomplete, DMA storage retained\r\n");
+        halt();
+    }
+#endif
 
     switch (mode)
     {

@@ -21,6 +21,12 @@
 
 #include <mint/osbind.h>
 #include <mint/mintbind.h>
+#if defined(TEST_WITH_NATIVE_IP) && SHUT_MODE == 2
+#include <errno.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#include "../../include/socket_abi.h"
+#endif
 
 #define DATA_FILE   "C:\\SHUTDOWN.DAT"
 #define DATA_SIZE   512
@@ -31,6 +37,26 @@ int main(void)
     long rc;
     int i;
     short fd;
+
+#if defined(TEST_WITH_NATIVE_IP) && SHUT_MODE == 2
+    /* The cold-boot VM has its Ethernet device but no trusted RNG. */
+    long udp = socket(AF_INET, SOCK_DGRAM, 0);
+    int udp_error = errno;
+    long tcp = socket(PTOS_AF_INET6, SOCK_STREAM, 0);
+    int tcp_error = errno;
+    long local = socket(AF_UNIX, SOCK_STREAM, 0);
+
+    if (udp == -1 && udp_error == EAGAIN && tcp == -1 && tcp_error == EAGAIN && local >= 0)
+        (void)Cconws("native IP without trusted entropy: PASS\r\n");
+    else
+        (void)Cconws("native IP without trusted entropy: FAIL\r\n");
+    if (udp >= 0)
+        close(udp);
+    if (tcp >= 0)
+        close(tcp);
+    if (local >= 0)
+        close(local);
+#endif
 
     for (i = 0; i < DATA_SIZE; i++)
         data[i] = (char)(i * 7 + 3);

@@ -22,6 +22,9 @@
 #include "emutos.h"
 #include "biosext.h"
 #include "bios.h"
+#if CONF_WITH_TRUSTED_VIRTIO_RNG
+#include "virtio_rng.h"
+#endif
 #include "shells.h"
 #include "rootfs.h"
 #include "../bdos/bdosstub.h"
@@ -43,6 +46,9 @@
 #include "volumefs.h"
 #endif
 #include "ksched.h"
+#if CONF_WITH_LWIP_LOOPBACK_TEST
+#include "lwip_core.h"
+#endif
 #if CONF_WITH_PT_LOGIN
 #include "../bdos/kproc.h"
 #include "../fs/xfs.h"
@@ -655,6 +661,10 @@ static void bios_init(void)
     calibrate_delay();  /* determine values for delay() function */
                         /*  - requires interrupts to be enabled  */
 
+#if CONF_WITH_TRUSTED_VIRTIO_RNG
+    virtio_rng_init();
+#endif
+
     /* Initialize the DSP.  Since we currently use the system timer
      * in dsp_execboot(), which is called from dsp_init(), the latter
      * must be called *after* system timer interrupts are enabled.
@@ -1015,6 +1025,14 @@ static void run_auto_program(const char *path, const char *filename)
     if(!strcmp(filename,"GLBTEST.PRG")) {
         LONG pid, result;
         test_first_anchor();
+#if CONF_WITH_LWIP_LOOPBACK_TEST
+        /* Reuse the anchor image in its own synchronous launch before any
+         * of the background regression programs are admitted. */
+        lwip_core_arm();
+        result = boot_exec(PE_LOADGO, FIRST_ANCHOR_PATH, 0);
+        if (result != FIRST_ANCHOR_STATUS || !lwip_core_qualified() || ksched_active())
+            panic("lwIP: dedicated boot launch failed (%ld)", (long)result);
+#endif
         pid=boot_exec(PE_ASYNC_LOADGO, path, 0);
         if(pid<=0) panic("native global async admission failed");
         result=ksched_wait((WORD)pid,0,0);
