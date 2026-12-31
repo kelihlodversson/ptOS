@@ -84,34 +84,6 @@ static struct netif *find_port(ULONG id)
     return NULL;
 }
 
-struct netif *lwip_xif_attach(ULONG id)
-{
-    struct xif_port *free_port = NULL;
-    unsigned i;
-
-    LWIP_ASSERT_CORE_LOCKED();
-    if (!id)
-        return NULL;
-    for (i = 0; i < PTOS_XIF_MAX_INTERFACES; i++) {
-        if (ports[i].id == id) {
-            struct ptos_xif_info info;
-
-            return ptos_xif_get(id, &info) ? &ports[i].netif : NULL;
-        }
-        if (!ports[i].id && !free_port)
-            free_port = &ports[i];
-    }
-    if (!free_port)
-        return NULL;
-    free_port->id = id;
-    if (!netif_add_noaddr(&free_port->netif, free_port, port_init, ethernet_input)) {
-        memset(free_port, 0, sizeof(*free_port));
-        return NULL;
-    }
-    attached++;
-    return &free_port->netif;
-}
-
 static void sync_ports(void)
 {
     unsigned i;
@@ -132,6 +104,35 @@ static void sync_ports(void)
             netif_set_link_down(&port->netif);
         }
     }
+}
+
+struct netif *lwip_xif_attach(ULONG id)
+{
+    struct xif_port *free_port = NULL;
+    struct ptos_xif_info info;
+    unsigned i;
+
+    LWIP_ASSERT_CORE_LOCKED();
+    if (!ptos_xif_get(id, &info))
+        return NULL;
+    /* Commands can attach a replacement before the next receive pass has
+     * removed the projection of the retired interface. */
+    sync_ports();
+    for (i = 0; i < PTOS_XIF_MAX_INTERFACES; i++) {
+        if (ports[i].id == id)
+            return &ports[i].netif;
+        if (!ports[i].id && !free_port)
+            free_port = &ports[i];
+    }
+    if (!free_port)
+        return NULL;
+    free_port->id = id;
+    if (!netif_add_noaddr(&free_port->netif, free_port, port_init, ethernet_input)) {
+        memset(free_port, 0, sizeof(*free_port));
+        return NULL;
+    }
+    attached++;
+    return &free_port->netif;
 }
 
 static BOOL ipv4_host(u32_t address, u32_t mask)

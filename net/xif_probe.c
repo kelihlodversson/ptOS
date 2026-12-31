@@ -36,9 +36,11 @@ static void check_invalid_devices(void)
     CHECK(ptos_xif_id(&nif) == 0 && !if_deregister(&nif));
 }
 
+static struct netif devices[PTOS_XIF_MAX_INTERFACES];
+
 void xif_probe_registry(void)
 {
-    struct netif devices[PTOS_XIF_MAX_INTERFACES], extra = ethernet;
+    struct netif extra = ethernet;
     struct ptos_xif_info info;
     ULONG oldest, newest, after = 0;
     uintptr_t irq;
@@ -81,6 +83,21 @@ void xif_probe_registry(void)
         CHECK(if_deregister(&devices[i]) == 1);
     CHECK(!ptos_xif_next(0, &info));
     kprintf("native XIF registry and stable interface IDs: PASS\r\n");
+}
+
+ULONG xif_probe_projection_register(unsigned slot)
+{
+    struct netif *device = &devices[slot];
+
+    *device = ethernet;
+    device->unit = slot;
+    CHECK(if_register(device) == E_OK);
+    return ptos_xif_id(device);
+}
+
+void xif_probe_projection_retire(unsigned slot)
+{
+    CHECK(if_deregister(&devices[slot]) == 1);
 }
 
 static void check_buffer_copy(void)
@@ -309,12 +326,21 @@ void xif_probe_ethernet(void)
 }
 
 static struct netif adapter_device;
-static unsigned arp_replies;
+static unsigned arp_replies, dad_solicitations;
 static const UBYTE arp_peer[] = {2, 0, 0, 0, 0, 2};
 
-static void check_arp_reply(struct netif *nif, const BUF *buf, const void *destination, UWORD type)
+static void check_adapter_output(struct netif *nif, const BUF *buf, const void *destination, UWORD type)
 {
+    static const UBYTE dad_target[16] = {0x20, 1, 0x0d, 0xb8, [15] = 1};
+    static const UBYTE unspecified[16] = {0};
     const UBYTE *arp = (const UBYTE *)buf->dstart;
+
+    /* The expected DAD solicitation has an unspecified IPv6 source. */
+    if (type == PKTYPE_IPV6 && buf->dend - buf->dstart >= 64 &&
+        arp[6] == 58 && arp[7] == 255 && arp[40] == 135 &&
+        !memcmp(arp + 8, unspecified, sizeof(unspecified)) &&
+        !memcmp(arp + 48, dad_target, sizeof(dad_target)))
+        dad_solicitations++;
 
     if (type != PKTYPE_ARP || buf->dend - buf->dstart < 28 || arp[6] != 0 || arp[7] != 2)
         return;
@@ -333,7 +359,7 @@ static long _cdecl adapter_raw_output(struct netif *nif, BUF *buf)
     CHECK(!memcmp(buf->dstart + PTOS_XIF_ETH_ADDR_SIZE, nif->hwlocal.adr.bytes, PTOS_XIF_ETH_ADDR_SIZE));
     type = (UWORD)eth_remove_hdr(buf);
     CHECK(type);
-    check_arp_reply(nif, buf, buf->ethernet_header, type);
+    check_adapter_output(nif, buf, buf->ethernet_header, type);
     buf_deref(buf, BUF_NORMAL);
     return E_OK;
 }
@@ -342,7 +368,7 @@ static long _cdecl adapter_legacy_output(struct netif *nif, BUF *buf, const char
                                          short length, short type)
 {
     CHECK(length == PTOS_XIF_ETH_ADDR_SIZE && buf->ethernet_stripped);
-    check_arp_reply(nif, buf, destination, (UWORD)type);
+    check_adapter_output(nif, buf, destination, (UWORD)type);
     buf_deref(buf, BUF_NORMAL);
     return E_OK;
 }
@@ -358,7 +384,7 @@ ULONG xif_probe_adapter_register(BOOL native_output)
 
     adapter_device = ethernet;
     adapter_device.rcv.maxqlen = 8;
-    arp_replies = 0;
+    arp_replies = dad_solicitations = 0;
     if (native_output) {
         extensions.version++;
         CHECK(ptos_xif_register(&adapter_device, &extensions) == EINVAL);
@@ -391,6 +417,11 @@ void xif_probe_adapter_input(const void *frame, unsigned length, BOOL legacy)
     } else {
         CHECK(ptos_xif_input_frame(&adapter_device, buf) == E_OK);
     }
+}
+
+unsigned xif_probe_adapter_solicitations(void)
+{
+    return dad_solicitations;
 }
 
 unsigned xif_probe_adapter_replies(void)

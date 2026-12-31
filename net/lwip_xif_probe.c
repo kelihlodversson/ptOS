@@ -1,7 +1,9 @@
 /* Exercise XIF through the real wire handlers. GPL version 2 or later. */
 #include "emutos.h"
 #include "gemerror.h"
+#include "lwip/nd6.h"
 #include "lwip/netif.h"
+#include "ptos_xif_core.h"
 #include "lwip/udp.h"
 #include "string.h"
 #include "lwip_xif.h"
@@ -23,6 +25,17 @@ static const UBYTE ipv6_udp[] = {
     0x20, 1, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
     0x20, 1, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
     0xa0, 0x28, 0xa0, 0x29, 0, 12, 0xc5, 0xa4, 'X', 'I', 'F', '!',
+};
+
+/* Unsolicited neighbor advertisement from the peer already using 2001:db8::1. */
+static const UBYTE duplicate_address[] = {
+    0x33, 0x33, 0, 0, 0, 1, 2, 0, 0, 0, 0, 2, 0x86, 0xdd,
+    0x60, 0, 0, 0, 0, 32, 58, 255,
+    0x20, 1, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+    0xff, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+    136, 0, 0xf9, 0x29, 0x20, 0, 0, 0,
+    0x20, 1, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+    2, 1, 2, 0, 0, 0, 0, 2,
 };
 
 static void receive_udp(void *argument, struct udp_pcb *pcb, struct pbuf *packet,
@@ -81,6 +94,69 @@ static struct netif *configure_adapter(ULONG id)
     return netif;
 }
 
+static void check_duplicate_detection(ULONG id, BOOL legacy)
+{
+    PTOS_IP_IF_CONFIG read = {.version = PTOS_IP_IF_VERSION, .size = sizeof(read), .id = id};
+    PTOS_IP_IF_CONFIG configured, cleared;
+    unsigned i, solicitations;
+
+    CHECK(lwip_xif_configure(PTOS_IP_IF_GET, &read) == E_OK);
+    CHECK(!(read.flags & PTOS_IP_IF_IPV6_READY));
+    configured = read;
+    configured.flags &= PTOS_IP_IF_UP | PTOS_IP_IF_DEFAULT;
+    cleared = configured;
+    memset(cleared.ipv6, 0, sizeof(cleared.ipv6));
+
+    /* Drive the real ND6 timer explicitly so the fixture need not wait on a
+     * separate boot or task. The peer answers the first solicitation. */
+    nd6_tmr();
+    CHECK(xif_probe_adapter_solicitations() == 1);
+    CHECK(lwip_xif_configure(PTOS_IP_IF_GET, &read) == E_OK && !(read.flags & PTOS_IP_IF_IPV6_READY));
+    xif_probe_adapter_input(duplicate_address, sizeof(duplicate_address), legacy);
+    CHECK(!lwip_xif_run());
+    for (i = 0; i <= LWIP_IPV6_DUP_DETECT_ATTEMPTS; i++)
+        nd6_tmr();
+    CHECK(lwip_xif_configure(PTOS_IP_IF_GET, &read) == E_OK && !(read.flags & PTOS_IP_IF_IPV6_READY));
+    CHECK(!memcmp(configured.ipv6, read.ipv6, sizeof(read.ipv6)));
+    CHECK(xif_probe_adapter_solicitations() == 1);
+
+    CHECK(lwip_xif_configure(PTOS_IP_IF_SET, &cleared) == E_OK);
+    CHECK(lwip_xif_configure(PTOS_IP_IF_SET, &configured) == E_OK);
+    solicitations = xif_probe_adapter_solicitations();
+    for (i = 0; i < LWIP_IPV6_DUP_DETECT_ATTEMPTS; i++) {
+        nd6_tmr();
+        CHECK(lwip_xif_configure(PTOS_IP_IF_GET, &read) == E_OK && !(read.flags & PTOS_IP_IF_IPV6_READY));
+    }
+    nd6_tmr();
+    CHECK(xif_probe_adapter_solicitations() == solicitations + LWIP_IPV6_DUP_DETECT_ATTEMPTS);
+    CHECK(lwip_xif_configure(PTOS_IP_IF_GET, &read) == E_OK && (read.flags & PTOS_IP_IF_IPV6_READY));
+}
+
+static void check_replaced_projection(void)
+{
+    PTOS_IP_IF_CONFIG request = {
+        .version = PTOS_IP_IF_VERSION, .size = sizeof(request), .flags = PTOS_IP_IF_UP,
+    };
+    ULONG retired;
+    unsigned i;
+
+    retired = xif_probe_projection_register(0);
+    CHECK(lwip_xif_attach(retired));
+    for (i = 1; i < PTOS_XIF_MAX_INTERFACES; i++)
+        CHECK(lwip_xif_attach(xif_probe_projection_register(i)));
+    xif_probe_projection_retire(0);
+    request.id = xif_probe_projection_register(0);
+    CHECK(request.id > retired);
+    /* Submit SET before the receive worker would normally reclaim stale slots. */
+    CHECK(lwip_xif_configure(PTOS_IP_IF_SET, &request) == E_OK);
+    CHECK(lwip_xif_configure(PTOS_IP_IF_GET, &request) == E_OK && request.flags == PTOS_IP_IF_UP);
+    request.id = retired;
+    CHECK(lwip_xif_configure(PTOS_IP_IF_GET, &request) == EUNDEV);
+    for (i = 0; i < PTOS_XIF_MAX_INTERFACES; i++)
+        xif_probe_projection_retire(i);
+    CHECK(!lwip_xif_run());
+}
+
 static void check_adapter(BOOL native_output)
 {
     ULONG id = xif_probe_adapter_register(native_output);
@@ -90,9 +166,7 @@ static void check_adapter(BOOL native_output)
     unsigned received = 0;
     u8_t index = netif_get_index(netif);
 
-    /* This packet fixture has a known unique static address. The control path
-     * leaves new addresses tentative until normal duplicate detection runs. */
-    netif_ip6_addr_set_state(netif, 1, IP6_ADDR_PREFERRED);
+    check_duplicate_detection(id, !native_output);
     socket = udp_new_ip_type(IPADDR_TYPE_V6);
     CHECK(socket && udp_bind(socket, IP6_ADDR_ANY, XIF_TEST_UDP_PORT) == ERR_OK);
     udp_bind_netif(socket, netif);
@@ -115,6 +189,7 @@ void lwip_xif_probe(void)
 {
     check_adapter(TRUE);
     check_adapter(FALSE);
+    check_replaced_projection();
     xif_probe_config_device();
     kprintf("native XIF IPv4 and IPv6 interface configuration: PASS\r\n");
     kprintf("native XIF lwIP Ethernet ARP and IPv6 UDP: PASS\r\n");
