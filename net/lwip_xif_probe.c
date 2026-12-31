@@ -1,8 +1,11 @@
 /* Exercise XIF through the real wire handlers. GPL version 2 or later. */
 #include "emutos.h"
 #include "gemerror.h"
+#include "lwip_core.h"
 #include "lwip/nd6.h"
 #include "lwip/netif.h"
+#include "lwip/stats.h"
+#include "lwip/tcp.h"
 #include "ptos_xif_core.h"
 #include "lwip/udp.h"
 #include "string.h"
@@ -11,6 +14,7 @@
 
 #define CHECK(expr) LWIP_ASSERT("XIF lwIP fixture: " #expr, (expr))
 #define XIF_TEST_UDP_PORT 41001
+#define XIF_TEST_TCP_PORT 41002
 
 static const UBYTE arp_request[] = {
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 2, 0, 0, 0, 0, 2, 0x08, 0x06,
@@ -25,6 +29,18 @@ static const UBYTE ipv6_udp[] = {
     0x20, 1, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
     0x20, 1, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
     0xa0, 0x28, 0xa0, 0x29, 0, 12, 0xc5, 0xa4, 'X', 'I', 'F', '!',
+};
+
+/* Valid TCP SYN from the same Ethernet peer to a wildcard port. */
+static const UBYTE ipv6_syn[] = {
+    0x02, 0x00, 0x00, 0x00, 0x00, 0x01, 0x02, 0x00, 0x00, 0x00,
+    0x00, 0x02, 0x86, 0xdd, 0x60, 0x00, 0x00, 0x00, 0x00, 0x14,
+    0x06, 0x40, 0x20, 0x01, 0x0d, 0xb8, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x20, 0x01,
+    0x0d, 0xb8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x01, 0xa0, 0x28, 0xa0, 0x2a, 0x10, 0x20,
+    0x30, 0x40, 0x00, 0x00, 0x00, 0x00, 0x50, 0x02, 0x10, 0x00,
+    0xc3, 0xba, 0x00, 0x00,
 };
 
 /* Unsolicited neighbor advertisement from the peer already using 2001:db8::1. */
@@ -157,6 +173,28 @@ static void check_replaced_projection(void)
     CHECK(!lwip_xif_run());
 }
 
+static void check_tcp_isolation(BOOL legacy)
+{
+    unsigned used = MEMP_STATS_GET(used, MEMP_TCP_PCB);
+    STAT_COUNTER received = lwip_stats.tcp.recv;
+    STAT_COUNTER checksum_errors = lwip_stats.tcp.chkerr;
+    STAT_COUNTER length_errors = lwip_stats.tcp.lenerr;
+    struct tcp_pcb *pcb, *listener;
+
+    pcb = tcp_new_ip_type(IPADDR_TYPE_V6);
+    CHECK(pcb);
+    tcp_bind_netif(pcb, lwip_test_loopback());
+    CHECK(tcp_bind(pcb, IP6_ADDR_ANY, XIF_TEST_TCP_PORT) == ERR_OK);
+    listener = tcp_listen(pcb);
+    CHECK(listener);
+    xif_probe_adapter_input(ipv6_syn, sizeof(ipv6_syn), legacy);
+    CHECK(!lwip_xif_run());
+    CHECK(lwip_stats.tcp.recv == received + 1 &&
+          lwip_stats.tcp.chkerr == checksum_errors && lwip_stats.tcp.lenerr == length_errors);
+    CHECK(MEMP_STATS_GET(used, MEMP_TCP_PCB) == used);
+    CHECK(tcp_close(listener) == ERR_OK);
+}
+
 static void check_adapter(BOOL native_output)
 {
     ULONG id = xif_probe_adapter_register(native_output);
@@ -169,8 +207,12 @@ static void check_adapter(BOOL native_output)
     check_duplicate_detection(id, !native_output);
     socket = udp_new_ip_type(IPADDR_TYPE_V6);
     CHECK(socket && udp_bind(socket, IP6_ADDR_ANY, XIF_TEST_UDP_PORT) == ERR_OK);
-    udp_bind_netif(socket, netif);
     udp_recv(socket, receive_udp, &received);
+    udp_bind_netif(socket, lwip_test_loopback());
+    xif_probe_adapter_input(ipv6_udp, sizeof(ipv6_udp), !native_output);
+    CHECK(!lwip_xif_run() && !received);
+    udp_bind_netif(socket, netif);
+    check_tcp_isolation(!native_output);
     xif_probe_adapter_input(arp_request, sizeof(arp_request), !native_output);
     xif_probe_adapter_input(ipv6_udp, sizeof(ipv6_udp), !native_output);
     CHECK(!lwip_xif_run() && received == 1 && xif_probe_adapter_replies() == 1);
@@ -193,4 +235,5 @@ void lwip_xif_probe(void)
     xif_probe_config_device();
     kprintf("native XIF IPv4 and IPv6 interface configuration: PASS\r\n");
     kprintf("native XIF lwIP Ethernet ARP and IPv6 UDP: PASS\r\n");
+    kprintf("native lwIP wildcard ingress isolation: PASS\r\n");
 }

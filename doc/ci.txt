@@ -91,9 +91,10 @@ and global scheduler qualification still run. The main x86 suite
 continues to require the PCI discovery, configuration-window and DMA
 receipts. The native loopback profile also checks TCP ISN tuple encoding,
 monotonic order, port reservations, draw-budget exhaustion and staged
-bind rollback. The main entropy-equipped boot must use the trusted
-path. The matching device-free boot must qualify isolated loopback
-with the generator unseeded.
+bind rollback. An IPv6 SYN and UDP datagram also verify wildcard
+loopback ingress isolation. The main entropy-equipped boot must use
+the trusted path. The matching device-free boot must qualify the
+same isolation with the generator unseeded.
 The main regression boot on all three native QEMU lanes connects two
 virtio-net devices through a private QEMU hub. The XIF receipt requires
 unicast Ethernet, IPv6 multicast, TX queue backpressure and device restart

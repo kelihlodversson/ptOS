@@ -823,6 +823,11 @@ if grep -q '^#define CONF_WITH_LWIP_LOOPBACK_TEST 1' "$top/obj/autoconf.h"; then
     else
         record 'native kernel randomness primitives' FAIL 'configured known-answer probe did not pass'
     fi
+    if grep -aqF 'native lwIP wildcard ingress isolation: PASS' "$suite_log"; then
+        record 'native lwIP wildcard ingress isolation' PASS
+    else
+        record 'native lwIP wildcard ingress isolation' FAIL 'the XIF frames were not isolated from loopback sockets'
+    fi
     if grep -aqF 'native lwIP transport randomness policy: PASS' "$suite_log"; then
         record 'native lwIP transport randomness' PASS
     else
@@ -1356,7 +1361,8 @@ if [ "$virtio_entropy" = true ]; then
     fi
     if grep -aqF 'virtio-rng: no usable device' "$work/coldboot.log" &&
        { ! grep -qx '#define CONF_WITH_LWIP_LOOPBACK_TEST 1' "$top/obj/autoconf.h" ||
-         grep -aqF 'native lwIP transport randomness policy: PASS' "$work/coldboot.log"; } &&
+         { grep -aqF 'native lwIP transport randomness policy: PASS' "$work/coldboot.log" &&
+           grep -aqF 'native lwIP wildcard ingress isolation: PASS' "$work/coldboot.log"; }; } &&
        ! grep -aqE 'virtio-rng: CSPRNG ready|native lwIP trusted transport randomness' "$work/coldboot.log"; then
         record "native virtio entropy absent device" PASS
     else
