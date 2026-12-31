@@ -139,7 +139,9 @@ static int find_peer_interface(long fd, PTOS_IP_IF_CONFIG *nic)
     while (Fcntl(fd, (long)nic, PTOS_IP_IF_NEXT) == 0) {
         PTOS_MINT_IFREQ request = {0};
 
-        snprintf(request.name, sizeof(request.name), "%s%d", nic->name, nic->unit);
+        if (strcmp(nic->name, "vnet"))
+            continue;
+        snprintf(request.name, sizeof(request.name), "vnet%d", nic->unit);
         if (Fcntl(fd, (long)&request, GEMDOS_SIOCGIFHWADDR) == 0 &&
             request.value.link.family == PTOS_MINT_AF_LINK &&
             request.value.link.length == sizeof(peer_mac) &&
