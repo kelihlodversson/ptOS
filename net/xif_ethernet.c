@@ -91,6 +91,7 @@ LONG ptos_xif_input_frame(struct netif *nif, BUF *buf)
         return EINVAL;
     length = frame_payload_length(buf);
     if (length < 0) {
+        xif_input_error(nif);
         buf_deref(buf, BUF_ATOMIC);
         return length;
     }
@@ -105,6 +106,7 @@ LONG ptos_xif_send_frame(ULONG id, BUF *buf)
         return EINVAL;
     length = frame_payload_length(buf);
     if (length < 0) {
+        xif_output_error(id);
         buf_deref(buf, BUF_NORMAL);
         return length;
     }
@@ -123,15 +125,18 @@ short _cdecl if_input(struct netif *nif, BUF *buf, long delay, short type)
     length = packet_length(buf);
     if (!buf->ethernet_stripped || (UWORD)type < ETHER_TYPE_MIN ||
         ether_type(buf->ethernet_header) != (UWORD)type || length < 0) {
+        xif_input_error(nif);
         buf_deref(buf, BUF_ATOMIC);
         return EINVAL;
     }
     if (length > PTOS_XIF_ETH_MTU_MAX) {
+        xif_input_error(nif);
         buf_deref(buf, BUF_ATOMIC);
         return EMSGSIZE;
     }
     frame = buf_reserve(buf, PTOS_XIF_ETH_HEADER_SIZE, BUF_RESERVE_START);
     if (!frame) {
+        xif_input_error(nif);
         buf_deref(buf, BUF_ATOMIC);
         return ENSMEM;
     }

@@ -21,6 +21,10 @@ static BOOL interface_spec(UWORD command, XFS_IOCTL_SPEC *spec)
         spec->kind = XFS_IOCTL_INOUT;
         spec->size = sizeof(PTOS_IP_IF_CONFIG);
         return TRUE;
+    case PTOS_IP_IF_STATS:
+        spec->kind = XFS_IOCTL_INOUT;
+        spec->size = sizeof(PTOS_IP_IF_STATS_REQUEST);
+        return TRUE;
     case GEMDOS_SIOCSIFFLAGS:
     case GEMDOS_SIOCSIFADDR:
     case GEMDOS_SIOCSIFNETMASK:
@@ -32,6 +36,7 @@ static BOOL interface_spec(UWORD command, XFS_IOCTL_SPEC *spec)
     case GEMDOS_SIOCGIFBRDADDR:
     case GEMDOS_SIOCGIFNETMASK:
     case GEMDOS_SIOCGIFMTU:
+    case GEMDOS_SIOCGIFSTATS:
     case GEMDOS_SIOCGIFHWADDR:
         spec->kind = XFS_IOCTL_INOUT;
         spec->size = sizeof(PTOS_MINT_IFREQ);
@@ -140,6 +145,14 @@ static LONG write_legacy_config(UWORD command, const PTOS_MINT_IFREQ *interface,
     return lwip_xif_configure(PTOS_IP_IF_SET, config);
 }
 
+static PTOS_IF_COUNTERS counters_from_interface(const struct ptos_xif_info *info)
+{
+    return (PTOS_IF_COUNTERS){
+        .in_packets = info->in_packets, .in_errors = info->in_errors,
+        .out_packets = info->out_packets, .out_errors = info->out_errors,
+    };
+}
+
 static LONG read_legacy_config(UWORD command, PTOS_MINT_IFREQ *interface, const PTOS_IP_IF_CONFIG *config,
                                const struct ptos_xif_info *info)
 {
@@ -158,6 +171,9 @@ static LONG read_legacy_config(UWORD command, PTOS_MINT_IFREQ *interface, const 
         return E_OK;
     case GEMDOS_SIOCGIFMTU:
         interface->value.mtu = info->mtu;
+        return E_OK;
+    case GEMDOS_SIOCGIFSTATS:
+        interface->value.statistics = counters_from_interface(info);
         return E_OK;
     case GEMDOS_SIOCGIFHWADDR:
         interface->value.link.family = PTOS_MINT_AF_LINK;
@@ -197,6 +213,16 @@ static LONG interface_command(const LWIP_COMMAND_ARGS *args)
     struct ptos_xif_info info = {0};
     LONG error;
 
+    if (request->command == PTOS_IP_IF_STATS) {
+        PTOS_IP_IF_STATS_REQUEST *stats = request->value;
+
+        if (stats->version != PTOS_IP_IF_VERSION || stats->size != sizeof(*stats))
+            return EINVAL;
+        if (!ptos_xif_get(stats->id, &info))
+            return EUNDEV;
+        stats->counters = counters_from_interface(&info);
+        return E_OK;
+    }
     if (!request->legacy)
         return lwip_xif_configure(request->command, request->value);
     error = find_legacy_interface(interface, &info);

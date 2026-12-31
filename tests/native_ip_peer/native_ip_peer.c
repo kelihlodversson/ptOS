@@ -213,6 +213,8 @@ void test_native_ip_peer(void)
         .ipv4 = {198, 51, 100, 15}, .mask = {255, 255, 255, 0},
         .ipv6 = {0x20, 1, 0x0d, 0xb8, [5] = 1, [15] = 15},
     };
+    PTOS_IP_IF_STATS_REQUEST stats = {.version = PTOS_IP_IF_VERSION, .size = sizeof(stats)};
+    PTOS_IF_COUNTERS before;
     unsigned char ports[9];
     long count = load_ports(ports);
     unsigned i;
@@ -238,6 +240,12 @@ void test_native_ip_peer(void)
         goto done;
     }
     config.id = nic.id;
+    stats.id = nic.id;
+    if (Fcntl(control, (long)&stats, PTOS_IP_IF_STATS) != 0) {
+        ptest_fail("unable to read the Linux peer interface counters");
+        goto done;
+    }
+    before = stats.counters;
     if (Fcntl(control, (long)&config, PTOS_IP_IF_SET) != 0) {
         ptest_fail("unable to configure the Linux peer's interface");
         goto done;
@@ -275,6 +283,12 @@ void test_native_ip_peer(void)
             ptest_pass();
         }
 #endif
+        ptest_begin("external XIF traffic counters");
+        ptest_assert_msg(Fcntl(control, (long)&stats, PTOS_IP_IF_STATS) == 0 &&
+                         stats.counters.in_packets != before.in_packets &&
+                         stats.counters.out_packets != before.out_packets,
+                         "peer traffic must update both interface directions");
+        ptest_pass();
     }
 
     ptest_begin("external IP peer cleanup");

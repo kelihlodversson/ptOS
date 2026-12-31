@@ -7,6 +7,7 @@
 #define PTOS_IP_IF_GET  0x4950
 #define PTOS_IP_IF_SET  0x4951
 #define PTOS_IP_IF_NEXT 0x4952
+#define PTOS_IP_IF_STATS 0x4953
 #define PTOS_IP_IF_VERSION 1
 
 #define PTOS_IP_IF_UP       0x01U
@@ -31,6 +32,21 @@ _Static_assert(sizeof(PTOS_IP_IF_CONFIG) == 76, "IP interface control ABI size")
 _Static_assert(offsetof(PTOS_IP_IF_CONFIG, ipv4) == 32, "IP interface IPv4 offset");
 _Static_assert(offsetof(PTOS_IP_IF_CONFIG, ipv6) == 44, "IP interface IPv6 offset");
 
+/* Shared XIF software counters. The classic and native views use the
+ * same counter widths and order. Hardware collisions are not reported. */
+typedef struct {
+    ULONG in_packets, in_errors, out_packets, out_errors, collisions;
+} PTOS_IF_COUNTERS;
+
+typedef struct {
+    UWORD version, size;
+    ULONG id;
+    PTOS_IF_COUNTERS counters;
+} PTOS_IP_IF_STATS_REQUEST;
+
+_Static_assert(sizeof(PTOS_IP_IF_STATS_REQUEST) == 28, "IP interface statistics ABI size");
+_Static_assert(offsetof(PTOS_IP_IF_STATS_REQUEST, counters) == 8, "IP interface statistics offset");
+
 /* FreeMiNT sys/mint/sockio.h and sys/sockets/inet4/if.h. */
 #define GEMDOS_SIOCGIFFLAGS   0x530d
 #define GEMDOS_SIOCSIFFLAGS   0x530e
@@ -40,6 +56,7 @@ _Static_assert(offsetof(PTOS_IP_IF_CONFIG, ipv6) == 44, "IP interface IPv6 offse
 #define GEMDOS_SIOCGIFNETMASK 0x5315
 #define GEMDOS_SIOCSIFNETMASK 0x5316
 #define GEMDOS_SIOCGIFMTU     0x531b
+#define GEMDOS_SIOCGIFSTATS   0x531d
 #define GEMDOS_SIOCGIFHWADDR  0x5332
 
 #define PTOS_MINT_IFF_UP        0x0001U
@@ -57,7 +74,7 @@ typedef struct {
         } link;
         UWORD flags;
         LONG mtu;
-        ULONG statistics[5]; /* The largest member determines the wire size. */
+        PTOS_IF_COUNTERS statistics;
     } value;
 } PTOS_MINT_IFREQ;
 

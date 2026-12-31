@@ -191,6 +191,14 @@ exact active ID. Both return the device name, unit, MTU and link state
 from XIF. EUNDEV means the ID is absent or enumeration is exhausted.
 A retired ID cannot be used to configure its replacement.
 
+Fcntl PTOS_IP_IF_STATS (0x4953) reads a 28-byte version-one statistics
+snapshot by XIF ID. The counters are unsigned native-order LONGs and
+wrap naturally. The ingress packet count records frames accepted into
+the XIF queue, and the egress count records successful driver callbacks.
+Their error counts cover frames rejected by XIF admission or by the
+output callback. The collision field is zero. A newly registered ID
+starts with a fresh snapshot. Like GET and NEXT, this query is read-only.
+
 SET requires a live calling PROCESS with an effective UID of zero. It
 uses the UP and DEFAULT flags. Administrative state and physical carrier
 are independent. The worker validates the entire configuration before
@@ -226,7 +234,9 @@ use network order.
 
 SIOCGIFADDR, SIOCGIFNETMASK and SIOCGIFBRDADDR return the configured IPv4
 address, mask and derived broadcast address. They take an AF_INET request.
-SIOCGIFMTU and SIOCGIFHWADDR use the XIF registry. SIOCGIFFLAGS reports
+SIOCGIFMTU, SIOCGIFSTATS and SIOCGIFHWADDR use the XIF registry.
+SIOCGIFSTATS returns the same five LONG counters in the legacy ifreq.
+SIOCGIFFLAGS reports
 administrative UP, physical carrier as RUNNING and Ethernet broadcast
 capability. SIOCSIFFLAGS changes UP. Settings for ARP, debugging and link
 modes use separate driver and protocol policy.

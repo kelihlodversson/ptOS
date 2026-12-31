@@ -147,7 +147,11 @@ conversions. It verifies the public name/ID round trip for the peer
 interface. UDP receives use nested iovecs and request ancillary data,
 requiring an empty control result. On ARM and m68k the existing shared
 ELF profiles also run the same exchanges in a dynamically linked client
-in the same boot. The eager x32 profile uses static libc.
+in the same boot. The eager x32 profile uses static libc. The primary
+external exchanges require the XIF packet counters to advance in both
+directions. The XIF and interface-control fixtures also assert admission
+errors, counter reset on re-registration and matching legacy and native
+statistics layouts.
 Production socket cases also cover IPv6 link-local scopes, correct scope
 reporting on TCP accept, getpeername and UDP recvfrom, and rejection of
 unavailable interface IDs and crossing between link-local zones.

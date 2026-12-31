@@ -673,7 +673,7 @@ finish_cuis_input() {
 
 finish_ip_peer() {
     [ -n "$ip_peer_pid" ] || return 0
-    set -- 'IPv4 TCP' 'IPv4 UDP' 'IPv6 TCP' 'IPv6 UDP'
+    set -- 'IPv4 TCP' 'IPv4 UDP' 'IPv6 TCP' 'IPv6 UDP' 'XIF traffic counters'
     if grep -qx '#define CONF_WITH_ELF_SHARED 1' "$top/obj/autoconf.h"; then
         set -- "$@" 'shared libc IPv4 and IPv6'
     fi
