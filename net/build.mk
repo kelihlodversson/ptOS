@@ -14,3 +14,7 @@ obj-y += lwip_core.o lwip_commands.o lwip_probe.o lwip_udp.o lwip_tcp.o \
 ifneq ($(filter y,$(CONF_WITH_VIRTIO) $(CONF_WITH_PCI_PC)),)
 obj-y += virtio_net.o virtio_net_probe.o
 endif
+
+ifeq ($(CONF_WITH_PCI_PC),y)
+obj-y += xif_rtl8139.o xif_rtl8139_probe.o
+endif

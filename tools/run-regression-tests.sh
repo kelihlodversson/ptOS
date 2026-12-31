@@ -442,7 +442,9 @@ c.save(sys.argv[1])' "$disk/GEMSYS/FONTS/LIBSANS.TTC" \
             if [ "$label" = suite ]; then
                 set -- "$@" -netdev hubport,id=xif0,hubid=1 -netdev hubport,id=xif1,hubid=1 \
                     -device virtio-net-pci,disable-legacy=on,netdev=xif0,mac=52:54:00:12:22:01,bus=pci.0,addr=09,romfile=,host_mtu=1400 \
-                    -device virtio-net-pci,disable-legacy=on,netdev=xif1,mac=52:54:00:12:22:02,bus=pci.0,addr=0a,romfile=
+                    -device virtio-net-pci,disable-legacy=on,netdev=xif1,mac=52:54:00:12:22:02,bus=pci.0,addr=0a,romfile= \
+                    -netdev hubport,id=xif2,hubid=1 \
+                    -device rtl8139,netdev=xif2,mac=52:54:00:12:19:03,bus=pci.0,addr=0b,romfile=
             fi
         fi
         if [ -n "${QEMU_DATA_DIR:-}" ]; then
@@ -756,6 +758,11 @@ if grep -q '^#define CONF_WITH_LWIP_LOOPBACK_TEST 1' "$top/obj/autoconf.h"; then
             record 'native virtio PCI discovery' PASS
         else
             record 'native virtio PCI discovery' FAIL 'configured PCI discovery and queue probe did not pass'
+        fi
+        if grep -aqF 'native XIF FreeMiNT RTL8139 PCI Ethernet: PASS' "$suite_log"; then
+            record 'native XIF FreeMiNT RTL8139' PASS
+        else
+            record 'native XIF FreeMiNT RTL8139' FAIL 'configured RTL8139 Ethernet exchange did not pass'
         fi
     fi
     if grep -qx '#define CONF_WITH_VIRTIO 1' "$top/obj/autoconf.h"; then

@@ -20,6 +20,9 @@
 #include "virtio_net.h"
 #include "virtio_probe.h"
 #endif
+#if CONF_WITH_PCI_PC
+#include "xif_rtl8139.h"
+#endif
 
 #define LOOP_QUEUE_LIMIT 8
 #define LOOP_BATCH_LIMIT 4
@@ -210,6 +213,9 @@ BOOL lwip_core_run(BOOL after_idle)
         lwip_xif_probe();
 #if CONF_WITH_VIRTIO || CONF_WITH_PCI_PC
         virtio_net_probe();
+#endif
+#if CONF_WITH_PCI_PC
+        xif_rtl8139_probe();
 #endif
         LWIP_ASSERT("loopback released packet storage", !lwip_stats.mem.used &&
                     !MEMP_STATS_GET(used, MEMP_PBUF_POOL));

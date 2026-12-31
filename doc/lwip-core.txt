@@ -154,6 +154,31 @@ The existing ARM, m68k and x32 boots verify both accepted destinations,
 nonmatching unicast, queue saturation and FIFO order, buffer ownership,
 and a new XIF ID after restart. The fixture runs without link hardware.
 
+FreeMiNT RTL8139 source port
+---------------------------
+
+The x86 qualification kernel adapts the FreeMiNT RTL8139 driver at
+07d4a591183a3a4485d3e36693c740e9d22d62e7 to native XIF. The port retains
+its four transmit slots, transmit padding and 32 KiB receive ring with
+spill storage. The PC backend reads the firmware-assigned I/O BAR and
+validates that each DMA buffer is contiguous and addressable below 4 GiB.
+Receive passes complete frames without the hardware FCS to XIF.
+
+The scheduler root services the card using bounded polling with PCI INTx
+and device interrupts disabled. The native port uses the chip's physical,
+broadcast and multicast receive filters. IPv4 address and ARP decisions
+belong to the protocol worker. On stop the driver takes the interface
+offline, disables bus mastering and verifies reset before releasing its
+registration and restoring the firmware PCI command. A reset failure
+keeps the static DMA storage reserved and prevents reopening the port.
+
+The existing x86 main boot connects QEMU's RTL8139 to a virtio-net peer
+through the private Ethernet hub. The test crosses the receive-ring
+boundary, exchanges unicast and multicast, verifies zero padding in a reused
+transmit slot and exchanges traffic after a reset and reopen. The
+receive-record fixture also drops a bounded oversized frame and delivers the next valid frame. The Atari CTPCI glue and the
+physical card are outside this PC qualification.
+
 IP interface configuration
 --------------------------
 
