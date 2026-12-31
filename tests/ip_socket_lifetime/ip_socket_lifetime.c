@@ -1,0 +1,262 @@
+/* IP socket descriptor lifetime across process transitions. GPL version 2 or later. */
+#include "test.h"
+#include "../launch.h"
+#include <errno.h>
+#include <mint/mintbind.h>
+#include <mint/poll.h>
+#include <stdio.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#include "../../include/mintsignal.h"
+#include "../../include/socket_abi.h"
+
+#define KEEP_FD 0x8000L
+#define EXEC_FD 0x8001L
+#define FORK_FD 0x8002L
+#define WAIT_MS 5000
+#define CHECK(expr) ptest_assert_msg((expr), #expr)
+
+typedef union {
+    struct sockaddr generic;
+    PTOS_SOCKADDR_IN ipv4;
+    PTOS_SOCKADDR_IN6 ipv6;
+} LOOPBACK;
+
+void test_ip_socket_lifetime(void);
+void ip_socket_lifetime_run(void);
+int ip_socket_lifetime_exec(int type);
+
+static int wait_read(long fd)
+{
+    POLLFD event = {.fd = fd, .events = POLLIN};
+
+    return Fpoll_time64(&event, 1, WAIT_MS) == 1 && (event.revents & POLLIN);
+}
+
+static long wait_child(long child, unsigned timeout_ms)
+{
+    unsigned attempt;
+    long result;
+
+    if (child <= 0)
+        return child;
+    for (attempt = 0; attempt < timeout_ms / 50; attempt++) {
+        result = Pwaitpid(child, 1, 0);
+        if (result)
+            return result;
+        Fpoll_time64(NULL, 0, 50);
+    }
+    Pkill(child, MINT_SIGKILL);
+    Pwaitpid(child, 0, 0);
+    return -ETIMEDOUT;
+}
+
+static int receive_byte(long fd, char expected)
+{
+    char value;
+
+    return wait_read(fd) && recv(fd, &value, 1, MSG_DONTWAIT) == 1 && value == expected;
+}
+
+int ip_socket_lifetime_exec(int type)
+{
+    LONG socket_type;
+    socklen_t length = sizeof(socket_type);
+    long flags;
+    char value;
+
+    if (Fcntl(EXEC_FD, 0, F_GETFD) != -EBADF || Fcntl(FORK_FD, 0, F_GETFD) != -EBADF ||
+        Fcntl(KEEP_FD, 0, F_GETFD) != 0)
+        return 1;
+    flags = Fcntl(KEEP_FD, 0, F_GETFL);
+    if (flags < 0 || (flags & O_NONBLOCK))
+        return 2;
+    if (getsockopt(KEEP_FD, SOL_SOCKET, SO_TYPE, &socket_type, &length) ||
+        length != sizeof(socket_type) || socket_type != type)
+        return 3;
+    if (recv(KEEP_FD, &value, 1, MSG_DONTWAIT) != 1 || value != 'I')
+        return 4;
+    if (send(KEEP_FD, "E", 1, MSG_NOSIGNAL | MSG_DONTWAIT) != 1)
+        return 5;
+    return close(KEEP_FD) != 0 ? 6 : 0;
+}
+
+static int connect_pair(unsigned family, int type, long *peer, long *endpoint)
+{
+    LOOPBACK address = {.ipv4 = {.family = AF_INET, .address = {127, 0, 0, 1}}};
+    socklen_t size = sizeof(address.ipv4);
+    socklen_t length;
+    long bound, rc;
+    int result = 0;
+
+    if (family == PTOS_AF_INET6) {
+        address = (LOOPBACK){.ipv6 = {.family = PTOS_AF_INET6, .address = {[15] = 1}}};
+        size = sizeof(address.ipv6);
+    }
+    bound = socket(family, type, 0);
+    *peer = socket(family, type, 0);
+    if (bound < 0 || *peer < 0)
+        goto done;
+    length = size;
+    if (bind(bound, &address.generic, size) || getsockname(bound, &address.generic, &length) ||
+        length != size)
+        goto done;
+    if (type == SOCK_STREAM && listen(bound, 1))
+        goto done;
+    if (Fcntl(*peer, O_NONBLOCK, F_SETFL))
+        goto done;
+    rc = connect(*peer, &address.generic, size);
+    if (rc && (type != SOCK_STREAM || errno != EINPROGRESS))
+        goto done;
+
+    if (type == SOCK_STREAM) {
+        if (!wait_read(bound))
+            goto done;
+        *endpoint = accept(bound, NULL, NULL);
+        result = *endpoint >= 0;
+    } else {
+        length = size;
+        if (!getsockname(*peer, &address.generic, &length) && length == size &&
+            !connect(bound, &address.generic, size)) {
+            *endpoint = bound;
+            bound = -1;
+            result = 1;
+        }
+    }
+done:
+    if (bound >= 0)
+        close(bound);
+    return result;
+}
+
+static void descriptor_lifetime(unsigned family, int type)
+{
+    const char *role = type == SOCK_STREAM ? "--ip-exec-tcp" : "--ip-exec-udp";
+    long peer = -1, original = -1, duplicate = -1, replacement = -1, child, status, flags;
+    POLLFD empty = {.fd = KEEP_FD, .events = POLLIN};
+    LOOPBACK address;
+    socklen_t length;
+
+    if (!connect_pair(family, type, &peer, &original)) {
+        ptest_assert_msg(0, "could not connect a loopback socket pair");
+        goto done;
+    }
+    flags = Fcntl(original, 0, F_GETFD);
+    CHECK(flags >= 0 && (flags & FD_CLOEXEC));
+    duplicate = Fdup(original);
+    CHECK(duplicate >= 0);
+    if (duplicate < 0)
+        goto done;
+    if (Fforce(KEEP_FD, duplicate) || Fforce(EXEC_FD, duplicate) || Fforce(FORK_FD, duplicate)) {
+        ptest_assert_msg(0, "could not duplicate the socket into the native descriptor range");
+        goto done;
+    }
+    CHECK(Fcntl(KEEP_FD, 0, F_SETFD) == 0);
+    CHECK(Fcntl(EXEC_FD, FD_CLOEXEC, F_SETFD) == 0);
+    CHECK(Fcntl(FORK_FD, FD_CLOFORK, F_SETFD) == 0);
+    CHECK(Fcntl(duplicate, O_NONBLOCK, F_SETFL) == 0);
+    flags = Fcntl(KEEP_FD, 0, F_GETFL);
+    CHECK(flags >= 0 && (flags & O_NONBLOCK));
+    CHECK(close(duplicate) == 0);
+    duplicate = -1;
+    CHECK(close(original) == 0);
+    original = -1;
+
+    CHECK(send(peer, "I", 1, MSG_NOSIGNAL | MSG_DONTWAIT) == 1);
+    CHECK(wait_read(KEEP_FD));
+    child = Pfork();
+    if (child == 0) {
+        if (Fcntl(FORK_FD, 0, F_GETFD) != -EBADF ||
+            Fcntl(EXEC_FD, 0, F_GETFD) != FD_CLOEXEC || Fcntl(KEEP_FD, 0, F_GETFD) != 0)
+            Pterm(10);
+        if (Fcntl(EXEC_FD, 0, F_SETFL))
+            Pterm(11);
+        test_launch(200, "C:\\RUNTESTS.TOS", role);
+        Pterm(12);
+    }
+    status = wait_child(child, WAIT_MS);
+    if (child <= 0 || status != (child << 16)) {
+        static const char *const errors[] = {
+            "socket worker failed to exit cleanly",
+            "close-on-fork or close-on-exec binding survived exec",
+            "shared socket status changed across exec",
+            "inherited descriptor did not retain its socket type",
+            "the new image could not receive the queued payload",
+            "the new image could not send through the inherited socket",
+            "the new image could not close the inherited socket",
+        };
+        unsigned code = status > 0 ? status & 0xffffL : 0;
+
+        ptest_assert_msg(0, code < sizeof(errors) / sizeof(errors[0]) ? errors[code] :
+                        "fork or exec did not preserve the expected IP socket bindings");
+        goto done;
+    }
+
+    CHECK(Fcntl(FORK_FD, 0, F_GETFD) == FD_CLOFORK);
+    CHECK(Fcntl(EXEC_FD, 0, F_GETFD) == FD_CLOEXEC);
+    flags = Fcntl(KEEP_FD, 0, F_GETFL);
+    CHECK(flags >= 0 && !(flags & O_NONBLOCK));
+    CHECK(receive_byte(peer, 'E'));
+    CHECK(send(peer, "B", 1, MSG_NOSIGNAL | MSG_DONTWAIT) == 1);
+    CHECK(receive_byte(KEEP_FD, 'B'));
+    CHECK(send(peer, "R", 1, MSG_NOSIGNAL | MSG_DONTWAIT) == 1);
+    CHECK(wait_read(KEEP_FD));
+
+    CHECK(close(KEEP_FD) == 0);
+    CHECK(close(EXEC_FD) == 0);
+    CHECK(close(FORK_FD) == 0);
+    replacement = socket(family, type, 0);
+    CHECK(replacement >= 0);
+    if (replacement >= 0) {
+        CHECK(Fforce(KEEP_FD, replacement) == 0);
+        flags = Fcntl(KEEP_FD, 0, F_GETFL);
+        CHECK(flags >= 0 && !(flags & O_NONBLOCK));
+        length = sizeof(address);
+        CHECK(getpeername(KEEP_FD, &address.generic, &length) == -1 && errno == ENOTCONN);
+        CHECK(Fpoll_time64(&empty, 1, 0) == 0);
+    }
+done:
+    close(KEEP_FD);
+    close(EXEC_FD);
+    close(FORK_FD);
+    if (replacement >= 0)
+        close(replacement);
+    if (duplicate >= 0)
+        close(duplicate);
+    if (original >= 0)
+        close(original);
+    if (peer >= 0)
+        close(peer);
+}
+
+void ip_socket_lifetime_run(void)
+{
+    ptest_begin("IPv4 UDP descriptor lifetime across fork and exec");
+    descriptor_lifetime(AF_INET, SOCK_DGRAM);
+    ptest_pass();
+
+    ptest_begin("IPv6 UDP descriptor lifetime across fork and exec");
+    descriptor_lifetime(PTOS_AF_INET6, SOCK_DGRAM);
+    ptest_pass();
+
+    ptest_begin("IPv4 TCP descriptor lifetime across fork and exec");
+    descriptor_lifetime(AF_INET, SOCK_STREAM);
+    ptest_pass();
+
+    ptest_begin("IPv6 TCP descriptor lifetime across fork and exec");
+    descriptor_lifetime(PTOS_AF_INET6, SOCK_STREAM);
+    ptest_pass();
+}
+
+void test_ip_socket_lifetime(void)
+{
+    long child, status;
+
+    /* Keep the fork worker's COW mappings out of the main harness. */
+    ptest_log_flush();
+    child = test_launch(100, "C:\\RUNTESTS.TOS", "--ip-lifetime");
+    status = wait_child(child, 30000);
+    ptest_begin("IP socket lifetime worker");
+    CHECK(child > 0 && status == (child << 16));
+    ptest_pass();
+}
