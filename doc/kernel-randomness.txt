@@ -34,11 +34,38 @@ sample or one output request. Userspace copies and provider I/O belong
 outside this section. The existing XBIOS Random call is independent of
 this service.
 
-The core starts without trusted entropy. The provider and userspace
-interfaces are tracked separately. A lifecycle owner that detects
-restored state must invalidate the generator and its input pool with
+Trusted virtio entropy
+
+The core starts without trusted entropy. CONF_WITH_TRUSTED_VIRTIO_RNG
+allows a VM operator to use the first modern virtio entropy device
+with a trusted host source. It is off by default. The operator must
+control the hypervisor and must attach trusted entropy devices to the
+VM. The provider uses the shared MMIO transport on ARM and m68k and
+the shared PCI transport on x86. No network service participates.
+
+The provider starts a 32-byte request during BIOS initialization and
+polls at most once a tick from the scheduler root. One pending DMA
+buffer occupies one dedicated cache line. A valid partial response
+credits the returned bytes only. A full 32-byte batch defers the next
+refill for 60 seconds. The driver stops on an invalid response or a
+two-second request timeout. An acknowledged reset releases the queue
+and lets the driver scrub the sample buffer. A reset timeout leaves
+both the queue and buffer reserved. A missing or failed source before
+initial seeding leaves the generator unready. Lack of subsequent
+samples does not revoke a key that already received trusted entropy.
+
+Use a fresh cold boot of each VM with a host source such as QEMU
+rng-random with filename=/dev/urandom on a trusted Linux host. Disk
+image clones boot separately and get fresh host entropy. Saved guest
+RAM, live migration and cloning a running VM are outside the trusted
+virtio policy. The guest cannot detect those operations in this
+configuration. A future lifecycle owner with an authenticated restore
+notification must invalidate the generator and input pool with
 krandom_invalidate() before allowing reads and obtain fresh trusted
-entropy. This core adds no automatic VM restore notification.
+entropy. The kernel scrubs its state during normal shutdown.
+
+The userspace randomness interface and additional platform providers
+are tracked separately.
 
 The hosted regression verifies published primitive vectors, the output
 schedule, initial readiness, reseeding, invalidation and bounded

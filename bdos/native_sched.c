@@ -31,6 +31,9 @@
 #include "gemerror.h"
 #include "job_control.h"
 #include "string.h"
+#if CONF_WITH_TRUSTED_VIRTIO_RNG
+#include "virtio_rng.h"
+#endif
 #if CONF_WITH_LWIP_LOOPBACK_TEST
 #include "lwip_core.h"
 #endif
@@ -3477,6 +3480,9 @@ static void scheduler_root_entry(void)
         /* Service display work on the permanent supervisor stack. The
          * scanout routines can service timer IRQs at their safe points. */
         cdis_scanout_run();
+#endif
+#if CONF_WITH_TRUSTED_VIRTIO_RNG
+        virtio_rng_poll();
 #endif
 #if CONF_WITH_LWIP_LOOPBACK_TEST
         /* Service clock IRQs outside the lwIP callback chain. A batch that

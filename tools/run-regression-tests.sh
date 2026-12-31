@@ -51,6 +51,13 @@ if [ "${LWIP_CORE_TEST:-0}" = 1 ] &&
     echo "$0: LWIP_CORE_TEST=1 requires CONF_WITH_LWIP_LOOPBACK_TEST in the built kernel." >&2
     exit 1
 fi
+virtio_entropy=false
+if grep -qx '#define CONF_WITH_TRUSTED_VIRTIO_RNG 1' "$top/obj/autoconf.h"; then
+    virtio_entropy=true
+elif [ "${VIRTIO_RNG_TEST:-0}" = 1 ]; then
+    echo "$0: VIRTIO_RNG_TEST=1 requires CONF_WITH_TRUSTED_VIRTIO_RNG in the built kernel." >&2
+    exit 1
+fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/ptos-regression.XXXXXX")
 qemu_pid=
 cuis_input_pid=
@@ -333,6 +340,10 @@ c.save(sys.argv[1])' "$disk/GEMSYS/FONTS/LIBSANS.TTC" \
             set -- qemu-system-m68k -M virt -cpu m68040 -m 128 \
                 -kernel "$top/virt-m68k.elf"
         fi
+        if [ "$label" = suite ] && [ "$virtio_entropy" = true ]; then
+            set -- "$@" -object rng-random,id=trusted-entropy,filename=/dev/urandom \
+                -device virtio-rng-device,rng=trusted-entropy,max-bytes=16,period=10
+        fi
         if [ "$label" = suite ] &&
            grep -qx '#define CONF_WITH_VIRTIO 1' "$top/obj/autoconf.h" &&
            grep -qx '#define CONF_WITH_LWIP_LOOPBACK_TEST 1' "$top/obj/autoconf.h"; then
@@ -430,22 +441,25 @@ c.save(sys.argv[1])' "$disk/GEMSYS/FONTS/LIBSANS.TTC" \
         fi
         rm -f "$work/mon.sock"
         set -- qemu-system-x86_64 -machine pc -m 256 -cpu qemu64,+pdpe1gb
-        if grep -qx '#define CONF_WITH_PCI_PC 1' "$top/obj/autoconf.h" &&
+        if [ "$label" = suite ] && [ "$virtio_entropy" = true ]; then
+            set -- "$@" -object rng-random,id=trusted-entropy,filename=/dev/urandom \
+                -device virtio-rng-pci,disable-legacy=on,addr=04,rng=trusted-entropy,max-bytes=16,period=10
+        fi
+        if [ "$label" = suite ] &&
+           grep -qx '#define CONF_WITH_PCI_PC 1' "$top/obj/autoconf.h" &&
            grep -qx '#define CONF_WITH_LWIP_LOOPBACK_TEST 1' "$top/obj/autoconf.h"; then
-            set -- "$@" -object rng-random,id=fixture-dma,filename=/dev/zero \
+            set -- "$@" -object rng-random,id=fixture-dma,filename=/dev/urandom \
                 -device virtio-rng-pci,disable-legacy=on,addr=05,rng=fixture-dma \
                 -device pci-bridge,chassis_nr=1,addr=06,bus-reserve=8 \
                 -device pci-bridge,chassis_nr=2,addr=07,id=fixture-bridge \
                 -device virtio-rng-pci,disable-legacy=on,bus=fixture-bridge \
                 -device pxb,addr=08,bus_nr=64,id=fixture-root \
                 -device virtio-rng-pci,disable-legacy=on,bus=fixture-root
-            if [ "$label" = suite ]; then
-                set -- "$@" -netdev hubport,id=xif0,hubid=1 -netdev hubport,id=xif1,hubid=1 \
-                    -device virtio-net-pci,disable-legacy=on,netdev=xif0,mac=52:54:00:12:22:01,bus=pci.0,addr=09,romfile=,host_mtu=1400 \
-                    -device virtio-net-pci,disable-legacy=on,netdev=xif1,mac=52:54:00:12:22:02,bus=pci.0,addr=0a,romfile= \
-                    -netdev hubport,id=xif2,hubid=1 \
-                    -device rtl8139,netdev=xif2,mac=52:54:00:12:19:03,bus=pci.0,addr=0b,romfile=
-            fi
+            set -- "$@" -netdev hubport,id=xif0,hubid=1 -netdev hubport,id=xif1,hubid=1 \
+                -device virtio-net-pci,disable-legacy=on,netdev=xif0,mac=52:54:00:12:22:01,bus=pci.0,addr=09,romfile=,host_mtu=1400 \
+                -device virtio-net-pci,disable-legacy=on,netdev=xif1,mac=52:54:00:12:22:02,bus=pci.0,addr=0a,romfile= \
+                -netdev hubport,id=xif2,hubid=1 \
+                -device rtl8139,netdev=xif2,mac=52:54:00:12:19:03,bus=pci.0,addr=0b,romfile=
         fi
         if [ -n "${QEMU_DATA_DIR:-}" ]; then
             set -- "$@" -L "$QEMU_DATA_DIR"
@@ -1323,6 +1337,22 @@ fi
 if grep -q '^#define CONF_WITH_CUIS 1' "$top/obj/autoconf.h" &&
    ! grep -aq 'native CUIS exclusive combined wait lifetime: PASS' "$suite_log"; then
     record "native CUIS exclusive combined wait lifetime" FAIL "combined wait lifetime worker did not pass"
+fi
+
+if [ "$virtio_entropy" = true ]; then
+    if grep -aqE 'virtio-rng: CSPRNG ready in [0-9]+ ticks after 2 completions' "$suite_log"; then
+        record "native virtio entropy partial completions" PASS
+    else
+        record "native virtio entropy partial completions" FAIL "two 16-byte host responses did not seed the CSPRNG"
+    fi
+    if grep -aqF 'virtio-rng: no usable device' "$work/coldboot.log" &&
+       { ! grep -qx '#define CONF_WITH_LWIP_LOOPBACK_TEST 1' "$top/obj/autoconf.h" ||
+         grep -aqF 'native kernel randomness primitives: PASS' "$work/coldboot.log"; } &&
+       ! grep -aqF 'virtio-rng: CSPRNG ready' "$work/coldboot.log"; then
+        record "native virtio entropy absent device" PASS
+    else
+        record "native virtio entropy absent device" FAIL "cold boot without the device did not stay unseeded"
+    fi
 fi
 
 # -- the verdict ----------------------------------------------------------------

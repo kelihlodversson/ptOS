@@ -22,6 +22,9 @@
 #include "emutos.h"
 #include "biosext.h"
 #include "bios.h"
+#if CONF_WITH_TRUSTED_VIRTIO_RNG
+#include "virtio_rng.h"
+#endif
 #include "shells.h"
 #include "rootfs.h"
 #include "../bdos/bdosstub.h"
@@ -657,6 +660,10 @@ static void bios_init(void)
     KDEBUG(("calibrate_delay()\n"));
     calibrate_delay();  /* determine values for delay() function */
                         /*  - requires interrupts to be enabled  */
+
+#if CONF_WITH_TRUSTED_VIRTIO_RNG
+    virtio_rng_init();
+#endif
 
     /* Initialize the DSP.  Since we currently use the system timer
      * in dsp_execboot(), which is called from dsp_init(), the latter

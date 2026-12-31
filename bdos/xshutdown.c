@@ -28,6 +28,10 @@
 #include "ksched.h"
 #include "kproc.h"
 #include "xfs_namespace.h"
+#if CONF_WITH_TRUSTED_VIRTIO_RNG
+#include "krandom.h"
+#include "virtio_rng.h"
+#endif
 
 /* set when a Shutdown() has started; a second one is refused */
 static BOOL shutting_down;
@@ -137,6 +141,10 @@ long xshutdown(LONG mode)
             kprintf("Shutdown: filesystem writeback error %ld\n", (long)rc);
     }
     flop_shutdown();
+#if CONF_WITH_TRUSTED_VIRTIO_RNG
+    virtio_rng_stop();
+    krandom_invalidate();
+#endif
 
     switch (mode)
     {

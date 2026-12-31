@@ -50,8 +50,9 @@ case $machine in
         ;;
 esac
 
-if [ "${LWIP_CORE_TEST:-0}" = 1 ] && [ "$pmmu_check" = true ]; then
-    echo "LWIP_CORE_TEST=1 requires a test profile. The stock defconfig run keeps the shipping configuration." >&2
+if [ "$pmmu_check" = true ] &&
+   { [ "${LWIP_CORE_TEST:-0}" = 1 ] || [ "${VIRTIO_RNG_TEST:-0}" = 1 ]; }; then
+    echo "LWIP_CORE_TEST=1 and VIRTIO_RNG_TEST=1 require a test profile. The stock defconfig run keeps the shipping configuration." >&2
     exit 2
 fi
 
@@ -164,6 +165,23 @@ if config.syms['MACHINE_PC_X86_64'].str_value == 'y':
     config.syms['CONF_WITH_PCI'].set_value(2)
     if config.syms['CONF_WITH_PCI_PC'].str_value != 'y':
         sys.exit('LWIP_CORE_TEST=1 requires the PC PCI fixture')
+config.write_config()
+PYCONFIG
+fi
+
+if [ "${VIRTIO_RNG_TEST:-0}" = 1 ]; then
+    CONFIG_= python3 - "$machine" <<'PYCONFIG'
+import sys
+import kconfiglib
+
+config = kconfiglib.Kconfig()
+config.load_config()
+if config.syms['MACHINE_PC_X86_64'].str_value == 'y':
+    config.syms['CONF_WITH_PCI'].set_value(2)
+provider = config.syms['CONF_WITH_TRUSTED_VIRTIO_RNG']
+provider.set_value(2)
+if provider.str_value != 'y':
+    sys.exit(f'VIRTIO_RNG_TEST=1 is unavailable for {sys.argv[1]}')
 config.write_config()
 PYCONFIG
 fi
