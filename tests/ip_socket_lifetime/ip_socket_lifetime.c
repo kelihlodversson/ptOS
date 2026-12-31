@@ -13,7 +13,10 @@
 #define KEEP_FD 0x8000L
 #define EXEC_FD 0x8001L
 #define FORK_FD 0x8002L
-#define WAIT_MS 5000
+#define WAIT_MS 5000UL
+#define REAP_MS 1000UL
+/* Four cases, each allowing eight socket/child waits and a bounded reap. */
+#define WORKER_WAIT_MS (4UL * (8UL * WAIT_MS + REAP_MS))
 #ifndef ECONNRESET
 #define ECONNRESET 316  /* GEMDOS socket error, missing in the current ptLibc header. */
 #endif
@@ -36,9 +39,9 @@ static int wait_read(long fd)
     return Fpoll_time64(&event, 1, WAIT_MS) == 1 && (event.revents & POLLIN);
 }
 
-static long poll_child(long child, unsigned timeout_ms)
+static long poll_child(long child, unsigned long timeout_ms)
 {
-    unsigned elapsed;
+    unsigned long elapsed;
 
     for (elapsed = 0;; elapsed += 50) {
         long result = Pwaitpid(child, 1, 0);
@@ -49,7 +52,7 @@ static long poll_child(long child, unsigned timeout_ms)
     }
 }
 
-static long wait_child(long child, unsigned timeout_ms)
+static long wait_child(long child, unsigned long timeout_ms)
 {
     long result;
 
@@ -59,7 +62,7 @@ static long wait_child(long child, unsigned timeout_ms)
     if (result)
         return result;
     Pkill(child, MINT_SIGKILL);
-    poll_child(child, 1000);
+    poll_child(child, REAP_MS);
     return -ETIMEDOUT;
 }
 
@@ -176,8 +179,10 @@ static void descriptor_lifetime(unsigned family, int type)
     CHECK(close(original) == 0);
     original = -1;
 
-    CHECK(send(peer, "I", 1, MSG_NOSIGNAL | MSG_DONTWAIT) == 1);
-    CHECK(wait_read(KEEP_FD));
+    if (send(peer, "I", 1, MSG_NOSIGNAL | MSG_DONTWAIT) != 1 || !wait_read(KEEP_FD)) {
+        ptest_assert_msg(0, "the socket did not queue a payload before fork");
+        goto done;
+    }
     child = Pfork();
     if (child == 0) {
         if (Fcntl(FORK_FD, 0, F_GETFD) != -EBADF ||
@@ -211,19 +216,30 @@ static void descriptor_lifetime(unsigned family, int type)
     CHECK(Fcntl(EXEC_FD, 0, F_GETFD) == FD_CLOEXEC);
     flags = Fcntl(KEEP_FD, 0, F_GETFL);
     CHECK(flags >= 0 && !(flags & O_NONBLOCK));
-    CHECK(receive_byte(peer, 'E'));
-    CHECK(send(peer, "B", 1, MSG_NOSIGNAL | MSG_DONTWAIT) == 1);
-    CHECK(receive_byte(KEEP_FD, 'B'));
-    CHECK(send(peer, "R", 1, MSG_NOSIGNAL | MSG_DONTWAIT) == 1);
-    CHECK(wait_read(KEEP_FD));
-    if (type == SOCK_DGRAM && getsockname(KEEP_FD, &udp_name.generic, &udp_length)) {
+    if (!receive_byte(peer, 'E')) {
+        ptest_assert_msg(0, "the replacement image did not reply through the inherited socket");
+        goto done;
+    }
+    CHECK(Fcntl(FORK_FD, O_NONBLOCK, F_SETFL) == 0);
+    flags = Fcntl(FORK_FD, 0, F_GETFL);
+    CHECK(flags >= 0 && (flags & O_NONBLOCK));
+    CHECK(close(KEEP_FD) == 0);
+    CHECK(close(EXEC_FD) == 0);
+    CHECK(Fcntl(KEEP_FD, 0, F_GETFD) == -EBADF && Fcntl(EXEC_FD, 0, F_GETFD) == -EBADF);
+    if (send(peer, "B", 1, MSG_NOSIGNAL | MSG_DONTWAIT) != 1 || !receive_byte(FORK_FD, 'B') ||
+        send(peer, "R", 1, MSG_NOSIGNAL | MSG_DONTWAIT) != 1 || !wait_read(FORK_FD)) {
+        ptest_assert_msg(0, "the last alias did not retain the live socket and receive queue");
+        goto done;
+    }
+    if (type == SOCK_DGRAM && getsockname(FORK_FD, &udp_name.generic, &udp_length)) {
         ptest_assert_msg(0, "could not obtain the original UDP endpoint");
         goto done;
     }
-
-    CHECK(close(KEEP_FD) == 0);
-    CHECK(close(EXEC_FD) == 0);
     CHECK(close(FORK_FD) == 0);
+    if (Fcntl(KEEP_FD, 0, F_GETFD) != -EBADF || Fcntl(FORK_FD, 0, F_GETFD) != -EBADF) {
+        ptest_assert_msg(0, "a closed descriptor remained bound");
+        goto done;
+    }
     if (type == SOCK_STREAM) {
         char value;
         long received;
@@ -235,9 +251,9 @@ static void descriptor_lifetime(unsigned family, int type)
     replacement = socket(family, type, 0);
     CHECK(replacement >= 0);
     if (replacement >= 0) {
-        CHECK(Fforce(KEEP_FD, replacement) == 0);
         if (type == SOCK_DGRAM)
-            CHECK(bind(KEEP_FD, &udp_name.generic, udp_length) == 0);
+            CHECK(bind(replacement, &udp_name.generic, udp_length) == 0);
+        CHECK(Fforce(KEEP_FD, replacement) == 0);
         flags = Fcntl(KEEP_FD, 0, F_GETFL);
         CHECK(flags >= 0 && !(flags & O_NONBLOCK));
         length = sizeof(address);
@@ -284,7 +300,7 @@ void test_ip_socket_lifetime(void)
     /* Keep the fork worker's COW mappings out of the main harness. */
     ptest_log_flush();
     child = test_launch(100, "C:\\RUNTESTS.TOS", "--ip-lifetime");
-    status = wait_child(child, 30000);
+    status = wait_child(child, WORKER_WAIT_MS);
     ptest_begin("IP socket lifetime worker");
     CHECK(child > 0 && status == (long)((unsigned long)child << 16));
     ptest_pass();

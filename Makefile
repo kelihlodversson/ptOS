@@ -1654,7 +1654,7 @@ endif
 ifneq ($(CONF_WITH_LWIP),y)
 TEST_SUITES := $(filter-out tcp_loopback udp_loopback,$(TEST_SUITES))
 endif
-ifneq ($(CONF_WITH_LWIP)$(CONF_WITH_FORK)$(CONF_WITH_EXEC_REPLACE),yyy)
+ifneq ($(CONF_WITH_LWIP)$(CONF_WITH_FORK)$(CONF_WITH_EXEC_REPLACE)$(CONF_WITH_SIGNALS),yyyy)
 TEST_SUITES := $(filter-out ip_socket_lifetime,$(TEST_SUITES))
 endif
 ifneq ($(CONF_WITH_NATIVE_IP),y)

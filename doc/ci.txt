@@ -145,11 +145,11 @@ TCP half-close and EOF, and two distinct UDP datagram lengths.
 Production socket cases also cover IPv6 link-local scopes, correct scope
 reporting on TCP accept, getpeername and UDP recvfrom, and rejection of
 unavailable interface IDs and crossing between link-local zones.
-The production and isolated loopback profiles with process support
-exercise IPv4 and IPv6 TCP/UDP descriptor lifetime across duplication,
-fork and executable replacement. The worker checks shared status
-and receive queues, FD_CLOFORK and FD_CLOEXEC, last close and reuse of a
-descriptor above the legacy signed 16-bit limit.
+The production and isolated loopback profiles with fork, exec and signal
+support exercise IPv4 and IPv6 TCP/UDP descriptor lifetime across
+duplication, fork and executable replacement. The worker checks shared
+status and receive queues, FD_CLOFORK and FD_CLOEXEC, last close and reuse
+of a descriptor above the legacy signed 16-bit limit.
 The cold-boot check keeps the Ethernet devices present without the
 trusted RNG. The runner requires the unseeded admission receipt for
 AF_INET and AF_INET6 returning EAGAIN and for AF_UNIX still opening.
