@@ -85,6 +85,9 @@ struct ptos_xif_info {
 BOOL ptos_xif_get(ULONG id, struct ptos_xif_info *info);
 /* Copy the interface with the lowest ID greater than after. Start at zero. */
 BOOL ptos_xif_next(ULONG after, struct ptos_xif_info *info);
+/* The protocol owner enables ingress when the interface is administratively
+ * up. Disabling ingress also releases every queued receive reference. */
+BOOL ptos_xif_set_receive_enabled(ULONG id, BOOL enabled);
 /* Transfer a queued frame to the caller, addressed by the active XIF ID. */
 BUF *ptos_xif_recv(ULONG id);
 

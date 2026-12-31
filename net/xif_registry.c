@@ -11,7 +11,7 @@ struct xif_entry {
     struct netif *driver;
     struct ptos_xif_info info;
     XIF_FRAME_OUTPUT output_frame;
-    BOOL transmitting;
+    BOOL transmitting, receive_enabled;
 };
 
 static struct xif_entry interfaces[PTOS_XIF_MAX_INTERFACES];
@@ -103,6 +103,7 @@ long ptos_xif_register(struct netif *nif, const struct ptos_xif_extensions *exte
         memcpy(empty->info.address, nif->hwlocal.adr.bytes, sizeof(empty->info.address));
         if (extensions)
             empty->output_frame = extensions->output_frame;
+        empty->receive_enabled = !CONF_WITH_NATIVE_IP;
         empty->driver = nif;
         result = E_OK;
     }
@@ -202,17 +203,36 @@ BOOL ptos_xif_set_carrier(const struct netif *nif, BOOL carrier)
     return entry != NULL;
 }
 
+BOOL ptos_xif_set_receive_enabled(ULONG id, BOOL enabled)
+{
+    uintptr_t irq = kowner_irq_save();
+    struct xif_entry *entry = find_id(id);
+
+    if (entry) {
+        entry->receive_enabled = enabled;
+        if (!enabled)
+            if_flushq(&entry->driver->rcv);
+    }
+    kowner_irq_restore(irq);
+    return entry != NULL;
+}
+
 LONG xif_enqueue_frame(struct netif *nif, BUF *buf, unsigned payload_length)
 {
     uintptr_t irq = kowner_irq_save();
     const struct xif_entry *entry = find_driver(nif);
     LONG result;
 
-    if (!entry || payload_length > entry->info.mtu) {
-        buf_deref(buf, BUF_ATOMIC);
-        result = entry ? EMSGSIZE : EUNDEV;
-    } else {
+    if (entry && entry->receive_enabled && payload_length <= entry->info.mtu) {
         result = if_enqueue(&nif->rcv, buf, IF_PRIORITIES - 1);
+    } else {
+        buf_deref(buf, BUF_ATOMIC);
+        if (!entry)
+            result = EUNDEV;
+        else if (payload_length > entry->info.mtu)
+            result = EMSGSIZE;
+        else
+            result = EACCDN;
     }
     kowner_irq_restore(irq);
     return result;

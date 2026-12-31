@@ -320,6 +320,15 @@ void xif_probe_ethernet(void)
 
     CHECK(!ptos_xif_recv(id));
     CHECK(ptos_xif_input_frame(&nif, make_frame()) == E_OK);
+    CHECK(ptos_xif_set_receive_enabled(id, FALSE));
+    CHECK(!ptos_xif_recv(id));
+    check_frame_drop(&nif, EACCDN, make_frame());
+    buf = make_frame();
+    type = eth_remove_hdr(buf);
+    CHECK(type && if_input(&nif, buf, 0, type) == EACCDN);
+    check_buffer_exhaustion();
+    CHECK(ptos_xif_set_receive_enabled(id, TRUE));
+    CHECK(ptos_xif_input_frame(&nif, make_frame()) == E_OK);
     CHECK(if_deregister(&nif) == 1 && !ptos_xif_recv(id));
     check_frame_drop(&nif, EUNDEV, make_frame());
     check_buffer_exhaustion();

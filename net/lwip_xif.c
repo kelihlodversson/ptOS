@@ -230,8 +230,10 @@ static LONG set_config(const struct ptos_xif_info *info, const PTOS_IP_IF_CONFIG
         netif = lwip_xif_attach(info->id);
     if (!netif)
         return ENOSPC;
-    if (!up)
+    if (!up) {
+        ptos_xif_set_receive_enabled(info->id, FALSE);
         netif_set_down(netif);
+    }
     netif_set_addr(netif, &address, &mask, &gateway);
     if (up && netif->mtu >= IPV6_MIN_MTU &&
         ip6_addr_isinvalid(netif_ip6_addr_state(netif, XIF_IPV6_LINK_LOCAL)))
@@ -243,8 +245,10 @@ static LONG set_config(const struct ptos_xif_info *info, const PTOS_IP_IF_CONFIG
             netif_ip6_addr_set_state(netif, XIF_IPV6_STATIC,
                 LWIP_IPV6_DUP_DETECT_ATTEMPTS ? IP6_ADDR_TENTATIVE : IP6_ADDR_PREFERRED);
     }
-    if (up)
+    if (up) {
         netif_set_up(netif);
+        ptos_xif_set_receive_enabled(info->id, TRUE);
+    }
     if (make_default || netif_default == netif)
         netif_set_default(make_default ? netif : NULL);
     return E_OK;

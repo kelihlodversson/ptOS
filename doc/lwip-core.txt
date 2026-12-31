@@ -479,6 +479,8 @@ After seeding, the scheduler initializes lwIP with real monotonic
 time and CSPRNG output, configures loopback and discovers modern
 virtio Ethernet. A discovered interface stays administratively down
 until configured through the existing privileged XIF Fcntl controls.
+The registry releases incoming frames while the interface is down and
+flushes its receive queue when it is brought down.
 This profile accepts configured IPv4 and IPv6 addresses, wildcard binds
 and nonlocal peers. Binding an unassigned address is denied. Scoped
 IPv6 endpoints require stable XIF IDs and are tracked by #1221.
