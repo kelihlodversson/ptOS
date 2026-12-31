@@ -5,7 +5,9 @@ ChaCha20 generator with fast key erasure. The scalar primitives, keyed
 pool extraction, and output construction come from Linux v6.12
 (adc218676eef25575469234709c2d87185ca223a). The source files preserve the
 upstream attribution. The port uses fixed-width words and explicitly
-little-endian encoding on every architecture.
+little-endian encoding on every architecture. The ROM and ELF boot
+images link its archive only when there is a caller, preserving the ROM
+space of images without an entropy provider or CSPRNG consumer.
 
 A trusted kernel provider calls krandom_mix() with up to 64 bytes at a
 time. The provider supplies a conservative entropy estimate. Samples

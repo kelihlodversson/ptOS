@@ -4,7 +4,6 @@
 
 obj-y += doprintf.o intmath.o langs.o memmove.o string.o nls.o \
 	 setjmp.o cookie.o miscutil.o
-obj-y += krandom.o krandom_blake2s.o krandom_chacha20.o
 obj-$(CONF_WITH_LWIP_LOOPBACK_TEST) += krandom_kat.o
 obj-$(ARCH_M68K) += miscasm.o pexec.o
 obj-$(ARCH_ARM) += miscasm.o

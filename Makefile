@@ -154,6 +154,11 @@ $(foreach d,$(optional_dirs),$(eval $(call collect-objects,$(d),OPTIONAL_OBJ)))
 CORE_OBJ += obj/version.o
 OBJECTS = $(CORE_OBJ) $(OPTIONAL_OBJ)
 
+# ROM and ELF boot images link the CSPRNG only when they have a caller.
+# The x86 EFI image links the ELF objects directly through its PE linker.
+KRANDOM_OBJ = obj/krandom.o obj/krandom_blake2s.o obj/krandom_chacha20.o
+KRANDOM_LIB = obj/libkrandom.a
+
 #
 # Toolchain and compilation flags
 #
@@ -460,7 +465,7 @@ else
 CORE = core
 endif
 
-TOCLEAN = *~ */*~ $(CORE) *.tmp obj/*.tmp obj/*.o obj/*.d obj/*.h obj/*.c \
+TOCLEAN = *~ */*~ $(CORE) *.tmp obj/*.tmp obj/*.o obj/*.d obj/*.h obj/*.c $(KRANDOM_LIB) \
           obj/*.ld obj/auto.conf */*.dsm obj/x32/*
 
 #
@@ -685,14 +690,14 @@ ifdef ARCH_X86_64
 X86_64_LD = $(CROSS_COMPILE)ld
 X86_64_LIBGCC_DIR = $(shell dirname $(shell $(CC) $(MULTILIBFLAGS) -print-libgcc-file-name))
 
-$(EMUTOS_IMG): $(OBJECTS)
+$(EMUTOS_IMG): $(OBJECTS) $(KRANDOM_OBJ)
 	$(X86_64_LD) -m i386pep -pie --subsystem 10 -e efi_main \
 	  --dynamicbase --high-entropy-va --nxcompat \
 	  -L$(X86_64_LIBGCC_DIR) \
-	  -Map=emutos.map -o $@ $(CORE_OBJ) $(LIBS) $(OPTIONAL_OBJ) $(LIBS)
+	  -Map=emutos.map -o $@ $(CORE_OBJ) $(LIBS) $(OPTIONAL_OBJ) $(KRANDOM_OBJ) $(LIBS)
 else
-$(EMUTOS_IMG): $(OBJECTS) obj/emutospp.ld
-	$(LD) $(CORE_OBJ) $(LIBS) $(OPTIONAL_OBJ) $(LIBS) $(LDFLAGS) \
+$(EMUTOS_IMG): $(OBJECTS) $(KRANDOM_LIB) obj/emutospp.ld
+	$(LD) $(CORE_OBJ) $(LIBS) $(OPTIONAL_OBJ) $(KRANDOM_LIB) $(LIBS) $(LDFLAGS) \
 	  -Wl,-Map=emutos.map -o $@
 	@echo "# TEXT=$(call SHELL_SYMADDR,__text,emutos.map)"\
 " STKBOT=$(call SHELL_SYMADDR,_stkbot,emutos.map)"\
@@ -1253,6 +1258,10 @@ obj/%.o : %.S | obj
 # The version string is generated into obj/, which is not in the vpath.
 obj/version.o: obj/version.c
 	$(CC) $(CFILE_FLAGS) $(DEPFLAGS) -c $< -o $@
+
+$(KRANDOM_LIB): $(KRANDOM_OBJ)
+	$(RM) $@
+	$(CROSS_COMPILE)gcc-ar rcs $@ $^
 
 # Objects used by the standalone utility programs.
 EXTRA_OBJ = obj/minicrt.o obj/date.o obj/dumpkbd.o
@@ -2433,8 +2442,8 @@ distclean: clean
 # GEN_SRC assignment, because prerequisites are expanded when read.
 #
 
-$(OBJECTS) $(EXTRA_OBJ): $(AUTOCONF_H)
-$(OBJECTS) $(EXTRA_OBJ): | $(GEN_SRC)
+$(OBJECTS) $(KRANDOM_OBJ) $(EXTRA_OBJ): $(AUTOCONF_H)
+$(OBJECTS) $(KRANDOM_OBJ) $(EXTRA_OBJ): | $(GEN_SRC)
 $(DESK_OBJ): $(AUTOCONF_H)
 $(DESK_OBJ): | $(GEN_SRC)
 
