@@ -5,6 +5,7 @@
  * Copyright Matt Mackall <mpm@selenic.com>, 2003, 2004, 2005.
  * Copyright Theodore Ts'o, 1994, 1995, 1996, 1997, 1998, 1999.
  */
+#include "config.h"
 #include "gemerror.h"
 #include "kowner.h"
 #include "krandom.h"

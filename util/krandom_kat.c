@@ -1,4 +1,5 @@
 /* Published, non-secret known-answer vectors for cross-architecture tests. */
+#include "config.h"
 #include "krandom.h"
 #include "string.h"
 #include "krandom_crypto.h"

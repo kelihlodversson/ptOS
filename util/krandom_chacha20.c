@@ -2,6 +2,7 @@
  * Copyright (C) 2015 Martin Willi
  * Scalar ChaCha20 adapted from Linux v6.12 lib/crypto/chacha.c.
  */
+#include "config.h"
 #include "krandom_crypto.h"
 #include "string.h"
 
@@ -23,15 +24,15 @@ void krandom_chacha20_init(uint32_t state[CHACHA20_STATE_WORDS], const uint8_t k
     memset(state + 12, 0, 4 * sizeof(*state));
 }
 
-#define QUARTER_ROUND(a, b, c, d) do {          \
-    x[a] += x[b];                             \
-    x[d] = rotate_left(x[d] ^ x[a], 16);       \
-    x[c] += x[d];                             \
-    x[b] = rotate_left(x[b] ^ x[c], 12);       \
-    x[a] += x[b];                             \
-    x[d] = rotate_left(x[d] ^ x[a], 8);        \
-    x[c] += x[d];                             \
-    x[b] = rotate_left(x[b] ^ x[c], 7);        \
+#define QUARTER_ROUND(a, b, c, d) do {                  \
+    x[a] += x[b];                                       \
+    x[d] = rotate_left(x[d] ^ x[a], 16);                \
+    x[c] += x[d];                                       \
+    x[b] = rotate_left(x[b] ^ x[c], 12);                \
+    x[a] += x[b];                                       \
+    x[d] = rotate_left(x[d] ^ x[a], 8);                 \
+    x[c] += x[d];                                       \
+    x[b] = rotate_left(x[b] ^ x[c], 7);                 \
 } while (0)
 
 void krandom_chacha20_block(uint32_t state[CHACHA20_STATE_WORDS], uint8_t output[CHACHA20_BLOCK_BYTES])

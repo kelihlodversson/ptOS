@@ -3,6 +3,7 @@
  * Adapted from Linux v6.12 lib/crypto/blake2s*.c and include/crypto/blake2s.h.
  * The kernel randomness pool uses fixed 32-byte hashes and keys.
  */
+#include "config.h"
 #include "krandom_crypto.h"
 #include "string.h"
 
@@ -29,15 +30,15 @@ static inline uint32_t rotate_right(uint32_t word, unsigned bits)
     return (word >> bits) | (word << (32U - bits));
 }
 
-#define G(r, i, a, b, c, d) do {                       \
-    v[a] += v[b] + m[sigma[r][2 * (i)]];              \
-    v[d] = rotate_right(v[d] ^ v[a], 16);            \
-    v[c] += v[d];                                    \
-    v[b] = rotate_right(v[b] ^ v[c], 12);            \
-    v[a] += v[b] + m[sigma[r][2 * (i) + 1]];          \
-    v[d] = rotate_right(v[d] ^ v[a], 8);             \
-    v[c] += v[d];                                    \
-    v[b] = rotate_right(v[b] ^ v[c], 7);              \
+#define G(r, i, a, b, c, d) do {                        \
+    v[a] += v[b] + m[sigma[r][2 * (i)]];                \
+    v[d] = rotate_right(v[d] ^ v[a], 16);               \
+    v[c] += v[d];                                       \
+    v[b] = rotate_right(v[b] ^ v[c], 12);               \
+    v[a] += v[b] + m[sigma[r][2 * (i) + 1]];            \
+    v[d] = rotate_right(v[d] ^ v[a], 8);                \
+    v[c] += v[d];                                       \
+    v[b] = rotate_right(v[b] ^ v[c], 7);                \
 } while (0)
 
 static void compress(struct blake2s_state *state, const uint8_t block[BLAKE2S_BLOCK_BYTES],
