@@ -12,6 +12,8 @@
 #include "lwip/sys.h"
 #include "netif/ethernet.h"
 #include "lwip_local.h"
+#include "lwip_stream.h"
+#include "lwip_udp.h"
 #include "lwip_xif.h"
 
 #define XIF_RX_BATCH 4
@@ -150,8 +152,16 @@ static err_t port_output4(struct netif *netif, struct pbuf *packet, const ip4_ad
 static err_t port_output6(struct netif *netif, struct pbuf *packet, const ip6_addr_t *destination)
 {
     const struct xif_port *target = local_port6(destination);
+    BOOL private_loopback = ip6_addr_isloopback(destination);
 
-    if (ip6_addr_isloopback(destination))
+    if (private_loopback || (target && &target->netif != netif)) {
+        ip6_addr_t source = {0};
+
+        if (pbuf_copy_partial(packet, source.addr, sizeof(source.addr), offsetof(struct ip6_hdr, src)) !=
+            sizeof(source.addr) || ip6_addr_islinklocal(&source))
+            return ERR_RTE;
+    }
+    if (private_loopback)
         return lwip_local_enqueue(packet, 0);
     if (target)
         return lwip_local_enqueue(packet, target->id);
@@ -198,6 +208,32 @@ static struct netif *find_port(ULONG id)
 }
 
 #if CONF_WITH_NATIVE_IP
+struct netif *lwip_xif_scope_netif(ULONG id)
+{
+    struct ptos_xif_info info;
+    struct netif *netif;
+
+    LWIP_ASSERT_CORE_LOCKED();
+    if (!id || !ptos_xif_get(id, &info))
+        return NULL;
+    netif = find_port(id);
+    if (!netif || !netif_is_up(netif) || netif->mtu < IPV6_MIN_MTU)
+        return NULL;
+    return netif;
+}
+
+ULONG lwip_xif_scope_id(unsigned zone)
+{
+    unsigned i;
+
+    LWIP_ASSERT_CORE_LOCKED();
+    for (i = 0; i < ARRAY_SIZE(ports); i++) {
+        if (ports[i].id && netif_get_index(&ports[i].netif) == zone)
+            return ports[i].id;
+    }
+    return 0;
+}
+
 void lwip_xif_local_input(ULONG id, struct pbuf *packet)
 {
     struct netif *netif = find_port(id);
@@ -221,6 +257,12 @@ static void sync_ports(void)
         if (!port->id)
             continue;
         if (!ptos_xif_get(port->id, &info)) {
+#if CONF_WITH_NATIVE_IP
+            unsigned zone = netif_get_index(&port->netif);
+
+            lwip_stream_retire_scope(zone);
+            lwip_udp_retire_scope(zone);
+#endif
             netif_remove(&port->netif);
             memset(port, 0, sizeof(*port));
             attached--;

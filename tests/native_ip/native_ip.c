@@ -56,6 +56,7 @@ static void mixed_address_stream(const IP_ADDRESS *source, IP_ADDRESS destinatio
 {
     POLLFD event = {.events = POLLIN};
     socklen_t length = size;
+    IP_ADDRESS peer;
     char payload;
     long result, accepted = -1;
     long listener = socket(destination.v4.family, SOCK_STREAM, 0);
@@ -77,10 +78,19 @@ static void mixed_address_stream(const IP_ADDRESS *source, IP_ADDRESS destinatio
         ptest_assert_msg(0, "mixed loopback and Ethernet addresses did not complete the local handshake");
         goto done;
     }
-    accepted = accept(listener, NULL, NULL);
+    length = sizeof(peer);
+    accepted = accept(listener, &peer.sa, &length);
     CHECK(accepted >= 0);
     if (accepted < 0)
         goto done;
+    if (source->v4.family == PTOS_AF_INET6 && source->v6.scope) {
+        CHECK(length == sizeof(peer.v6) && peer.v6.scope == source->v6.scope &&
+              !memcmp(peer.v6.address, source->v6.address, sizeof(peer.v6.address)));
+        length = sizeof(peer);
+        CHECK(getpeername(client, &peer.sa, &length) == 0 && length == sizeof(peer.v6) &&
+              peer.v6.scope == destination.v6.scope &&
+              !memcmp(peer.v6.address, destination.v6.address, sizeof(peer.v6.address)));
+    }
     CHECK(send(accepted, "S", 1, 0) == 1);
     event.fd = client;
     CHECK(Fpoll_time64(&event, 1, 1000) == 1 && event.revents == POLLIN);
@@ -105,6 +115,70 @@ static int ipv6_ready(long fd, PTOS_IP_IF_CONFIG *info)
         Fpoll_time64(NULL, 0, 100);
     }
     return 0;
+}
+
+static void scoped_ipv6(long control, ULONG first, ULONG second)
+{
+    PTOS_IP_IF_CONFIG info = {.version = PTOS_IP_IF_VERSION, .size = sizeof(info), .id = first};
+    IP_ADDRESS local = {.v6 = {.family = PTOS_AF_INET6, .scope = first}};
+    IP_ADDRESS wrong, peer = {0}, name;
+    POLLFD ready = {.events = POLLIN};
+    socklen_t length;
+    char data;
+    long receiver = socket(PTOS_AF_INET6, SOCK_DGRAM, 0);
+    long sender = socket(PTOS_AF_INET6, SOCK_DGRAM, 0);
+
+    CHECK(receiver >= 0 && sender >= 0);
+    if (receiver < 0 || sender < 0)
+        goto done;
+    if (Fcntl(control, (long)&info, PTOS_IP_IF_GET) != 0 || info.link_local[0] != 0xfe) {
+        ptest_assert_msg(0, "missing link-local configuration");
+        goto done;
+    }
+    memcpy(local.v6.address, info.link_local, sizeof(local.v6.address));
+    wrong = local;
+    wrong.v6.scope = 0;
+    CHECK(bind(receiver, &wrong.sa, sizeof(wrong.v6)) == -1 && errno == EINVAL);
+    wrong.v6.scope = second;
+    CHECK(bind(receiver, &wrong.sa, sizeof(wrong.v6)) == -1 && errno == EACCES);
+    wrong.v6.scope = 0xffffffffUL;
+    CHECK(bind(receiver, &wrong.sa, sizeof(wrong.v6)) == -1 && errno == EACCES);
+    wrong.v6.scope = first;
+    memcpy(wrong.v6.address, info.ipv6, sizeof(wrong.v6.address));
+    CHECK(bind(receiver, &wrong.sa, sizeof(wrong.v6)) == -1 && errno == EINVAL);
+
+    CHECK(bind(receiver, &local.sa, sizeof(local.v6)) == 0);
+    length = sizeof(peer);
+    CHECK(getsockname(receiver, &peer.sa, &length) == 0 && length == sizeof(peer.v6) &&
+          peer.v6.scope == first);
+    if (length != sizeof(peer.v6) || peer.v6.scope != first)
+        goto done;
+
+    CHECK(bind(sender, &local.sa, sizeof(local.v6)) == 0);
+    wrong = peer;
+    wrong.v6.scope = second;
+    CHECK(connect(sender, &wrong.sa, sizeof(wrong.v6)) == -1 && errno == EACCES);
+    CHECK(sendto(sender, "S", 1, MSG_DONTWAIT, &wrong.sa, sizeof(wrong.v6)) == -1 && errno == EACCES);
+    wrong = (IP_ADDRESS){.v6 = {.family = PTOS_AF_INET6, .port = {0, 9}, .address = {[15] = 1}}};
+    CHECK(connect(sender, &wrong.sa, sizeof(wrong.v6)) == -1 && errno == EACCES);
+    CHECK(connect(sender, &peer.sa, sizeof(peer.v6)) == 0);
+    length = sizeof(name);
+    CHECK(getpeername(sender, &name.sa, &length) == 0 && length == sizeof(name.v6) &&
+          !memcmp(&name.v6, &peer.v6, sizeof(name.v6)));
+    CHECK(send(sender, "S", 1, 0) == 1);
+    ready.fd = receiver;
+    CHECK(Fpoll_time64(&ready, 1, 1000) == 1 && ready.revents == POLLIN);
+    length = sizeof(name);
+    CHECK(recvfrom(receiver, &data, 1, MSG_DONTWAIT, &name.sa, &length) == 1 && data == 'S' &&
+          length == sizeof(name.v6) && name.v6.scope == first &&
+          !memcmp(name.v6.address, local.v6.address, sizeof(name.v6.address)));
+
+    mixed_address_stream(&local, local, sizeof(local.v6));
+done:
+    if (sender >= 0)
+        close(sender);
+    if (receiver >= 0)
+        close(receiver);
 }
 
 void test_native_ip(void)
@@ -227,6 +301,8 @@ void test_native_ip(void)
 
     source = (IP_ADDRESS){.v6 = {.family = PTOS_AF_INET6, .address = {[15] = 1}}};
     mixed_address_stream(&source, own, sizeof(own.v6));
+
+    scoped_ipv6(udp4, config.id, other.id);
 
     other = (PTOS_IP_IF_CONFIG){.version = PTOS_IP_IF_VERSION, .size = sizeof(other), .id = other.id};
     CHECK(Fcntl(udp4, (long)&other, PTOS_IP_IF_SET) == 0);

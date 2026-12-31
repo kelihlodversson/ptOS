@@ -5,6 +5,7 @@
 #include "portab.h"
 
 typedef struct {
+    ULONG scope;  /* Stable XIF ID for a scoped IPv6 address. */
     UWORD port;
     UBYTE address[16];
 } IP_SOCKET_NAME;

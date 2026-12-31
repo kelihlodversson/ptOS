@@ -370,6 +370,60 @@ void lwip_probe_tcp_retirement(struct tcp_pcb *retry, struct tcp_pcb *expire)
 }
 #endif
 
+#if CONF_WITH_NATIVE_IP
+static BOOL stream_pcb_in_zone(const struct tcp_pcb *pcb, unsigned zone)
+{
+    return lwip_address_in_zone(&pcb->local_ip, zone) ||
+           lwip_address_in_zone(&pcb->remote_ip, zone);
+}
+
+static void abandon_tcp_scope(struct tcp_pcb *pcb, unsigned zone)
+{
+    while (pcb) {
+        struct tcp_pcb *next = pcb->next;
+
+        if (stream_pcb_in_zone(pcb, zone))
+            tcp_abandon(pcb, 0);
+        pcb = next;
+    }
+}
+
+void lwip_stream_retire_scope(unsigned zone)
+{
+    unsigned i;
+
+    ptos_lwip_assert_core();
+    for (i = 0; i < ARRAY_SIZE(streams); i++) {
+        LWIP_STREAM *stream = &streams[i];
+        struct tcp_pcb *pcb = stream->pcb;
+
+        if (!pcb || !stream_pcb_in_zone(pcb, zone))
+            continue;
+
+        if (pcb->state == LISTEN) {
+            while (stream->status.pending)
+                lwip_stream_close(stream->pending[--stream->status.pending]);
+            if (tcp_close(pcb) != ERR_OK)
+                panic("lwIP: close retired scoped TCP listener");
+        } else {
+            tcp_abandon(pcb, 0);
+        }
+        stream->pcb = NULL;
+        if (stream->retirement == STREAM_LIVE) {
+            stream->status.state = STREAM_FAILED;
+            stream->status.error = EACCDN;
+            stream->status.writable = 0;
+            stream->status.eof = TRUE;
+            fpoll_notify();
+        }
+    }
+    /* Transport cleanup may outlive its XFS description. No PCB from a
+     * retired zone can survive into the next user of that lwIP index. */
+    abandon_tcp_scope(tcp_active_pcbs, zone);
+    abandon_tcp_scope(tcp_tw_pcbs, zone);
+}
+#endif
+
 static LONG stream_open(LWIP_STREAM_REQUEST *request)
 {
     LWIP_STREAM *stream = allocate_stream();
@@ -441,6 +495,8 @@ static LONG stream_connect(LWIP_STREAM *stream, const ip_addr_t *address, UWORD 
 #if CONF_WITH_NATIVE_IP
     if (ip_addr_ismulticast(address))
         return EINVAL;
+    if (!lwip_socket_same_zone(&pcb->local_ip, address))
+        return EACCDN;
     if (ip_addr_isloopback(&pcb->local_ip) && !lwip_socket_local_address(address))
         return EACCDN;
     netif = pcb->netif_idx ? netif_get_by_index(pcb->netif_idx) : ip_route(&pcb->local_ip, address);
@@ -608,6 +664,7 @@ static LONG dispatch_stream(const LWIP_COMMAND_ARGS *args)
     LWIP_STREAM *stream = request->stream;
     ip_addr_t address;
     err_t error;
+    LONG rc;
 
     ptos_lwip_assert_core();
     if (request->operation == STREAM_OPEN)
@@ -618,8 +675,9 @@ static LONG dispatch_stream(const LWIP_COMMAND_ARGS *args)
     case STREAM_BIND:
         if (stream->status.state != STREAM_NEW || stream->pcb->local_port)
             return EINVAL;
-        if (!lwip_unpack_name(&address, stream->family, stream->status.options.v6only, &request->name))
-            return EAFNOSUPPORT;
+        rc = lwip_unpack_name(&address, stream->family, stream->status.options.v6only, &request->name);
+        if (rc != E_OK)
+            return rc;
 #if CONF_WITH_NATIVE_IP
         if (!lwip_socket_local_address(&address))
             return EACCDN;
@@ -629,8 +687,9 @@ static LONG dispatch_stream(const LWIP_COMMAND_ARGS *args)
             lwip_pack_name(&stream->status.local, stream->family, &stream->pcb->local_ip, stream->pcb->local_port);
         return stream_error(error);
     case STREAM_CONNECT:
-        if (!lwip_unpack_name(&address, stream->family, stream->status.options.v6only, &request->name))
-            return EAFNOSUPPORT;
+        rc = lwip_unpack_name(&address, stream->family, stream->status.options.v6only, &request->name);
+        if (rc != E_OK)
+            return rc;
         return stream_connect(stream, &address, request->name.port);
     case STREAM_LISTEN: return stream_listen(stream, request->count);
     case STREAM_SEND: return stream_send(stream, request);

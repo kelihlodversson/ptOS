@@ -21,6 +21,7 @@ struct lwip_udp {
     ULONG family;
     unsigned head, queued, queued_bytes;
     BOOL retiring;
+    enum { UDP_SCOPE_LIVE, UDP_SCOPE_FAILED, UDP_SCOPE_LOST } scope;
     IP_SOCKET_OPTIONS options;
     LWIP_UDP_RECORD records[UDP_RECEIVE_LIMIT];
 };
@@ -83,7 +84,7 @@ static LONG udp_allocate(UDP_REQUEST *request)
     for (i = 0; i < ARRAY_SIZE(sockets); i++) {
         LWIP_UDP_SOCKET *udp = &sockets[i];
 
-        if (udp->pcb)
+        if (udp->pcb || udp->scope != UDP_SCOPE_LIVE)
             continue;
         udp->pcb = udp_new_ip_type(lwip_socket_ip_type(request->family, FALSE));
         if (!udp->pcb)
@@ -107,6 +108,12 @@ static LONG udp_send_request(struct udp_pcb *pcb, const UDP_REQUEST *request, co
     struct pbuf *buffer;
     err_t error;
 
+#if CONF_WITH_NATIVE_IP
+    const ip_addr_t *destination = request->addressed ? address : &pcb->remote_ip;
+
+    if (!lwip_socket_same_zone(&pcb->local_ip, destination))
+        return EACCDN;
+#endif
     if (!request->addressed && !(pcb->flags & UDP_FLAGS_CONNECTED))
         return ENOTCONN;
     if (request->length > request->udp->options.send_limit)
@@ -169,10 +176,13 @@ static LONG dispatch_udp(const LWIP_COMMAND_ARGS *args)
     struct udp_pcb *pcb;
     ip_addr_t address;
     err_t error;
+    LONG rc;
 
     ptos_lwip_assert_core();
     if (request->operation == UDP_OPEN)
         return udp_allocate(request);
+    if (udp->scope != UDP_SCOPE_LIVE)
+        return EACCDN;
     if (udp->retiring || !udp->pcb)
         return EIHNDL;
     pcb = udp->pcb;
@@ -180,17 +190,24 @@ static LONG dispatch_udp(const LWIP_COMMAND_ARGS *args)
     case UDP_BIND:
         if (pcb->local_port)
             return EINVAL;
-        if (!lwip_unpack_name(&address, udp->family, udp->options.v6only, &request->name))
-            return EAFNOSUPPORT;
+        rc = lwip_unpack_name(&address, udp->family, udp->options.v6only, &request->name);
+        if (rc != E_OK)
+            return rc;
 #if CONF_WITH_NATIVE_IP
         if (!lwip_socket_local_address(&address))
             return EACCDN;
 #endif
         return udp_error(lwip_udp_bind_port(pcb, &address, request->name.port));
     case UDP_CONNECT:
-        if (!lwip_unpack_name(&address, udp->family, udp->options.v6only, &request->name) ||
-            !IP_ADDR_PCB_VERSION_MATCH(pcb, &address))
+        rc = lwip_unpack_name(&address, udp->family, udp->options.v6only, &request->name);
+        if (rc != E_OK)
+            return rc;
+        if (!IP_ADDR_PCB_VERSION_MATCH(pcb, &address))
             return EAFNOSUPPORT;
+#if CONF_WITH_NATIVE_IP
+        if (!lwip_socket_same_zone(&pcb->local_ip, &address))
+            return EACCDN;
+#endif
         if (!pcb->local_port) {
             error = lwip_udp_bind_port(pcb, &pcb->local_ip, 0);
             if (error != ERR_OK)
@@ -217,10 +234,13 @@ static LONG dispatch_udp(const LWIP_COMMAND_ARGS *args)
         lwip_pack_name(&request->name, udp->family, &pcb->remote_ip, pcb->remote_port);
         return E_OK;
     case UDP_SEND:
-        if (request->addressed &&
-            (!lwip_unpack_name(&address, udp->family, udp->options.v6only, &request->name) ||
-             !IP_ADDR_PCB_VERSION_MATCH(pcb, &address)))
-            return EAFNOSUPPORT;
+        if (request->addressed) {
+            rc = lwip_unpack_name(&address, udp->family, udp->options.v6only, &request->name);
+            if (rc != E_OK)
+                return rc;
+            if (!IP_ADDR_PCB_VERSION_MATCH(pcb, &address))
+                return EAFNOSUPPORT;
+        }
         return udp_send_request(pcb, request, &address);
     case UDP_SET_OPTION:
         return udp_set_option(udp, request->option, request->value);
@@ -259,8 +279,10 @@ void lwip_udp_retire(void)
         LWIP_UDP_SOCKET *udp = &sockets[i];
 
         if (udp->retiring) {
-            udp_remove(udp->pcb);
+            if (udp->pcb)
+                udp_remove(udp->pcb);
             udp->pcb = NULL;
+            udp->scope = UDP_SCOPE_LIVE;
             udp->head = udp->queued = udp->queued_bytes = 0;
             udp->retiring = FALSE;
         }
@@ -311,6 +333,46 @@ LONG lwip_udp_send(LWIP_UDP_SOCKET *udp, const IP_SOCKET_NAME *name, const void 
         request.name = *name;
     return lwip_command_call(dispatch_udp, &request);
 }
+
+BOOL lwip_udp_scope_lost(const LWIP_UDP_SOCKET *udp)
+{
+    return udp->scope != UDP_SCOPE_LIVE;
+}
+
+LONG lwip_udp_scope_error(const LWIP_UDP_SOCKET *udp)
+{
+    return udp->scope == UDP_SCOPE_FAILED ? EACCDN : E_OK;
+}
+
+void lwip_udp_clear_scope_error(LWIP_UDP_SOCKET *udp)
+{
+    if (udp->scope == UDP_SCOPE_FAILED) {
+        udp->scope = UDP_SCOPE_LOST;
+        fpoll_notify();
+    }
+}
+
+#if CONF_WITH_NATIVE_IP
+void lwip_udp_retire_scope(unsigned zone)
+{
+    unsigned i;
+
+    ptos_lwip_assert_core();
+    for (i = 0; i < ARRAY_SIZE(sockets); i++) {
+        LWIP_UDP_SOCKET *udp = &sockets[i];
+        struct udp_pcb *pcb = udp->pcb;
+
+        if (!pcb || (!lwip_address_in_zone(&pcb->local_ip, zone) &&
+                     !lwip_address_in_zone(&pcb->remote_ip, zone)))
+            continue;
+        udp_remove(pcb);
+        udp->pcb = NULL;
+        udp->head = udp->queued = udp->queued_bytes = 0;
+        udp->scope = UDP_SCOPE_FAILED;
+        fpoll_notify();
+    }
+}
+#endif
 
 const LWIP_UDP_RECORD *lwip_udp_peek(const LWIP_UDP_SOCKET *udp)
 {

@@ -33,7 +33,8 @@ static BOOL receive_ready(void *argument)
 {
     const UDP_WAIT *wait = argument;
 
-    return lwip_core_status() != E_OK || fd_invalid(wait->endpoint) || lwip_udp_peek(wait->file->udp) ||
+    return lwip_core_status() != E_OK || fd_invalid(wait->endpoint) ||
+        lwip_udp_scope_lost(wait->file->udp) || lwip_udp_peek(wait->file->udp) ||
         (wait->file->file.fp.flags & GEMDOS_O_NDELAY);
 }
 
@@ -49,7 +50,7 @@ static LONG receive_wait(UDP_WAIT *wait, ULONG flags)
             return EACCDN;
         if (fd_invalid(wait->endpoint))
             return EIHNDL;
-        if (lwip_core_status() != E_OK)
+        if (lwip_core_status() != E_OK || lwip_udp_scope_lost(wait->file->udp))
             return EACCDN;
         if (lwip_udp_peek(wait->file->udp))
             return E_OK;
@@ -164,6 +165,8 @@ static long _cdecl udp_ready(const FILEPTR *fp, UWORD events)
 
     if (lwip_core_status() != E_OK)
         return FS_READY_ERROR | FS_READY_HANGUP;
+    if (lwip_udp_scope_lost(file->udp))
+        return FS_READY_HANGUP | (lwip_udp_scope_error(file->udp) ? FS_READY_ERROR : 0);
     if (lwip_udp_peek(file->udp))
         ready |= FS_READY_READ;
     return ready & events;
@@ -171,6 +174,7 @@ static long _cdecl udp_ready(const FILEPTR *fp, UWORD events)
 
 static long _cdecl udp_ioctl(FILEPTR *fp, UWORD command, void *value, ULONG size)
 {
+    const UDP_FILE *file = (const UDP_FILE *)fp;
     LONG *out = value;
     const LWIP_UDP_RECORD *record;
 
@@ -184,11 +188,11 @@ static long _cdecl udp_ioctl(FILEPTR *fp, UWORD command, void *value, ULONG size
         fpoll_notify();
         return E_OK;
     case GEMDOS_FIONREAD:
-        record = lwip_udp_peek(((UDP_FILE *)fp)->udp);
+        record = lwip_udp_peek(file->udp);
         *out = record ? record->length : 0;
         return E_OK;
     case GEMDOS_FIONWRITE:
-        *out = lwip_udp_options(((UDP_FILE *)fp)->udp)->send_limit;
+        *out = lwip_udp_scope_lost(file->udp) ? 0 : lwip_udp_options(file->udp)->send_limit;
         return E_OK;
     case GEMDOS_FIOEXCEPT:
         *out = 0;
@@ -306,10 +310,14 @@ static LONG udp_call(const SOCKET_ENDPOINT *endpoint, const SOCKET_REQUEST *requ
             return ip_socket_write_option(file->family, FALSE, option, lwip_udp_options(file->udp));
         switch (option->name) {
         case PTOS_SO_TYPE: value = PTOS_SOCK_DGRAM; break;
-        case PTOS_SO_ERROR: case PTOS_SO_ACCEPTCONN: value = 0; break;
+        case PTOS_SO_ERROR: value = -lwip_udp_scope_error(file->udp); break;
+        case PTOS_SO_ACCEPTCONN: value = 0; break;
         default: return ip_socket_write_option(file->family, FALSE, option, lwip_udp_options(file->udp));
         }
-        return socket_write_option(option->value, option->length, &value, sizeof(value));
+        rc = socket_write_option(option->value, option->length, &value, sizeof(value));
+        if (rc == E_OK && option->name == PTOS_SO_ERROR && value && value == -lwip_udp_scope_error(file->udp))
+            lwip_udp_clear_scope_error(file->udp);
+        return rc;
     case GEMDOS_FSETSOCKOPT:
         rc = ip_socket_read_option(file->family, FALSE, option, &kind, &value);
         if (rc != E_OK)
