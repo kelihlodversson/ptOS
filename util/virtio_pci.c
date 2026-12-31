@@ -476,7 +476,7 @@ void virtio_probe_pci(void)
 
     CHECK(read_capability(&unused, PCI_CAP_MIN_OFFSET, 6, VIRTIO_CAP_VENDOR_DATA) == PCI_SUCCESSFUL);
     CHECK(read_capability(&unused, PCI_CAP_MIN_OFFSET, 6, VIRTIO_CAP_COMMON) == PCI_BAD_RESOURCE);
-    result = virtio_pci_find(4, 0, &unused);
+    result = virtio_pci_find(4, first_fixture, &unused);
     if (result == PCI_DEVICE_NOT_FOUND)
         return;                        /* The main suite requires the PCI fixture receipts. */
     CHECK(result == PCI_SUCCESSFUL);
