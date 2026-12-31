@@ -267,10 +267,10 @@ start_vm() {
     disk=$work/disk-$label
     mkdir -p "$disk"
     cp -R "$top/test-dir/." "$disk/"
-    production_net=hubport,id=production,hubid=1
+    production_other_net=hubport,id=production-other,hubid=2
     if [ "$label" = suite ] && [ "$native_ip" = true ]; then
         start_ip_peer
-        production_net=user,id=production,net=192.0.2.0/24,host=192.0.2.2,ipv6-prefix=2001:db8::,ipv6-prefixlen=64,ipv6-host=2001:db8::2
+        production_other_net=user,id=production-other,net=198.51.100.0/24,host=198.51.100.2,ipv6-prefix=2001:db8:1::,ipv6-prefixlen=64,ipv6-host=2001:db8:1::2
     fi
     if [ "$label" = cuis ]; then
         harness=runtests.tos
@@ -382,9 +382,9 @@ c.save(sys.argv[1])' "$disk/GEMSYS/FONTS/LIBSANS.TTC" \
                 -device virtio-rng-device,rng=trusted-entropy,max-bytes=16,period=10
         fi
         if [ "$native_ip" = true ] && { [ "$suite_network" = true ] || [ "$label" = coldboot ]; }; then
-            set -- "$@" -netdev "$production_net" \
+            set -- "$@" -netdev hubport,id=production,hubid=1 \
                 -device virtio-net-device,netdev=production,mac=52:54:00:12:24:01 \
-                -netdev hubport,id=production-other,hubid=2 \
+                -netdev "$production_other_net" \
                 -device virtio-net-device,netdev=production-other,mac=52:54:00:12:24:02
         fi
         if [ "$label" = suite ] &&
@@ -489,9 +489,9 @@ c.save(sys.argv[1])' "$disk/GEMSYS/FONTS/LIBSANS.TTC" \
                 -device virtio-rng-pci,disable-legacy=on,addr=04,rng=trusted-entropy,max-bytes=16,period=10
         fi
         if [ "$native_ip" = true ] && { [ "$suite_network" = true ] || [ "$label" = coldboot ]; }; then
-            set -- "$@" -netdev "$production_net" \
+            set -- "$@" -netdev hubport,id=production,hubid=1 \
                 -device virtio-net-pci,disable-legacy=on,netdev=production,mac=52:54:00:12:24:01,addr=09,romfile= \
-                -netdev hubport,id=production-other,hubid=2 \
+                -netdev "$production_other_net" \
                 -device virtio-net-pci,disable-legacy=on,netdev=production-other,mac=52:54:00:12:24:02,addr=0a,romfile=
         fi
         if [ "$label" = suite ] &&

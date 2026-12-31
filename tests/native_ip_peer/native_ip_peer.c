@@ -139,11 +139,11 @@ void test_native_ip_peer(void)
     PTOS_IP_IF_CONFIG nic = {.version = PTOS_IP_IF_VERSION, .size = sizeof(nic)};
     PTOS_IP_IF_CONFIG config = {
         .version = PTOS_IP_IF_VERSION, .size = sizeof(config), .flags = PTOS_IP_IF_UP,
-        .ipv4 = {192, 0, 2, 1}, .mask = {255, 255, 255, 0},
-        .ipv6 = {0x20, 1, 0x0d, 0xb8, [15] = 1},
+        .ipv4 = {198, 51, 100, 15}, .mask = {255, 255, 255, 0},
+        .ipv6 = {0x20, 1, 0x0d, 0xb8, [5] = 1, [15] = 15},
     };
-    IP_ADDRESS peer4 = {.v4 = {.family = AF_INET, .address = {192, 0, 2, 2}}};
-    IP_ADDRESS peer6 = {.v6 = {.family = PTOS_AF_INET6, .address = {0x20, 1, 0x0d, 0xb8, [15] = 2}}};
+    IP_ADDRESS peer4 = {.v4 = {.family = AF_INET, .address = {198, 51, 100, 2}}};
+    IP_ADDRESS peer6 = {.v6 = {.family = PTOS_AF_INET6, .address = {0x20, 1, 0x0d, 0xb8, [5] = 1, [15] = 2}}};
     unsigned char ports[8];
     FILE *file = fopen("C:\\IPPEER.DAT", "rb");
     unsigned i;
@@ -168,13 +168,14 @@ void test_native_ip_peer(void)
 
     control = socket(AF_INET, SOCK_DGRAM, 0);
     if (control < 0 || Fcntl(control, (long)&nic, PTOS_IP_IF_NEXT) != 0 ||
-        strcmp(nic.name, "vnet") || nic.unit != 0 || nic.flags != PTOS_IP_IF_CARRIER) {
-        ptest_fail("expected an unconfigured vnet0");
+        Fcntl(control, (long)&nic, PTOS_IP_IF_NEXT) != 0 ||
+        strcmp(nic.name, "vnet") || nic.unit != 1 || nic.flags != PTOS_IP_IF_CARRIER) {
+        ptest_fail("expected an unconfigured vnet1");
         goto done;
     }
     config.id = nic.id;
     if (Fcntl(control, (long)&config, PTOS_IP_IF_SET) != 0) {
-        ptest_fail("unable to configure vnet0");
+        ptest_fail("unable to configure vnet1");
         goto done;
     }
     for (i = 0; i < 40; i++) {
