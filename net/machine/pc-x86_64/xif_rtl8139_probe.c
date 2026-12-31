@@ -11,17 +11,20 @@
 #define CHECK(expr) do { if (!(expr)) panic("RTL8139 fixture: %s", #expr); } while (0)
 #define RTL8139_PROBE_POLLS 10000U
 #define RTL8139_PROBE_FRAME 1414U
+#define ETHERNET_MIN_FRAME 60U
 #define RTL8139_PROBE_BURST 25U /* Advance beyond the 32 KiB RX ring. */
 
 static void exchange(ULONG sender, ULONG receiver, const UBYTE *source, const UBYTE *target, UWORD length, UBYTE marker)
 {
     UBYTE expected[RTL8139_PROBE_FRAME];
+    UWORD wire_length = length < ETHERNET_MIN_FRAME ? ETHERNET_MIN_FRAME : length;
     BUF *buf;
     unsigned attempt;
     LONG result = EAGAIN;
 
-    CHECK(length <= sizeof(expected));
+    CHECK(length >= PTOS_XIF_ETH_HEADER_SIZE && wire_length <= sizeof(expected));
     memset(expected, marker, length);
+    memset(expected + length, 0, wire_length - length);
     memcpy(expected, target, PTOS_XIF_ETH_ADDR_SIZE);
     memcpy(expected + PTOS_XIF_ETH_ADDR_SIZE, source, PTOS_XIF_ETH_ADDR_SIZE);
     expected[12] = PKTYPE_ARP >> 8;
@@ -41,7 +44,7 @@ static void exchange(ULONG sender, ULONG receiver, const UBYTE *source, const UB
         virtio_net_poll();
         buf = ptos_xif_recv(receiver);
         if (buf) {
-            CHECK(buf->dend - buf->dstart == length && !memcmp(buf->dstart, expected, length));
+            CHECK(buf->dend - buf->dstart == wire_length && !memcmp(buf->dstart, expected, wire_length));
             buf_deref(buf, BUF_NORMAL);
             return;
         }
@@ -75,7 +78,10 @@ void xif_rtl8139_probe(void)
         exchange(peer, rtl, peer_info.address, rtl_info.address, RTL8139_PROBE_FRAME, i);
     exchange(peer, rtl, peer_info.address, multicast, 60, 0x86);
     for (i = 0; i < 6; i++)
-        exchange(rtl, peer, rtl_info.address, peer_info.address, 60, 0x60 + i);
+        exchange(rtl, peer, rtl_info.address, peer_info.address, ETHERNET_MIN_FRAME, 0x60 + i);
+    /* All slots contain a previous full frame. The short frame must replace
+     * the old tail with zeroes before the adapter reads it. */
+    exchange(rtl, peer, rtl_info.address, peer_info.address, 42, 0x21);
     CHECK(xif_rtl8139_stop() && !ptos_xif_get(rtl, &rtl_info));
     CHECK(pci_read_config_word(handle, PCI_CONFIG_COMMAND, &command) == PCI_SUCCESSFUL && command == original);
     replacement = xif_rtl8139_start();
