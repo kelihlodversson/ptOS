@@ -12,5 +12,6 @@ ULONG xif_rtl8139_start(void);
 BOOL xif_rtl8139_poll(void);
 BOOL xif_rtl8139_stop(void);
 void xif_rtl8139_probe(void);
+void xif_rtl8139_probe_rx_records(void);
 
 #endif

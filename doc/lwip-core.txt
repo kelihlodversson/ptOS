@@ -175,7 +175,8 @@ keeps the static DMA storage reserved and prevents reopening the port.
 The existing x86 main boot connects QEMU's RTL8139 to a virtio-net peer
 through the private Ethernet hub. The test crosses the receive-ring
 boundary, exchanges unicast and multicast, cycles the transmit slots and
-exchanges traffic after a reset and reopen. The Atari CTPCI glue and the
+exchanges traffic after a reset and reopen. The receive-record fixture
+also drops a bounded oversized frame and delivers the next valid frame. The Atari CTPCI glue and the
 physical card are outside this PC qualification.
 
 IP interface configuration

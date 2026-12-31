@@ -84,5 +84,6 @@ void xif_rtl8139_probe(void)
     CHECK(xif_rtl8139_stop() && !ptos_xif_get(replacement, &rtl_info));
     CHECK(pci_read_config_word(handle, PCI_CONFIG_COMMAND, &command) == PCI_SUCCESSFUL && command == original);
     CHECK(virtio_net_stop(0) && !ptos_xif_get(peer, &peer_info));
+    xif_rtl8139_probe_rx_records();
     kprintf("native XIF FreeMiNT RTL8139 PCI Ethernet: PASS\r\n");
 }

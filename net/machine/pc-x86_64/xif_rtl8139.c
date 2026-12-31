@@ -33,6 +33,7 @@
  * SUCH DAMAGE.
  */
 #include "emutos.h"
+#include "biosext.h"
 #include "gemerror.h"
 #include "pci.h"
 #include "ptos_xif.h"
@@ -288,6 +289,37 @@ failed:
     return 0;
 }
 
+enum receive_result {
+    RECEIVE_PENDING,
+    RECEIVE_CONSUMED,
+    RECEIVE_INVALID,
+};
+
+static enum receive_result receive_record(struct netif *interface, const UBYTE *record, UWORD *cursor)
+{
+    ULONG header, length;
+    BUF *buf;
+
+    memcpy(&header, record, sizeof(header));
+    length = header >> 16;
+    if (length == RTL_RX_DMA_IN_PROGRESS)
+        return RECEIVE_PENDING;
+    if (length < RTL_FCS_BYTES || length > RTL_RX_WRAP_PAD)
+        return RECEIVE_INVALID;
+    if (length >= PTOS_XIF_ETH_HEADER_SIZE + RTL_FCS_BYTES && length <= RTL_MAX_FRAME_BYTES + RTL_FCS_BYTES &&
+        (header & (RTL_RX_OK | RTL_RX_ERROR_MASK)) == RTL_RX_OK) {
+        buf = buf_alloc(length - RTL_FCS_BYTES, 0, BUF_NORMAL);
+        if (buf) {
+            memcpy(buf->dstart, record + RTL_RX_PREFIX_BYTES, length - RTL_FCS_BYTES);
+            buf->dend += length - RTL_FCS_BYTES;
+            ptos_xif_input_frame(interface, buf);
+        }
+    }
+    /* Oversized and errored packets can still have a reclaimable record. */
+    *cursor = (UWORD)((*cursor + length + RTL_RX_PREFIX_BYTES + 3U) & ~3U);
+    return RECEIVE_CONSUMED;
+}
+
 BOOL xif_rtl8139_poll(void)
 {
     unsigned work;
@@ -301,28 +333,17 @@ BOOL xif_rtl8139_poll(void)
         goto failed;
     for (work = 0; work < RTL_RX_BUDGET; work++) {
         const UBYTE *record = receive_ring + (device.rx_cursor & (RTL_RX_RING_BYTES - 1U));
-        ULONG header, length;
-        BUF *buf;
+        enum receive_result result;
 
         if (port_inb(device.io + RTL_COMMAND) & RTL_CMD_EMPTY)
             break;
-        /* Read the status and length only after observing the device cursor. */
+        /* Read the record only after observing the device cursor. */
         __asm__ volatile("" : : : "memory");
-        memcpy(&header, record, sizeof(header));
-        length = header >> 16;
-        if (length == RTL_RX_DMA_IN_PROGRESS)
+        result = receive_record(&device.interface, record, &device.rx_cursor);
+        if (result == RECEIVE_PENDING)
             break;
-        if (length < PTOS_XIF_ETH_HEADER_SIZE + RTL_FCS_BYTES || length > RTL_MAX_FRAME_BYTES + RTL_FCS_BYTES)
+        if (result == RECEIVE_INVALID)
             goto failed;
-        if ((header & (RTL_RX_OK | RTL_RX_ERROR_MASK)) == RTL_RX_OK) {
-            buf = buf_alloc(length - RTL_FCS_BYTES, 0, BUF_NORMAL);
-            if (buf) {
-                memcpy(buf->dstart, record + RTL_RX_PREFIX_BYTES, length - RTL_FCS_BYTES);
-                buf->dend += length - RTL_FCS_BYTES;
-                ptos_xif_input_frame(&device.interface, buf);
-            }
-        }
-        device.rx_cursor = (UWORD)((device.rx_cursor + length + RTL_RX_PREFIX_BYTES + 3U) & ~3U);
         __asm__ volatile("" : : : "memory");
         port_outw(device.io + RTL_RX_CURSOR, (UWORD)(device.rx_cursor - RTL_RX_CURSOR_BIAS));
     }
@@ -332,4 +353,47 @@ BOOL xif_rtl8139_poll(void)
 failed:
     xif_rtl8139_stop();
     return FALSE;
+}
+
+#define RX_CHECK(expr) do { if (!(expr)) panic("RTL8139 receive fixture: %s", #expr); } while (0)
+
+void xif_rtl8139_probe_rx_records(void)
+{
+    struct netif interface = {
+        .name = "rtlrx", .hwtype = HWTYPE_ETH, .mtu = PTOS_XIF_ETH_MTU_MAX,
+        .hwlocal = {.len = PTOS_XIF_ETH_ADDR_SIZE, .adr.bytes = {2, 0, 0, 0, 0, 1}},
+        .rcv = {.maxqlen = 1},
+    };
+    UBYTE record[RTL_RX_PREFIX_BYTES + RTL_RX_WRAP_PAD] = {0};
+    ULONG length = RTL_MAX_FRAME_BYTES + RTL_FCS_BYTES + 1U;
+    ULONG header = (length << 16) | RTL_RX_OK;
+    UWORD cursor = RTL_RX_RING_BYTES - RTL_RX_PREFIX_BYTES, next;
+    ULONG id;
+    BUF *buf;
+
+    RX_CHECK(if_register(&interface) == E_OK);
+    id = ptos_xif_id(&interface);
+    next = (UWORD)((cursor + RTL_RX_PREFIX_BYTES + length + 3U) & ~3U);
+    memcpy(record, &header, sizeof(header));
+    RX_CHECK(receive_record(&interface, record, &cursor) == RECEIVE_CONSUMED);
+    RX_CHECK(cursor == next && !ptos_xif_recv(id));
+
+    header = (RTL_RX_DMA_IN_PROGRESS << 16);
+    memcpy(record, &header, sizeof(header));
+    RX_CHECK(receive_record(&interface, record, &cursor) == RECEIVE_PENDING && cursor == next);
+    header = ((RTL_RX_WRAP_PAD + 1U) << 16) | RTL_RX_OK;
+    memcpy(record, &header, sizeof(header));
+    RX_CHECK(receive_record(&interface, record, &cursor) == RECEIVE_INVALID && cursor == next);
+
+    header = ((RTL_MIN_FRAME_BYTES + RTL_FCS_BYTES) << 16) | RTL_RX_OK;
+    memcpy(record, &header, sizeof(header));
+    record[RTL_RX_PREFIX_BYTES + 12U] = PKTYPE_ARP >> 8;
+    record[RTL_RX_PREFIX_BYTES + 13U] = (UBYTE)PKTYPE_ARP;
+    RX_CHECK(receive_record(&interface, record, &cursor) == RECEIVE_CONSUMED);
+    RX_CHECK(cursor == next + RTL_RX_PREFIX_BYTES + RTL_MIN_FRAME_BYTES + RTL_FCS_BYTES);
+    buf = ptos_xif_recv(id);
+    RX_CHECK(buf && buf->dend - buf->dstart == RTL_MIN_FRAME_BYTES);
+    RX_CHECK(!memcmp(buf->dstart, record + RTL_RX_PREFIX_BYTES, RTL_MIN_FRAME_BYTES));
+    buf_deref(buf, BUF_NORMAL);
+    RX_CHECK(if_deregister(&interface) == 1);
 }
