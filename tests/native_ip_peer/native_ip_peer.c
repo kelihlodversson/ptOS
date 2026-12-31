@@ -241,11 +241,6 @@ void test_native_ip_peer(void)
     }
     config.id = nic.id;
     stats.id = nic.id;
-    if (Fcntl(control, (long)&stats, PTOS_IP_IF_STATS) != 0) {
-        ptest_fail("unable to read the Linux peer interface counters");
-        goto done;
-    }
-    before = stats.counters;
     if (Fcntl(control, (long)&config, PTOS_IP_IF_SET) != 0) {
         ptest_fail("unable to configure the Linux peer's interface");
         goto done;
@@ -258,7 +253,10 @@ void test_native_ip_peer(void)
     }
     if (i == 40) {
         ptest_fail("IPv6 duplicate address detection did not finish");
+    } else if (Fcntl(control, (long)&stats, PTOS_IP_IF_STATS) != 0) {
+        ptest_fail("unable to read the Linux peer interface counters");
     } else {
+        before = stats.counters;
         ptest_pass();
         for (i = 0; i < 4; i++) {
             ptest_begin(names[i]);
