@@ -115,6 +115,16 @@ void test_native_ip(void)
     static const IP_ADDRESS peer6 = {
         .v6 = {.family = PTOS_AF_INET6, .port = {0, 9}, .address = {0x20, 1, 0x0d, 0xb8, [15] = 2}},
     };
+    static const IP_ADDRESS broadcast4 = {
+        .v4 = {.family = PTOS_AF_INET, .port = {0, 9}, .address = {192, 0, 2, 255}},
+    };
+    static const IP_ADDRESS mapped_broadcast = {
+        .v6 = {.family = PTOS_AF_INET6, .port = {0, 9},
+               .address = {[10] = 0xff, [11] = 0xff, 192, 0, 2, 255}},
+    };
+    static const IP_ADDRESS multicast6 = {
+        .v6 = {.family = PTOS_AF_INET6, .port = {0, 9}, .address = {0xff, 0x0e, [15] = 1}},
+    };
     static const IP_ADDRESS mapped_any = {
         .v6 = {.family = PTOS_AF_INET6, .port = {0, 9}, .address = {[10] = 0xff, [11] = 0xff}},
     };
@@ -157,6 +167,17 @@ void test_native_ip(void)
     CHECK(getsockname(udp4, &local.sa, &length) == 0 && length == sizeof(local.v4) &&
           local.v4.family == AF_INET && local.v4.port[0] >= 192 &&
           !memcmp(local.v4.address, config.ipv4, sizeof(config.ipv4)));
+    CHECK(sendto(udp4, "B", 1, MSG_DONTWAIT, &broadcast4.sa, sizeof(broadcast4.v4)) == -1 &&
+          errno == EINVAL);
+    CHECK(sendto(udp6, "B", 1, MSG_DONTWAIT, &mapped_broadcast.sa, sizeof(mapped_broadcast.v6)) == -1 &&
+          errno == EINVAL);
+    bound = socket(PTOS_AF_INET6, SOCK_STREAM, 0);
+    CHECK(bound >= 0);
+    if (bound >= 0) {
+        CHECK(connect(bound, &mapped_broadcast.sa, sizeof(mapped_broadcast.v6)) == -1 && errno == EINVAL);
+        CHECK(connect(bound, &multicast6.sa, sizeof(multicast6.v6)) == -1 && errno == EINVAL);
+        close(bound);
+    }
     CHECK(connect(udp6, &peer6.sa, sizeof(peer6.v6)) == 0);
     length = sizeof(local);
     CHECK(getsockname(udp6, &local.sa, &length) == 0 && length == sizeof(local.v6) &&

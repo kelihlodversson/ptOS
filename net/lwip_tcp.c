@@ -8,6 +8,7 @@
 #include "lwip_probe.h"
 #include "lwip_random.h"
 #include "lwip_stream.h"
+#include "lwip/ip.h"
 #include "lwip/memp.h"
 #include "lwip/priv/tcp_priv.h"
 #include "lwip/stats.h"
@@ -424,6 +425,9 @@ static LONG stream_connect(LWIP_STREAM *stream, const ip_addr_t *address, UWORD 
     u16_t old_local_port, old_remote_port;
     BOOL staged_bind;
     err_t error;
+#if CONF_WITH_NATIVE_IP
+    struct netif *netif;
+#endif
 
     switch (stream->status.state) {
     case STREAM_CONNECTING: return EALREADY;
@@ -435,8 +439,15 @@ static LONG stream_connect(LWIP_STREAM *stream, const ip_addr_t *address, UWORD 
     if (!IP_ADDR_PCB_VERSION_MATCH(pcb, address))
         return EAFNOSUPPORT;
 #if CONF_WITH_NATIVE_IP
+    if (ip_addr_ismulticast(address))
+        return EINVAL;
     if (ip_addr_isloopback(&pcb->local_ip) && !lwip_socket_local_address(address))
         return EACCDN;
+    netif = pcb->netif_idx ? netif_get_by_index(pcb->netif_idx) : ip_route(&pcb->local_ip, address);
+    if (!netif)
+        return EACCDN;
+    if (ip_addr_isbroadcast(address, netif))
+        return EINVAL;
 #endif
     old_local = pcb->local_ip;
     old_remote = pcb->remote_ip;

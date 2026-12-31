@@ -23,6 +23,9 @@
 #define LWIP_HOOK_FILENAME "lwip_random.h"
 #define LWIP_HOOK_TCP_ISN ptos_lwip_tcp_isn
 #if CONF_WITH_NATIVE_IP
+/* The native socket API does not expose SO_BROADCAST yet. Keep the
+ * upstream send check active so UDP cannot transmit IPv4 broadcasts. */
+#define IP_SOF_BROADCAST 1
 #define LWIP_HOOK_IP4_ROUTE_SRC ptos_lwip_ip4_route
 #define LWIP_HOOK_IP6_ROUTE ptos_lwip_ip6_route
 #endif

@@ -460,7 +460,9 @@ across four datagram slots. Shrinking a buffer preserves data already
 queued. FIONWRITE reports available TCP send space or the UDP payload
 limit.
 
-SO_BROADCAST and SO_LINGER return ENOPROTOOPT in the loopback profile.
+SO_BROADCAST and SO_LINGER return ENOPROTOOPT. The native IP profile
+rejects IPv4 UDP broadcast sends with EINVAL, including mapped IPv6
+destinations. TCP accepts only unicast destinations.
 Scoped link-local addresses and interface configuration remain part of
 #1221.
 
