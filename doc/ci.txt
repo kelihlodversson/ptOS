@@ -138,6 +138,10 @@ overlapping prefixes and exercise routed UDP source selection,
 same-host traffic and TCP between private loopback and assigned
 interface addresses. Any additional full-suite graphics boots in
 these profiles also receive the trusted RNG and both interfaces.
+The primary boots also require IPv4 and IPv6 TCP and UDP exchanges
+between the guest BSD socket API and a loopback-only Linux socket peer
+through QEMU user networking. Guest and host both verify payload bytes,
+TCP half-close and EOF, and two distinct UDP datagram lengths.
 The cold-boot check keeps the Ethernet devices present without the
 trusted RNG. The runner requires the unseeded admission receipt for
 AF_INET and AF_INET6 returning EAGAIN and for AF_UNIX still opening.

@@ -65,6 +65,7 @@ fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/ptos-regression.XXXXXX")
 qemu_pid=
 cuis_input_pid=
+ip_peer_pid=
 qemu_status=0
 log=
 disk=
@@ -109,6 +110,10 @@ stop_vm() {
 
 cleanup() {
     stop_vm
+    if [ -n "$ip_peer_pid" ]; then
+        kill "$ip_peer_pid" 2>/dev/null
+        wait "$ip_peer_pid" 2>/dev/null
+    fi
     rm -rf "$work"
 }
 trap cleanup EXIT
@@ -130,6 +135,11 @@ record() {
 # the console log on x86-64: a missing firmware file or a bad drive option ends
 # up there, and the work directory is deleted on exit)
 show_logs() {
+    if [ -f "$work/ip-peer.log" ]; then
+        echo "::group::Linux socket peer ($machine)"
+        cat "$work/ip-peer.log"
+        echo "::endgroup::"
+    fi
     for l in $(cat "$logs"); do
         echo "::group::Console log ($machine, ${l##*/})"
         cat "$l" 2>/dev/null
@@ -229,6 +239,19 @@ for character in sys.argv[1] + "\r":
     esac
 }
 
+start_ip_peer() {
+    python3 "$tools/regression-ip-peer.py" "$disk/IPPEER.DAT" "$((limit + 120))" >"$work/ip-peer.log" 2>&1 &
+    ip_peer_pid=$!
+    n=0
+    while [ ! -f "$disk/IPPEER.DAT" ] && kill -0 "$ip_peer_pid" 2>/dev/null && [ "$n" -lt 10 ]; do
+        sleep 1
+        n=$((n + 1))
+    done
+    if [ ! -f "$disk/IPPEER.DAT" ]; then
+        die "Linux socket peer did not publish its ports" "never started"
+    fi
+}
+
 # start_vm <label>: boot a machine on a copy of test-dir/ and get it to the
 # EmuCON prompt on C:, or to the desktop's INF autorun.
 start_vm() {
@@ -244,6 +267,11 @@ start_vm() {
     disk=$work/disk-$label
     mkdir -p "$disk"
     cp -R "$top/test-dir/." "$disk/"
+    production_other_net=hubport,id=production-other,hubid=2
+    if [ "$label" = suite ] && [ "$native_ip" = true ]; then
+        start_ip_peer
+        production_other_net=user,id=production-other,net=198.51.100.0/24,host=198.51.100.2,ipv6-prefix=2001:db8:1::,ipv6-prefixlen=64,ipv6-host=2001:db8:1::2
+    fi
     if [ "$label" = cuis ]; then
         harness=runtests.tos
         [ "$vector_autorun" != true ] || harness=runvec.tos
@@ -356,7 +384,7 @@ c.save(sys.argv[1])' "$disk/GEMSYS/FONTS/LIBSANS.TTC" \
         if [ "$native_ip" = true ] && { [ "$suite_network" = true ] || [ "$label" = coldboot ]; }; then
             set -- "$@" -netdev hubport,id=production,hubid=1 \
                 -device virtio-net-device,netdev=production,mac=52:54:00:12:24:01 \
-                -netdev hubport,id=production-other,hubid=2 \
+                -netdev "$production_other_net" \
                 -device virtio-net-device,netdev=production-other,mac=52:54:00:12:24:02
         fi
         if [ "$label" = suite ] &&
@@ -463,7 +491,7 @@ c.save(sys.argv[1])' "$disk/GEMSYS/FONTS/LIBSANS.TTC" \
         if [ "$native_ip" = true ] && { [ "$suite_network" = true ] || [ "$label" = coldboot ]; }; then
             set -- "$@" -netdev hubport,id=production,hubid=1 \
                 -device virtio-net-pci,disable-legacy=on,netdev=production,mac=52:54:00:12:24:01,addr=09,romfile= \
-                -netdev hubport,id=production-other,hubid=2 \
+                -netdev "$production_other_net" \
                 -device virtio-net-pci,disable-legacy=on,netdev=production-other,mac=52:54:00:12:24:02,addr=0a,romfile=
         fi
         if [ "$label" = suite ] &&
@@ -639,6 +667,34 @@ finish_cuis_input() {
     fi
 }
 
+finish_ip_peer() {
+    [ -n "$ip_peer_pid" ] || return 0
+    for exchange in 'IPv4 TCP' 'IPv4 UDP' 'IPv6 TCP' 'IPv6 UDP'; do
+        if ! grep -aqF "  external $exchange... PASS" "$suite_log"; then
+            record "Linux socket peer" FAIL "missing guest receipt for $exchange"
+            kill "$ip_peer_pid" 2>/dev/null
+            wait "$ip_peer_pid" 2>/dev/null
+            ip_peer_pid=
+            return
+        fi
+    done
+
+    n=0
+    while kill -0 "$ip_peer_pid" 2>/dev/null && [ "$n" -lt 5 ]; do
+        sleep 1
+        n=$((n + 1))
+    done
+    if kill -0 "$ip_peer_pid" 2>/dev/null; then
+        kill "$ip_peer_pid" 2>/dev/null
+    fi
+    if wait "$ip_peer_pid"; then
+        record "Linux socket peer" PASS
+    else
+        record "Linux socket peer" FAIL "host exchange did not finish successfully"
+    fi
+    ip_peer_pid=
+}
+
 # -- machine 1: the suite, then the power off ---------------------------------
 
 start_vm suite
@@ -687,6 +743,7 @@ while [ "$n" -lt "$limit" ]; do
 done
 suite_log=$log
 finish_cuis_input
+finish_ip_peer
 
 if [ "${machine#raspi}" = "$machine" ] && grep -aq 'All tests passed\.' "$suite_log" && ! grep -aq 'FAIL' "$suite_log"; then
     if [ "$machine" = pc-x86_64 ] && [ "$autorun" = true ]; then
