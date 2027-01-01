@@ -411,6 +411,16 @@ writable local file first rather than used in place. `-cpu qemu64,+pdpe1gb`
 is required because QEMU's default `qemu64` CPU does not advertise the 1 GiB
 page support needed by the x86-64 physical-memory map.
 
+The standard PC build enables PCI configuration mechanism 1. It discovers
+conventional PCI and PCIe functions in segment 0 using firmware-assigned
+bus numbers. The shared PCI API exposes the first 256 bytes of configuration
+space and reports assigned I/O and memory BAR addresses and sizes, including
+64-bit memory BARs. Discovery restores the BAR values and PCI command
+register after sizing. PC BAR descriptors carry bus addresses; the legacy
+PCI I/O, MMIO and address-translation helpers do not map them on PC.
+PCI interrupt hooks return PCI_FUNC_NOT_SUPPORTED until PC PCI interrupt
+routing is available.
+
 The defconfig intentionally sets `CONF_WITH_AES=n`, so this command is a
 headless EmuCON boot check. The UEFI GOP framebuffer also supports the AES and
 EmuDesk desktop: to test it, enable **AES -> Include the AES and the EmuDesk

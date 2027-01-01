@@ -57,6 +57,7 @@ typedef ULONG PCI_HANDLE;
 #define PCI_CONFIG_INTERRUPT_PIN  0x3dU
 
 #define PCI_STATUS_CAPABILITIES 0x0010U
+#define PCI_COMMAND_IO          0x0001U
 #define PCI_COMMAND_MEMORY      0x0002U
 #define PCI_COMMAND_BUS_MASTER  0x0004U
 #define PCI_COMMAND_INTX_DISABLE 0x0400U
@@ -66,9 +67,9 @@ typedef ULONG PCI_HANDLE;
 typedef struct {
     UWORD next;
     UWORD flags;
-    ULONG start;
-    ULONG length;
-    ULONG offset;
+    UQUAD start;             /* assigned bus address */
+    UQUAD length;
+    ULONG offset;            /* legacy CPU mapping adjustment, where supported */
     ULONG dmaoffset;
 } pci_resource_t;
 
@@ -91,6 +92,7 @@ LONG pci_write_config_word(PCI_HANDLE handle, UWORD reg, UWORD value);
 LONG pci_write_config_long(PCI_HANDLE handle, UWORD reg, ULONG value);
 /* Read an assigned memory BAR address without changing its size or decoding. */
 LONG pci_read_memory_bar(PCI_HANDLE handle, UWORD bar, UQUAD *address);
+/* Get the assigned BAR and its size. A descriptor does not map CPU access. */
 LONG pci_get_resource(PCI_HANDLE handle, UWORD bar, pci_resource_t *resource);
 LONG pci_read_mem_byte(PCI_HANDLE handle, ULONG address, UBYTE *value);
 LONG pci_read_mem_word(PCI_HANDLE handle, ULONG address, UWORD *value);

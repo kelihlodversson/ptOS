@@ -4,6 +4,10 @@
 #include "kowner.h"
 #include "pci_backend.h"
 
+#if !CONF_WITH_PCI_PC
+#error This file requires the PC PCI backend
+#endif
+
 #define PCI_CONF_ADDRESS 0xcf8
 #define PCI_CONF_DATA 0xcfc
 #define PCI_CONF_ENABLE 0x80000000UL
@@ -65,7 +69,8 @@ static const pci_backend_t pc_pci_backend = {
     .init = pc_pci_init,
     .read_config = pc_pci_read,
     .write_config = pc_pci_write,
-    .config_only = TRUE,
+    /* The PIC input number cannot be inferred from a firmware PCI line. */
+    .firmware_assigned = TRUE,
 };
 
 const pci_backend_t *pci_backend_get(void)
