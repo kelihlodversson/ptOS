@@ -397,6 +397,8 @@ static void pci_decode_bar(pci_device_t *device, UWORD bar, ULONG low, BOOL wide
     LONG result;
     pci_resource_t *resource;
 
+    if (!low)
+        return;
     if (wide && pci_read_config_raw(device, reg + 4U, 4, &high) != PCI_SUCCESSFUL)
         return;
     if (!io && mem_type == PCI_BAR_MEM_TYPE_MASK)
@@ -404,7 +406,8 @@ static void pci_decode_bar(pci_device_t *device, UWORD bar, ULONG low, BOOL wide
     if (!io && mem_type == PCI_BAR_MEM_TYPE_1M)
         address_mask &= 0xfffffUL;
     address = ((UQUAD)high << 32) | (low & address_mask);
-    if (!address)
+    /* A non-PC backend may map a BAR at bus address zero. */
+    if (!address && pci_backend->firmware_assigned)
         return;
 
     if (pci_write_config_raw(device, reg, 4, UINT32_MAX) != PCI_SUCCESSFUL)
