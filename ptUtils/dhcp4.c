@@ -294,6 +294,11 @@ static int wait_reply(const DHCP_CLIENT *client, uint32_t server, uint32_t addre
         if (length <= 0 || length > (long)sizeof(packet) || !parse_reply(client, packet, length, &candidate) ||
             (server && candidate.server != server))
             continue;
+        now = now_ms();
+        if (now < 0)
+            return errno;
+        if (now >= deadline)
+            return 0;
         if (wanted == DHCP_ACK && candidate.type == DHCP_NAK) {
             *reply = candidate;
             return 0;
@@ -320,33 +325,65 @@ static int set_socket(DHCP_CLIENT *client, unsigned flags)
     return 0;
 }
 
-static int acquire(DHCP_CLIENT *client, unsigned type, const DHCP_REPLY *selected,
-                   DHCP_REPLY *reply, int64_t *request_time)
+static int pause_until(int64_t deadline)
 {
-    int64_t sent_at = -1;
-    unsigned attempt;
-
-    for (attempt = 0; attempt < 4 && !stopping; attempt++) {
-        int64_t now = now_ms();
-        unsigned jitter = (client->xid >> (8 * attempt)) & 255U;
-        int error;
+    while (!stopping) {
+        int64_t now = now_ms(), remaining;
+        long rc;
 
         if (now < 0)
             return errno;
-        error = send_request(client, type, UINT32_MAX, 0, selected, now);
-        if (error && error != EAGAIN && error != EINTR)
+        remaining = deadline - now;
+        if (remaining <= 0)
+            return 0;
+        rc = Fpoll_time64(NULL, 0, remaining > 60000 ? 60000 : remaining);
+        if (rc < 0 && rc != -EINTR)
+            return -rc;
+    }
+    return EINTR;
+}
+
+static int exchange_bootstrap(DHCP_CLIENT *client, const DHCP_REPLY *selected, DHCP_REPLY *reply,
+                              unsigned timeout, int64_t *request_time)
+{
+    int64_t now = now_ms();
+    int error;
+
+    if (now < 0)
+        return errno;
+    reply->type = 0;
+    error = send_request(client, selected ? DHCP_REQUEST : DHCP_DISCOVER, UINT32_MAX, 0, selected, now);
+    if (error == EAGAIN || error == EINTR)
+        return pause_until(now + timeout);
+    if (error)
+        return error;
+    if (request_time)
+        *request_time = now;
+    return wait_reply(client, selected ? selected->server : 0, selected ? selected->address : 0,
+                      selected != NULL, now + timeout, reply);
+}
+
+static int acquire(DHCP_CLIENT *client, DHCP_REPLY *offer, DHCP_REPLY *reply, int64_t *request_time)
+{
+    unsigned attempt;
+
+    for (attempt = 0; attempt < 4 && !stopping; attempt++) {
+        unsigned timeout;
+        int error;
+
+        /* Restart discovery after a selecting timeout. Each ACK identifies
+         * exactly one selecting REQUEST and therefore one start time. */
+        if (attempt && (error = set_socket(client, 0)) != 0)
             return error;
-        if (!error)
-            sent_at = now;
-        error = wait_reply(client, selected ? selected->server : 0, selected ? selected->address : 0,
-                           selected != NULL, now + (3000L << attempt) + jitter, reply);
+        timeout = (3000U << attempt) + ((client->xid >> (8 * attempt)) & 255U);
+        error = exchange_bootstrap(client, NULL, offer, timeout, NULL);
         if (error)
             return error;
-        if (reply->type && sent_at >= 0) {
-            if (request_time)
-                *request_time = sent_at;
-            return 0;
-        }
+        if (!offer->type)
+            continue;
+        error = exchange_bootstrap(client, offer, reply, timeout, request_time);
+        if (error || reply->type)
+            return error;
     }
     return stopping ? EINTR : ETIMEDOUT;
 }
@@ -431,24 +468,6 @@ static int withdraw_lease(const DHCP_CLIENT *client, const DHCP_REPLY *lease, in
     return write_config(client, &config);
 }
 
-static int pause_until(int64_t deadline)
-{
-    while (!stopping) {
-        int64_t now = now_ms(), remaining;
-        long rc;
-
-        if (now < 0)
-            return errno;
-        remaining = deadline - now;
-        if (remaining <= 0)
-            return 0;
-        rc = Fpoll_time64(NULL, 0, remaining > 60000 ? 60000 : remaining);
-        if (rc < 0 && rc != -EINTR)
-            return -rc;
-    }
-    return EINTR;
-}
-
 static int renew_lease(DHCP_CLIENT *client, const DHCP_REPLY *lease, int64_t obtained,
                        DHCP_REPLY *reply, int64_t *request_time)
 {
@@ -515,6 +534,8 @@ static int renew_lease(DHCP_CLIENT *client, const DHCP_REPLY *lease, int64_t obt
             now = now_ms();
             if (now < 0)
                 return errno;
+            if (now >= obtained + span)
+                return ETIMEDOUT;
             if (usable_lease(reply) && lease_has_time(reply, *request_time, now))
                 return 0;
             error = pause_until(until);
@@ -573,9 +594,7 @@ int netcfg_dhcp4(long fd, const PTOS_IP_IF_CONFIG *initial, const char *name)
         raised = 1;
     }
     operation = "acquire DHCPv4 lease";
-    error = acquire(&client, DHCP_DISCOVER, NULL, &offer, NULL);
-    if (!error)
-        error = acquire(&client, DHCP_REQUEST, &offer, &lease, &obtained);
+    error = acquire(&client, &offer, &lease, &obtained);
     if (!error && stopping)
         error = EINTR;
     if (!error) {

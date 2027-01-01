@@ -96,7 +96,8 @@ def options(packet):
 def receive_request(conn, deadline):
     while True:
         remaining = deadline - time.monotonic()
-        require(remaining > 0, "DHCP fixture deadline expired")
+        if remaining <= 0:
+            raise TimeoutError("DHCP fixture deadline expired")
         conn.settimeout(remaining)
         size = struct.unpack("!I", read_exact(conn, 4))[0]
         require(14 <= size <= 2048, "invalid QEMU Ethernet frame length")
@@ -123,16 +124,19 @@ def receive_request(conn, deadline):
 def serve(conn, deadline):
     discover_xid = None
     selecting_count = 0
+    stale_selection = None
     renewed = False
     stale_request = None
     last_ack = 0
-    rebinding = False
-    while not rebinding:
+    rebind_request = None
+    while rebind_request is None:
         source, destination, packet, opts = receive_request(conn, deadline)
         kind = opts.get(53)
         if kind == b"\x01":
             require(source == ZERO and destination == BCAST_IP and packet[12:16] == ZERO and packet[10] & 128,
                     "DISCOVER must use the scoped bootstrap source")
+            if stale_selection is not None:
+                require(packet[4:8] != stale_selection[4:8], "restarted discovery reused the timed-out transaction")
             discover_xid = packet[4:8]
             send_dhcp(conn, packet, 2)
         elif kind == b"\x03" and opts.get(54) == SERVER_IP:
@@ -143,10 +147,12 @@ def serve(conn, deadline):
             if selecting_count == 1:
                 send_dhcp(conn, packet, 6)
             elif selecting_count == 2:
-                # The short lease starts with the retransmission. Timing it
-                # from the first request would already expire it.
+                stale_selection = packet
                 continue
             elif selecting_count == 3:
+                # The timed-out selection would already have expired this
+                # short address grant. Only the new transaction can bind it.
+                send_dhcp(conn, stale_selection, 5, unicast=True, lifetime=SHORT_LEASE, router=True)
                 send_dhcp(conn, packet, 5, unicast=True, lifetime=SHORT_LEASE)
                 last_ack = time.monotonic()
             else:
@@ -164,10 +170,19 @@ def serve(conn, deadline):
                 require(stale_request and stale_request[4:8] != packet[4:8],
                         "rebinding must use a fresh transaction")
                 send_dhcp(conn, stale_request, 5, unicast=True, lifetime=60, router=True)
-                rebinding = True
+                rebind_request = packet
             else:
                 stale_request = packet
-    time.sleep(max(0, last_ack + LEASE + 1 - time.monotonic()))
+    # Track the current rebind transaction and deliver its ACK after expiry.
+    late = last_ack + LEASE + 1
+    while time.monotonic() < late:
+        try:
+            _, destination, packet, opts = receive_request(conn, late)
+        except TimeoutError:
+            break
+        if destination == BCAST_IP and opts.get(53) == b"\x03":
+            rebind_request = packet
+    send_dhcp(conn, rebind_request, 5, unicast=True, lifetime=60, router=True)
     print("DHCPv4 peer NAK, acquisition, renewal and rebinding: PASS", flush=True)
 
 

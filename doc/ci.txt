@@ -158,9 +158,10 @@ static configuration, both families' peer traffic and cleanup.
 The other Ethernet interface on each primary boot connects to an isolated
 DHCPv4 peer. The guest verifies that credential rejection and DHCPNAK
 preserve static settings, applies a lease and withdraws it on expiry while
-keeping IPv6. The peer verifies the bootstrap source, a delayed unicast ACK
-after retransmission, scoped unicast renewal alongside an overlapping local
-address, and broadcast rebinding with rejection of a stale unicast ACK.
+keeping IPv6. The peer verifies the bootstrap source, a fresh selection
+after a timeout, scoped unicast renewal alongside an overlapping local
+address, and broadcast rebinding. It sends stale selection and renewal
+ACKs alongside valid traffic and sends a current rebind ACK after expiry.
 The guest checks that a router added at renewal selects the default route.
 The peer client uses public ptLibc BSD address types and numeric
 conversions. It verifies the public name/ID round trip for the peer
