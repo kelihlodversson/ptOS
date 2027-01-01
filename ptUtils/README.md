@@ -2,9 +2,9 @@
 
 ## netcfg
 
-`NETCFG.TOS` lists Ethernet interfaces and configures static IPv4 and IPv6
+`netcfg` lists Ethernet interfaces and configures static IPv4 and IPv6
 through the native XIF controls. A ptOS build with `CONF_WITH_NATIVE_IP=y`
-produces `obj/NETCFG.TOS`. The same binary is available through `make netcfg`
+produces `obj/netcfg`. The same binary is available through `make netcfg`
 and goes on the regression media built by `make test-dir` or `make test-hd`.
 Build for the target configuration and copy the executable to its boot drive
 or program directory. It links ptLibc statically. ARM, m68k and x32 each need

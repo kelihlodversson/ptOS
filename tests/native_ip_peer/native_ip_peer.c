@@ -229,7 +229,7 @@ static int check_netcfg_output_failure(char **argv)
 
 static const char *configure_peer_with_netcfg(long fd, PTOS_IP_IF_CONFIG *nic, char name[IF_NAMESIZE])
 {
-    char path[] = "C:\\NETCFG.TOS";
+    char path[] = "C:\\netcfg";
     char *list[] = {path, NULL};
     char *show[] = {path, "show", name, NULL};
     char *up[] = {path, "set", name, "up", NULL};
@@ -282,7 +282,7 @@ void test_native_ip_peer(void)
     PTOS_IP_IF_STATS_REQUEST stats = {.version = PTOS_IP_IF_VERSION, .size = sizeof(stats)};
     PTOS_IF_COUNTERS before;
     char name[IF_NAMESIZE] = {0};
-    char path[] = "C:\\NETCFG.TOS";
+    char path[] = "C:\\netcfg";
     char *show[] = {path, "show", name, NULL};
     char *clear[] = {path, "set", name, "down", "inet", "none", "inet6", "none", NULL};
     const char *failure;

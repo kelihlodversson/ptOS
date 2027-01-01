@@ -189,7 +189,25 @@ const char *p;
 }
 
 /*
- *  find executable, adding extension if necessary
+ *  Check for an ELF program with no filename extension.
+ */
+PRIVATE WORD is_extensionless_elf(const char *path)
+{
+char magic[4];
+LONG handle, count;
+
+    if (Fsfirst(path,0x07) != 0 || dta->d_length < (LONG)sizeof(magic))
+        return 0;
+    handle = Fopen(path,0);
+    if (handle < 0)
+        return 0;
+    count = Fread(handle,sizeof(magic),magic);
+    Fclose(handle);
+    return count == (LONG)sizeof(magic) && !memcmp(magic,"\177ELF",sizeof(magic));
+}
+
+/*
+ *  find executable, trying an exact ELF name before adding an extension
  */
 PRIVATE WORD find_executable(char *fullname,const char *name)
 {
@@ -197,9 +215,7 @@ char *p, *dot;
 const char *q;
 LONG rc;
 
-    /*
-     *  copy name, adding wildcard if no extension
-     */
+    /* Copy the name and find the extension in the final component. */
     for (p = fullname, q = name, dot = NULL; *q; ) {
         switch(*q) {
         case '.':
@@ -212,14 +228,17 @@ LONG rc;
         }
         *p++ = *q++;
     }
+    *p = '\0';
     if (!dot) {
+        if (is_extensionless_elf(fullname))
+            return 0;
         if (p-fullname+2 >= MAXPATHLEN)
             return -1;
         dot = p;
         *p++ = '.';
         *p++ = '*';
+        *p = '\0';
     }
-    *p = '\0';
 
     /*
      *  look for matching executable

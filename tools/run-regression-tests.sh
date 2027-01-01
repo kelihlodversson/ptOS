@@ -721,6 +721,14 @@ check_ip_socket_lifetime() {
 # -- machine 1: the suite, then the power off ---------------------------------
 
 start_vm suite
+if [ "$autorun" = false ] && [ "$native_ip" = true ]; then
+    type_line 'netcfg --help'
+    if wait_for 'Usage: netcfg [show [INTERFACE]]' 30; then
+        record 'native EmuCON extensionless netcfg' PASS
+    else
+        record 'native EmuCON extensionless netcfg' FAIL 'the command did not print its usage'
+    fi
+fi
 if [ "$autorun" = false ] && [ -f "$top/test-dir/cliargs.tos" ]; then
     type_line 'u:'
     type_line 'path u:\'
