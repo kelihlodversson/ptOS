@@ -554,6 +554,7 @@ ifeq ($(CONF_WITH_NATIVE_IP),y)
 NETCFG_TOS = obj/NETCFG.TOS
 image-extra += $(NETCFG_TOS)
 endif
+TOCLEAN += obj/NETCFG.TOS
 
 TOCLEAN += *.img *.map *.elf *.prg *.st *.s19 *.stc *.rom *.adf *.sym *.efi
 
