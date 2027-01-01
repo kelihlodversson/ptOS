@@ -163,6 +163,9 @@ after a timeout, scoped unicast renewal alongside an overlapping local
 address, and broadcast rebinding. It sends stale selection and renewal
 ACKs alongside valid traffic and sends a current rebind ACK after expiry.
 The guest checks that a router added at renewal selects the default route.
+It also verifies that the IPv4 DHCP port reservation permits IPv6 bindings
+to a specific IPv6 address and that SIGTERM withdraws an active lease in
+profiles with signal delivery.
 The peer client uses public ptLibc BSD address types and numeric
 conversions. It verifies the public name/ID round trip for the peer
 interface. UDP receives use nested iovecs and request ancillary data,

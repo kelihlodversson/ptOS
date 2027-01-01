@@ -262,7 +262,11 @@ start_ip_peer() {
 }
 
 start_dhcp_peer() {
-    python3 "$tools/regression-dhcp4-peer.py" "$work/dhcp-port" "$((limit + 120))" >"$work/dhcp-peer.log" 2>&1 &
+    set -- "$work/dhcp-port" "$((limit + 120))"
+    if grep -qx '#define CONF_WITH_SIGNALS 1' "$top/obj/autoconf.h"; then
+        set -- "$@" --check-stop
+    fi
+    python3 "$tools/regression-dhcp4-peer.py" "$@" >"$work/dhcp-peer.log" 2>&1 &
     dhcp_peer_pid=$!
     n=0
     while [ ! -s "$work/dhcp-port" ] && kill -0 "$dhcp_peer_pid" 2>/dev/null && [ "$n" -lt 10 ]; do

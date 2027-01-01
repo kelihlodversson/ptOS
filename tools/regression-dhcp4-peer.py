@@ -121,7 +121,35 @@ def receive_request(conn, deadline):
         return frame[26:30], frame[30:34], packet, options(packet)
 
 
-def serve(conn, deadline):
+def serve_stop(conn, deadline, pending_discover):
+    offered = None
+    if pending_discover is not None:
+        offered = pending_discover[4:8]
+        send_dhcp(conn, pending_discover, 2)
+    while True:
+        source, destination, packet, opts = receive_request(conn, deadline)
+        kind = opts.get(53)
+        if kind == b"\x01":
+            offered = packet[4:8]
+            send_dhcp(conn, packet, 2)
+        elif kind == b"\x03" and opts.get(54) == SERVER_IP:
+            require(source == ZERO and destination == BCAST_IP and packet[4:8] == offered,
+                    "invalid DHCP selection for the signal test")
+            send_dhcp(conn, packet, 5, unicast=True, lifetime=60, router=True)
+            break
+    stop_deadline = min(deadline, time.monotonic() + 3)
+    while True:
+        try:
+            source, destination, packet, opts = receive_request(conn, stop_deadline)
+        except TimeoutError:
+            return  # Release is best effort. The guest checks local withdrawal.
+        if opts.get(53) == b"\x07":
+            require(source == LEASE_IP and destination == SERVER_IP and packet[12:16] == LEASE_IP,
+                    "invalid DHCP release after SIGTERM")
+            return
+
+
+def serve(conn, deadline, check_stop):
     discover_xid = None
     selecting_count = 0
     stale_selection = None
@@ -175,6 +203,7 @@ def serve(conn, deadline):
                 stale_request = packet
     # Track the current rebind transaction and deliver its ACK after expiry.
     late = last_ack + LEASE + 1
+    pending_discover = None
     while time.monotonic() < late:
         try:
             _, destination, packet, opts = receive_request(conn, late)
@@ -182,7 +211,11 @@ def serve(conn, deadline):
             break
         if destination == BCAST_IP and opts.get(53) == b"\x03":
             rebind_request = packet
+        elif destination == BCAST_IP and opts.get(53) == b"\x01":
+            pending_discover = packet
     send_dhcp(conn, rebind_request, 5, unicast=True, lifetime=60, router=True)
+    if check_stop:
+        serve_stop(conn, deadline, pending_discover)
     print("DHCPv4 peer NAK, acquisition, renewal and rebinding: PASS", flush=True)
 
 
@@ -190,6 +223,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("port_file", type=Path)
     parser.add_argument("timeout", type=int)
+    parser.add_argument("--check-stop", action="store_true", help="offer a second lease for the signal cleanup test")
     args = parser.parse_args()
     deadline = time.monotonic() + args.timeout
     with socket.socket() as listener:
@@ -201,7 +235,7 @@ def main():
         listener.settimeout(args.timeout)
         conn, _ = listener.accept()
         with conn:
-            serve(conn, deadline)
+            serve(conn, deadline, args.check_stop)
 
 
 if __name__ == "__main__":

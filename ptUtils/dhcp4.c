@@ -77,6 +77,20 @@ static void stop_client(int signal_number)
     stopping = 1;
 }
 
+static void install_stop_signals(void)
+{
+    const struct sigaction action = {.sa_handler = stop_client};
+    sigset_t mask;
+
+    sigemptyset(&mask);
+    if (sigaction(SIGINT, &action, NULL) == 0)
+        sigaddset(&mask, SIGINT);
+    if (sigaction(SIGTERM, &action, NULL) == 0)
+        sigaddset(&mask, SIGTERM);
+    if (mask)
+        (void)sigprocmask(SIG_UNBLOCK, &mask, NULL);
+}
+
 static uint32_t get32(const unsigned char *p)
 {
     return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
@@ -583,8 +597,9 @@ int netcfg_dhcp4(long fd, const PTOS_IP_IF_CONFIG *initial, const char *name)
         error = errno;
         goto failed;
     }
-    (void)signal(SIGINT, stop_client);
-    (void)signal(SIGTERM, stop_client);
+    install_stop_signals();
+    if (stopping)
+        return EXIT_SUCCESS;
     if (!(config.flags & PTOS_IP_IF_UP)) {
         config.flags |= PTOS_IP_IF_UP;
         operation = "raise DHCPv4 interface";

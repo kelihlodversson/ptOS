@@ -305,7 +305,7 @@ static LONG dispatch_udp(const LWIP_COMMAND_ARGS *args)
             return rc;
 #if CONF_WITH_NATIVE_IP
         if (request->name.port == PTOS_DHCP4_CLIENT_PORT &&
-            (udp->family == PTOS_AF_INET || !udp->options.v6only))
+            (IP_IS_V4(&address) || IP_IS_ANY_TYPE_VAL(address)))
             return EACCDN;
         if (!lwip_socket_local_address(&address))
             return EACCDN;

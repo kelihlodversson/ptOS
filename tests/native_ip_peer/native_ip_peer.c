@@ -221,6 +221,56 @@ static int dhcp_fixture_state(long fd, PTOS_IP_IF_CONFIG *nic, const UBYTE addre
            !memcmp(nic->gateway, gateway, 4) && !memcmp(nic->ipv6, ipv6, 16);
 }
 
+static int dhcp4_port_scope(void)
+{
+    struct sockaddr_in v4 = {.sin_family = AF_INET, .sin_port = htons(PTOS_DHCP4_CLIENT_PORT)};
+    struct sockaddr_in6 v6 = {.sin6_family = AF_INET6, .sin6_port = htons(PTOS_DHCP4_CLIENT_PORT)};
+    long fd4 = socket(AF_INET, SOCK_DGRAM, 0), fd6 = socket(AF_INET6, SOCK_DGRAM, 0);
+    int ok = fd4 >= 0 && fd6 >= 0 && bind(fd4, (struct sockaddr *)&v4, sizeof(v4)) < 0 && errno == EACCES &&
+             bind(fd6, (struct sockaddr *)&v6, sizeof(v6)) < 0 && errno == EACCES &&
+             inet_pton(AF_INET6, "::1", &v6.sin6_addr) == 1 && bind(fd6, (struct sockaddr *)&v6, sizeof(v6)) == 0;
+
+    if (fd4 >= 0)
+        close(fd4);
+    if (fd6 >= 0)
+        close(fd6);
+    return ok;
+}
+
+#ifdef TEST_WITH_SIGNALS
+static int dhcp4_signal_stop(long fd, PTOS_IP_IF_CONFIG *nic, const UBYTE ip[4], const UBYTE router[4],
+                             const UBYTE ipv6[16], char **args, char **envp)
+{
+    static const UBYTE zero[4];
+    sigset_t blocked, previous;
+    unsigned attempt;
+    long pid, result = 0;
+    int signaled = 0;
+
+    sigemptyset(&blocked);
+    sigaddset(&blocked, SIGTERM);
+    if (sigprocmask(SIG_BLOCK, &blocked, &previous))
+        return 0;
+    pid = Pexecve(100, args[0], args, envp);
+    sigprocmask(SIG_SETMASK, &previous, NULL);
+    if (pid <= 0)
+        return 0;
+    for (attempt = 0; attempt < 160; attempt++) {
+        if (!signaled && dhcp_fixture_state(fd, nic, ip, router, ipv6, PTOS_IP_IF_DEFAULT))
+            signaled = Pkill((short)pid, SIGTERM) == 0;
+        result = Pwaitpid((short)pid, 1, 0);
+        if (result)
+            break;
+        Fpoll_time64(NULL, 0, 50);
+    }
+    if (!result) {
+        Pkill((short)pid, SIGKILL);
+        Pwaitpid((short)pid, 0, 0);
+    }
+    return signaled && result == (pid << 16) && dhcp_fixture_state(fd, nic, zero, zero, ipv6, 0);
+}
+#endif
+
 static const char *check_dhcp4(long fd)
 {
     static const UBYTE static_ip[] = {192, 0, 2, 99}, leased_ip[] = {192, 0, 2, 15};
@@ -232,8 +282,10 @@ static const char *check_dhcp4(long fd)
     char *envp[] = {"PTOSTEST=1", NULL};
     long pid, result = 0;
     unsigned attempt;
-    int observed_initial = 0, observed_router = 0, expired;
+    int observed_initial = 0, observed_router = 0, expired, stopped = 1;
 
+    if (!dhcp4_port_scope())
+        return "reserve DHCPv4 port 68 while allowing an IPv6-only address";
     if (!find_peer_interface(fd, &nic, 1) || !if_indextoname(nic.id, name) ||
         nic.flags != PTOS_IP_IF_CARRIER)
         return "expected an unused DHCPv4 fixture interface with carrier";
@@ -284,6 +336,10 @@ static const char *check_dhcp4(long fd)
         Pwaitpid((short)pid, 0, 0);
     }
     expired = dhcp_fixture_state(fd, &nic, zero, zero, ipv6, 0);
+#ifdef TEST_WITH_SIGNALS
+    if (observed_initial && observed_router && expired)
+        stopped = dhcp4_signal_stop(fd, &nic, leased_ip, gateway, ipv6, args, envp);
+#endif
     nic.flags = 0;
     memset(nic.ipv4, 0, sizeof(nic.ipv4));
     memset(nic.mask, 0, sizeof(nic.mask));
@@ -296,6 +352,8 @@ static const char *check_dhcp4(long fd)
         return "could not restore the DHCPv4 fixture interfaces";
     if (!observed_initial || !observed_router || result != ((pid << 16) | 1) || !expired)
         return "apply a short IPv4 lease, install a router on renewal and withdraw it on expiry";
+    if (!stopped)
+        return "withdraw an active lease and preserve IPv6 after SIGTERM";
     return NULL;
 }
 
