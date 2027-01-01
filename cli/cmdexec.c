@@ -11,6 +11,7 @@
  */
 #include "cmd.h"
 #include "string.h"
+#include <sys/stat.h>
 
 static LONG old_stdout;
 
@@ -189,26 +190,7 @@ const char *p;
 }
 
 /*
- *  FAT derives execute bits from known extensions by default.
- *  Recognize an extensionless ELF by its magic and let Pexec load it.
- */
-PRIVATE WORD is_extensionless_elf(const char *path)
-{
-char magic[4];
-LONG handle, count;
-
-    if (Fsfirst(path,0x07) != 0 || dta->d_length < (LONG)sizeof(magic))
-        return 0;
-    handle = Fopen(path,0);
-    if (handle < 0)
-        return 0;
-    count = Fread(handle,sizeof(magic),magic);
-    Fclose(handle);
-    return count == (LONG)sizeof(magic) && !memcmp(magic,"\177ELF",sizeof(magic));
-}
-
-/*
- *  find executable, trying an exact ELF name before adding an extension
+ *  find executable, trying an exact name before adding an extension
  */
 PRIVATE WORD find_executable(char *fullname,const char *name)
 {
@@ -231,7 +213,10 @@ LONG rc;
     }
     *p = '\0';
     if (!dot) {
-        if (is_extensionless_elf(fullname))
+        struct stat64 attr;
+
+        if (stat64(fullname,&attr) == 0 && S_ISREG(attr.st_mode) &&
+            (attr.st_mode & (S_IXUSR | S_IXGRP | S_IXOTH)))
             return 0;
         if (p-fullname+2 >= MAXPATHLEN)
             return -1;

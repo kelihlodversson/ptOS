@@ -888,6 +888,7 @@ $(X32_CLI_OBJ): $(AUTOCONF_H)
 # headers; util/ and the generated version use the kernel's.
 X32_CLI_INC = -DX32_USERLAND -Icli/x32 -Icli/x32/include \
               -DCLI_VECTOR_EXEC=$(if $(CONF_WITH_CLI_VECTOR_EXEC),1,0) -Iinclude -Iobj -Icli
+obj/x32/cmdexec.o: X32_CLI_INC += -I$(LIBCMINI_INC)
 X32_UTIL_INC = -Iinclude/arch/x86_64 -Iinclude -Iobj -Iutil
 obj/x32/doprintf.o obj/x32/string.o obj/x32/version.o: X32_CLI_INC = $(X32_UTIL_INC)
 

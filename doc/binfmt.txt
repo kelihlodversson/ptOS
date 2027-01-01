@@ -219,11 +219,12 @@ leave the corresponding default in effect.
     dir_mode = 0750
 
 FAT presents this ownership and these modes for every local FAT volume.
-A valid setting enables mode checks on FAT. Omitted values retain the
-original attributes, including the executable-extension rule when
-file_mode is omitted. An explicit file_mode applies regardless of name.
-The DOS read-only attribute still clears write bits, and mount-wide defaults
-leave the on-disk FAT format intact.
+A valid setting enables mode checks on FAT. When file_mode is omitted,
+regular files without an extension or with a recognized executable extension
+keep the default execute bits. Other regular files have those bits cleared.
+An explicit file_mode applies regardless of name. The DOS read-only attribute
+still clears write bits, and mount-wide defaults leave the on-disk FAT format
+intact.
 
     [ramfs]
     uid = 0

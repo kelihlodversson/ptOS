@@ -28,6 +28,7 @@
 #include <mint/mintbind.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #define FIXTURE     "C:\\fseek_probe.bin"
 #define FIXTURE_N   512                 /* total fixture size in bytes */
@@ -116,6 +117,29 @@ static void test_fat_directory_handle(const char *path)
 
 /* All names live inside the suite's Fseek directory on drive C. */
 #ifdef TEST_WITH_FAT_XFS
+static void test_fat_executable_modes(void)
+{
+    static const char *const paths[] = {
+        "C:\\MODECHK", "C:\\Long command name", "C:\\MODECHK.TOS", "C:\\MODECHK.TXT",
+    };
+    const unsigned exec_bits = S_IXUSR | S_IXGRP | S_IXOTH;
+    struct stat64 info;
+    unsigned i;
+    long fd;
+
+    for (i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
+        fd = Fcreate(paths[i], 0);
+        ptest_assert_msg(fd >= 0, "create a FAT execute-mode fixture");
+        if (fd < 0)
+            continue;
+        ptest_assert_msg(Fclose(fd) == 0, "close the FAT execute-mode fixture");
+        ptest_assert_msg(stat64(paths[i], &info) == 0 && S_ISREG(info.st_mode) &&
+                         (info.st_mode & exec_bits) == (i < 3 ? exec_bits : 0),
+                         "FAT execute bits cover extensionless and recognized executable names");
+        ptest_assert_msg(Fdelete(paths[i]) == 0, "remove the FAT execute-mode fixture");
+    }
+}
+
 static void test_longest_fat_name(void)
 {
     static char path[2 + 3*256 + 1], record[4 + 3*255 + 1];
@@ -462,6 +486,9 @@ void test_fseek_rewind(void)
 
     test_fat_from_nonroot_cwd();
     test_fat_short_mutations();
+#ifdef TEST_WITH_FAT_XFS
+    test_fat_executable_modes();
+#endif
 #if defined(TEST_WITH_FAT_XFS) && defined(TEST_WITH_MULTITHREADING)
     test_fat_share_modes();
 #endif
