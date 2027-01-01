@@ -23,6 +23,13 @@ static int report_error(const char *operation, int error)
     return EXIT_FAILURE;
 }
 
+static int finish_output(void)
+{
+    if (fflush(stdout) == EOF || ferror(stdout))
+        return report_error("write output", errno ? errno : EIO);
+    return EXIT_SUCCESS;
+}
+
 static int parse_cidr(int family, const char *input, UBYTE *address, unsigned *prefix)
 {
     char host[INET6_ADDRSTRLEN];
@@ -197,7 +204,7 @@ int main(int argc, char **argv)
 
     if (argc == 2 && !strcmp(argv[1], "--help")) {
         fputs(usage, stdout);
-        return EXIT_SUCCESS;
+        return finish_output();
     }
     if (argc > 1 && !set && (strcmp(argv[1], "show") || argc > 3)) {
         fputs(usage, stderr);
@@ -226,8 +233,8 @@ int main(int argc, char **argv)
                 status = show(fd, &config);
         }
     }
+    if (status == EXIT_SUCCESS)
+        status = finish_output();
     close(fd);
-    if (status == EXIT_SUCCESS && fflush(stdout) == EOF)
-        return report_error("write interface status", errno);
     return status;
 }

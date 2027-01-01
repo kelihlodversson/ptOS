@@ -152,7 +152,8 @@ through QEMU user networking. Guest and host both verify payload bytes,
 TCP half-close and EOF, and two distinct UDP datagram lengths.
 The same boots run NETCFG.TOS to enumerate and configure the peer interface.
 They verify unprivileged inspection, rejected writes and invalid prefixes,
-then check the static configuration, both families' peer traffic and cleanup.
+and verify a nonzero exit when status output fails. They then check the
+static configuration, both families' peer traffic and cleanup.
 The peer client uses public ptLibc BSD address types and numeric
 conversions. It verifies the public name/ID round trip for the peer
 interface. UDP receives use nested iovecs and request ancillary data,

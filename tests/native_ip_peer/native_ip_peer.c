@@ -209,6 +209,24 @@ static long run_netcfg(char **argv)
     return Pexecve(0, argv[0], argv, envp);
 }
 
+static int check_netcfg_output_failure(char **argv)
+{
+    const long stdout_fd = 1;
+    long saved = Fdup(stdout_fd), read_only = Fopen("C:\\IPPEER.DAT", FO_READ);
+    long status = -1;
+
+    if (saved >= 0 && read_only >= 0 && Fforce(stdout_fd, read_only) == 0) {
+        status = run_netcfg(argv);
+        if (Fforce(stdout_fd, saved) != 0)
+            status = -1;
+    }
+    if (read_only >= 0)
+        Fclose(read_only);
+    if (saved >= 0)
+        Fclose(saved);
+    return status == 1;
+}
+
 static const char *configure_peer_with_netcfg(long fd, PTOS_IP_IF_CONFIG *nic, char name[IF_NAMESIZE])
 {
     char path[] = "C:\\NETCFG.TOS";
@@ -227,6 +245,8 @@ static const char *configure_peer_with_netcfg(long fd, PTOS_IP_IF_CONFIG *nic, c
 
     if (!if_indextoname(nic->id, name) || run_netcfg(list) != 0)
         return "netcfg could not list the interfaces";
+    if (!check_netcfg_output_failure(show))
+        return "netcfg did not report a failure writing interface status";
     if (run_netcfg(invalid) != 1)
         return "netcfg accepted an unsupported IPv6 prefix";
     if (Fcntl(fd, (long)nic, PTOS_IP_IF_GET) != 0 || memcmp(nic, &original, sizeof(*nic)))
