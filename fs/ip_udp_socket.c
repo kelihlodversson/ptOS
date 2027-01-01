@@ -180,6 +180,21 @@ static long _cdecl udp_ioctl(FILEPTR *fp, UWORD command, void *value, ULONG size
 
     if (ip_socket_interface_ioctl(command))
         return ip_socket_configure_interface(command, value, size);
+#if CONF_WITH_NATIVE_IP
+    if (command == PTOS_IP_DHCP4_SOCKET) {
+        KPROC_CREDENTIALS credentials;
+        PTOS_DHCP4_SOCKET *request = value;
+
+        if (file->family != PTOS_AF_INET)
+            return EAFNOSUPPORT;
+        if (size != sizeof(*request) || request->size != size ||
+            request->version != PTOS_IP_IF_VERSION || (request->flags & ~PTOS_DHCP4_CONFIGURED))
+            return EINVAL;
+        if (!kproc_credentials(run, &credentials) || credentials.user.effective || !ip_socket_can_wait())
+            return EACCDN;
+        return lwip_udp_dhcp4_socket(file->udp, request);
+    }
+#endif
     if (size != sizeof(*out))
         return EINVAL;
     switch (command) {
@@ -202,6 +217,18 @@ static long _cdecl udp_ioctl(FILEPTR *fp, UWORD command, void *value, ULONG size
     }
 }
 
+static long _cdecl udp_ioctl_spec(const FILEPTR *fp, UWORD command, XFS_IOCTL_SPEC *spec)
+{
+#if CONF_WITH_NATIVE_IP
+    if (command == PTOS_IP_DHCP4_SOCKET) {
+        spec->kind = XFS_IOCTL_INOUT;
+        spec->size = sizeof(PTOS_DHCP4_SOCKET);
+        return E_OK;
+    }
+#endif
+    return ip_socket_ioctl_spec(fp, command, spec);
+}
+
 static const DEVDRV udp_device = {
     .read = udp_read,
     .write = udp_write,
@@ -213,7 +240,7 @@ static const struct ptos_xfs_extensions udp_extensions = {
     .version = PTOS_XFS_EXT_VERSION,
     .size = sizeof(udp_extensions),
     .ready = udp_ready,
-    .ioctl_spec = ip_socket_ioctl_spec,
+    .ioctl_spec = udp_ioctl_spec,
     .ioctl = udp_ioctl,
     .flags = PTOS_XFS_STREAM_IO | PTOS_XFS_CONCURRENT_IO,
     .user_transfer = udp_user_transfer,

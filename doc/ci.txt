@@ -155,6 +155,11 @@ The console profiles also launch it from EmuCON by its extensionless name.
 They verify unprivileged inspection, rejected writes and invalid prefixes,
 and verify a nonzero exit when status output fails. They then check the
 static configuration, both families' peer traffic and cleanup.
+The other Ethernet interface on each primary boot connects to an isolated
+DHCPv4 peer. The guest verifies that credential rejection and DHCPNAK
+preserve static settings, applies a lease and withdraws it on expiry while
+keeping IPv6. The peer checks the bootstrap source, acquisition with a
+unicast ACK, unicast renewal and broadcast rebinding before expiry.
 The peer client uses public ptLibc BSD address types and numeric
 conversions. It verifies the public name/ID round trip for the peer
 interface. UDP receives use nested iovecs and request ancillary data,

@@ -8,7 +8,7 @@ $(addprefix lib/lwip/src/,$(LWIP_SOURCES)) lib/lwip/src/include/lwip/init.h:
 define lwip_source_rule
 obj/lwip_src_$(notdir $(1:.c=.o)): lib/lwip/src/$(1) $(M68K_LOCAL_LABEL_FIX)
 endef
-$(foreach source,$(filter-out core/ipv6/ip6_addr.c core/tcp.c,$(LWIP_SOURCES)),$(eval $(call lwip_source_rule,$(source))))
+$(foreach source,$(filter-out core/ipv4/ip4.c core/ipv6/ip6_addr.c core/tcp.c,$(LWIP_SOURCES)),$(eval $(call lwip_source_rule,$(source))))
 
 # Apply the small port fix in obj/ so the pinned upstream tree stays clean.
 obj/lwip_ip6_addr.c: lib/lwip/src/core/ipv6/ip6_addr.c net/lwip/ip6-format-bounds.patch | obj
@@ -16,6 +16,13 @@ obj/lwip_ip6_addr.c: lib/lwip/src/core/ipv6/ip6_addr.c net/lwip/ip6-format-bound
 	mv $@.tmp $@
 
 obj/lwip_src_ip6_addr.o: obj/lwip_ip6_addr.c $(M68K_LOCAL_LABEL_FIX)
+
+# Allow interface-scoped DHCP replies before an IPv4 address is installed.
+obj/lwip_ip4.c: lib/lwip/src/core/ipv4/ip4.c net/lwip/ip4-local-udp.patch | obj
+	patch -f -s -F 0 -o $@.tmp $< $(word 2,$^)
+	mv $@.tmp $@
+
+obj/lwip_src_ip4.o: obj/lwip_ip4.c $(M68K_LOCAL_LABEL_FIX)
 
 # Account for dual-stack wildcard overlap in the pinned TCP bind check.
 obj/lwip_tcp_bind.c: lib/lwip/src/core/tcp.c net/lwip/tcp-dual-stack-bind.patch | obj

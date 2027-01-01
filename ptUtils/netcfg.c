@@ -10,12 +10,14 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #include "../include/ip_interface_abi.h"
+#include "dhcp4.h"
 
 static const char usage[] =
     "Usage: netcfg [show [INTERFACE]]\n"
     "       netcfg set INTERFACE [up|down] [default|nodefault]\n"
     "           [inet ADDRESS/PREFIX|none] [gateway ADDRESS|none]\n"
-    "           [inet6 ADDRESS/64|none]\n";
+    "           [inet6 ADDRESS/64|none]\n"
+    "       netcfg dhcp INTERFACE\n";
 
 static int report_error(const char *operation, int error)
 {
@@ -199,6 +201,7 @@ int main(int argc, char **argv)
 {
     PTOS_IP_IF_CONFIG config = {.version = PTOS_IP_IF_VERSION, .size = sizeof(config)};
     int set = argc >= 4 && !strcmp(argv[1], "set");
+    int dhcp = argc == 3 && !strcmp(argv[1], "dhcp");
     long fd, result;
     int status;
 
@@ -206,7 +209,7 @@ int main(int argc, char **argv)
         fputs(usage, stdout);
         return finish_output();
     }
-    if (argc > 1 && !set && (strcmp(argv[1], "show") || argc > 3)) {
+    if (argc > 1 && !set && !dhcp && (strcmp(argv[1], "show") || argc > 3)) {
         fputs(usage, stderr);
         return EXIT_FAILURE;
     }
@@ -229,6 +232,8 @@ int main(int argc, char **argv)
                 status = report_error(argv[2], -result);
             else if (set)
                 status = configure(fd, &config, argc - 3, argv + 3);
+            else if (dhcp)
+                status = netcfg_dhcp4(fd, &config, argv[2]);
             else
                 status = show(fd, &config);
         }

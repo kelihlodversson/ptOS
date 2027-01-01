@@ -5,6 +5,7 @@
 #include <mint/osbind.h>
 #include <mint/poll.h>
 #include <net/if.h>
+#include <signal.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -178,9 +179,9 @@ int main(void)
 #else
 void test_native_ip_peer(void);
 
-static int find_peer_interface(long fd, PTOS_IP_IF_CONFIG *nic)
+static int find_peer_interface(long fd, PTOS_IP_IF_CONFIG *nic, unsigned unit)
 {
-    static const unsigned char peer_mac[] = {0x52, 0x54, 0, 0x12, 0x24, 0x02};
+    const unsigned char peer_mac[] = {0x52, 0x54, 0, 0x12, 0x24, unit};
 
     /* MMIO and PCI can enumerate the two QEMU devices in different orders. */
     while (Fcntl(fd, (long)nic, PTOS_IP_IF_NEXT) == 0) {
@@ -207,6 +208,75 @@ static long run_netcfg(char **argv)
     char *envp[] = {"PTOSTEST=1", NULL};
 
     return Pexecve(0, argv[0], argv, envp);
+}
+
+static int dhcp_fixture_state(long fd, PTOS_IP_IF_CONFIG *nic, const UBYTE address[4],
+                              const UBYTE gateway[4], const UBYTE ipv6[16], unsigned default_flag)
+{
+    static const UBYTE zero[4], mask[] = {255, 255, 255, 0};
+
+    return Fcntl(fd, (long)nic, PTOS_IP_IF_GET) == 0 &&
+           (nic->flags & (PTOS_IP_IF_UP | PTOS_IP_IF_DEFAULT)) == (PTOS_IP_IF_UP | default_flag) &&
+           !memcmp(nic->ipv4, address, 4) && !memcmp(nic->mask, address[0] ? mask : zero, 4) &&
+           !memcmp(nic->gateway, gateway, 4) && !memcmp(nic->ipv6, ipv6, 16);
+}
+
+static void check_dhcp4(long fd)
+{
+    static const UBYTE static_ip[] = {192, 0, 2, 99}, leased_ip[] = {192, 0, 2, 15};
+    static const UBYTE gateway[] = {192, 0, 2, 2}, mask[] = {255, 255, 255, 0}, zero[4];
+    static const UBYTE ipv6[16] = {0x20, 1, 0x0d, 0xb8, 0, 2, [15] = 99};
+    PTOS_IP_IF_CONFIG nic = {.version = PTOS_IP_IF_VERSION, .size = sizeof(nic)};
+    char name[IF_NAMESIZE], path[] = "C:\\netcfg";
+    char *args[] = {path, "dhcp", name, NULL};
+    char *envp[] = {"PTOSTEST=1", NULL};
+    long pid, result = 0;
+    unsigned attempt;
+    int observed = 0;
+
+    ptest_begin("external netcfg DHCPv4 lifecycle");
+    if (!find_peer_interface(fd, &nic, 1) || !if_indextoname(nic.id, name) ||
+        nic.flags != PTOS_IP_IF_CARRIER) {
+        ptest_fail("expected an unused DHCPv4 fixture interface with carrier");
+        return;
+    }
+    nic.flags = PTOS_IP_IF_UP;
+    memcpy(nic.ipv4, static_ip, sizeof(static_ip));
+    memcpy(nic.mask, mask, sizeof(mask));
+    memcpy(nic.ipv6, ipv6, sizeof(ipv6));
+    if (Fcntl(fd, (long)&nic, PTOS_IP_IF_SET) || Pseteuid(1000)) {
+        ptest_fail("could not prepare static addresses and ordinary user");
+        return;
+    }
+    result = run_netcfg(args);
+    if (Pseteuid(0) || result != 1 || !dhcp_fixture_state(fd, &nic, static_ip, zero, ipv6, 0) ||
+        run_netcfg(args) != 1 || !dhcp_fixture_state(fd, &nic, static_ip, zero, ipv6, 0)) {
+        ptest_fail("permission denial and server NAK must preserve the static configuration");
+        return;
+    }
+    pid = Pexecve(100, path, args, envp);
+    if (pid <= 0) {
+        ptest_fail("could not start the foreground DHCPv4 client");
+        return;
+    }
+    for (attempt = 0; attempt < 400; attempt++) {
+        observed |= dhcp_fixture_state(fd, &nic, leased_ip, gateway, ipv6, PTOS_IP_IF_DEFAULT);
+        result = Pwaitpid((short)pid, 1, 0);
+        if (result)
+            break;
+        Fpoll_time64(NULL, 0, 50);
+    }
+    if (!result) {
+        Pkill((short)pid, SIGKILL);
+        Pwaitpid((short)pid, 0, 0);
+    }
+    ptest_assert_msg(observed && result == ((pid << 16) | 1) &&
+                     dhcp_fixture_state(fd, &nic, zero, zero, ipv6, 0),
+                     "apply an IPv4 lease and withdraw it on expiry while preserving IPv6");
+    nic.flags = 0;
+    memset(nic.ipv6, 0, sizeof(nic.ipv6));
+    ptest_assert_msg(Fcntl(fd, (long)&nic, PTOS_IP_IF_SET) == 0, "restore the DHCPv4 fixture interface");
+    ptest_pass();
 }
 
 static int check_netcfg_output_failure(char **argv)
@@ -306,7 +376,7 @@ void test_native_ip_peer(void)
     }
 
     control = socket(AF_INET, SOCK_DGRAM, 0);
-    if (control < 0 || !find_peer_interface(control, &nic) || nic.flags != PTOS_IP_IF_CARRIER) {
+    if (control < 0 || !find_peer_interface(control, &nic, 2) || nic.flags != PTOS_IP_IF_CARRIER) {
         ptest_fail("expected the Linux peer's interface with carrier and no configuration");
         goto done;
     }
@@ -375,6 +445,7 @@ cleanup:
                      !memcmp(nic.ipv6, (const UBYTE[16]){0}, sizeof(nic.ipv6)),
                      "netcfg did not clear the interface configuration");
     ptest_pass();
+    check_dhcp4(control);
 done:
     if (control >= 0)
         close(control);

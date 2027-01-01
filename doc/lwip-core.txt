@@ -20,7 +20,10 @@ string routines and kernel diagnostics.
 The build applies net/lwip/ip6-format-bounds.patch to a generated copy
 of the IPv6 formatter to bound its lookahead. It applies
 net/lwip/tcp-dual-stack-bind.patch to enforce wildcard port overlap
-across both families in the pinned TCP bind check.
+across both families in the pinned TCP bind check. The IPv4 input hook in
+net/lwip/ip4-local-udp.patch admits DHCPv4 replies from UDP port 67 to
+port 68 on an interface with an active DHCPv4 client socket, even before
+the offered address is assigned.
 
 Native XIF registry
 -------------------
@@ -183,7 +186,8 @@ IP interface configuration
 --------------------------
 
 Use the native netcfg utility to inspect Ethernet interfaces and apply
-static IPv4 and IPv6 settings from userspace. See ptUtils/README.md.
+static IPv4 and IPv6 settings or acquire and maintain a DHCPv4 lease
+from userspace. See ptUtils/README.md.
 
 Fcntl accepts PTOS_IP_IF_GET (0x4950), PTOS_IP_IF_SET (0x4951) and
 PTOS_IP_IF_NEXT (0x4952) on IP sockets. The fixed 76-byte version-one
@@ -479,8 +483,20 @@ queued. FIONWRITE reports available TCP send space or the UDP payload
 limit.
 
 SO_BROADCAST and SO_LINGER return ENOPROTOOPT. The native IP profile
-rejects IPv4 UDP broadcast sends with EINVAL, including mapped IPv6
-destinations. TCP accepts only unicast destinations.
+rejects IPv4 UDP broadcast sends on ordinary sockets, including mapped
+IPv6 destinations. TCP accepts only unicast destinations.
+
+Fcntl PTOS_IP_DHCP4_SOCKET (0x4954) accepts a version-one 16-byte request
+on an unused IPv4 UDP socket held by a PROCESS with effective UID zero.
+It binds UDP port 68 to the request's XIF ID and returns a transaction ID
+from the seeded kernel CSPRNG. Repeat the operation on the same socket
+and ID for a fresh transaction. Bootstrap sends use source 0.0.0.0 and
+the limited broadcast destination. PTOS_DHCP4_CONFIGURED selects the
+interface's assigned IPv4 source and allows unicast or broadcast to
+UDP port 67. Replies are scoped to that interface and server port.
+Ordinary IPv4 UDP binds cannot reserve the DHCPv4 client port. Closing
+the socket or removing the interface ends the scoped transport.
+The kernel does not parse DHCP options or maintain leases.
 Scoped link-local addresses and interface configuration remain part of
 #1221.
 
