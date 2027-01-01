@@ -722,8 +722,7 @@ check_ip_socket_lifetime() {
 
 start_vm suite
 if [ "$autorun" = false ] && [ "$native_ip" = true ]; then
-    type_line 'netcfg --help'
-    if wait_for 'Usage: netcfg [show [INTERFACE]]' 30; then
+    if type_line 'c:\netcfg --help' && wait_for 'Usage: netcfg [show [INTERFACE]]' 30; then
         record 'native EmuCON extensionless netcfg' PASS
     else
         record 'native EmuCON extensionless netcfg' FAIL 'the command did not print its usage'
