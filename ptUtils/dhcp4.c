@@ -317,13 +317,13 @@ static int set_socket(DHCP_CLIENT *client, unsigned flags)
     if (rc < 0)
         return -rc;
     client->xid = request.xid;
-    client->started = now_ms();
-    return client->started < 0 ? errno : 0;
+    return 0;
 }
 
 static int acquire(DHCP_CLIENT *client, unsigned type, const DHCP_REPLY *selected,
-                   DHCP_REPLY *reply, int64_t *first_request)
+                   DHCP_REPLY *reply, int64_t *request_time)
 {
+    int64_t sent_at = -1;
     unsigned attempt;
 
     for (attempt = 0; attempt < 4 && !stopping; attempt++) {
@@ -333,15 +333,20 @@ static int acquire(DHCP_CLIENT *client, unsigned type, const DHCP_REPLY *selecte
 
         if (now < 0)
             return errno;
-        if (!attempt && first_request)
-            *first_request = now;
         error = send_request(client, type, UINT32_MAX, 0, selected, now);
         if (error && error != EAGAIN && error != EINTR)
             return error;
+        if (!error)
+            sent_at = now;
         error = wait_reply(client, selected ? selected->server : 0, selected ? selected->address : 0,
                            selected != NULL, now + (3000L << attempt) + jitter, reply);
-        if (error || reply->type)
+        if (error)
             return error;
+        if (reply->type && sent_at >= 0) {
+            if (request_time)
+                *request_time = sent_at;
+            return 0;
+        }
     }
     return stopping ? EINTR : ETIMEDOUT;
 }
@@ -393,7 +398,7 @@ static int apply_lease(const DHCP_CLIENT *client, const DHCP_REPLY *previous,
     if (!(config.flags & PTOS_IP_IF_UP) || !same_ipv4(&config, previous))
         return EBUSY;
     owns = *owns_default && (config.flags & PTOS_IP_IF_DEFAULT);
-    if (!previous->type && lease->router && !(config.flags & PTOS_IP_IF_DEFAULT)) {
+    if ((!previous->type || !previous->router) && lease->router && !(config.flags & PTOS_IP_IF_DEFAULT)) {
         config.flags |= PTOS_IP_IF_DEFAULT;
         owns = 1;
     } else if (!lease->router && owns) {
@@ -445,7 +450,7 @@ static int pause_until(int64_t deadline)
 }
 
 static int renew_lease(DHCP_CLIENT *client, const DHCP_REPLY *lease, int64_t obtained,
-                       DHCP_REPLY *reply, int64_t *first_request)
+                       DHCP_REPLY *reply, int64_t *request_time)
 {
     int64_t span = (int64_t)lease->lease * 1000;
     int64_t t1 = (int64_t)lease->renew * 1000, t2 = (int64_t)lease->rebind * 1000;
@@ -458,9 +463,11 @@ static int renew_lease(DHCP_CLIENT *client, const DHCP_REPLY *lease, int64_t obt
     if (!t1 || t1 >= t2)
         t1 = t2 > span / 2 ? span / 2 : t2 / 2;
     error = pause_until(obtained + t1);
-    if (error || (error = set_socket(client, PTOS_DHCP4_CONFIGURED)) != 0)
+    if (error)
         return error;
-    *first_request = client->started;
+    client->started = now_ms();
+    if (client->started < 0)
+        return errno;
     while (!stopping) {
         PTOS_IP_IF_CONFIG config;
         int64_t now = now_ms(), until, gap;
@@ -475,6 +482,10 @@ static int renew_lease(DHCP_CLIENT *client, const DHCP_REPLY *lease, int64_t obt
             return error;
         if (!(config.flags & PTOS_IP_IF_UP) || !same_ipv4(&config, lease))
             return EBUSY;
+        /* Select a new transaction for each renewal or rebind attempt. */
+        error = set_socket(client, PTOS_DHCP4_CONFIGURED);
+        if (error)
+            return error;
         server = now < obtained + t2 ? lease->server : 0;
         until = obtained + (server ? t2 : span);
         gap = (until - now) / 2;
@@ -487,6 +498,13 @@ static int renew_lease(DHCP_CLIENT *client, const DHCP_REPLY *lease, int64_t obt
         error = send_request(client, DHCP_REQUEST, server ? server : UINT32_MAX, lease->address, NULL, now);
         if (error && error != EAGAIN && error != EINTR && error != EACCES)
             return error;
+        if (error) {
+            error = pause_until(until);
+            if (error)
+                return error;
+            continue;
+        }
+        *request_time = now;
         error = wait_reply(client, server, lease->address, 0, until, reply);
         if (error)
             return error;
@@ -497,7 +515,7 @@ static int renew_lease(DHCP_CLIENT *client, const DHCP_REPLY *lease, int64_t obt
             now = now_ms();
             if (now < 0)
                 return errno;
-            if (usable_lease(reply) && lease_has_time(reply, *first_request, now))
+            if (usable_lease(reply) && lease_has_time(reply, *request_time, now))
                 return 0;
             error = pause_until(until);
             if (error)
@@ -539,6 +557,11 @@ int netcfg_dhcp4(long fd, const PTOS_IP_IF_CONFIG *initial, const char *name)
     error = set_socket(&client, 0);
     if (error)
         goto failed;
+    client.started = now_ms();
+    if (client.started < 0) {
+        error = errno;
+        goto failed;
+    }
     (void)signal(SIGINT, stop_client);
     (void)signal(SIGTERM, stop_client);
     if (!(config.flags & PTOS_IP_IF_UP)) {

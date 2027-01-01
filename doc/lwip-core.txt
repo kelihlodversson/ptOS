@@ -496,7 +496,7 @@ interface's assigned IPv4 source and allows unicast or broadcast to
 UDP port 67. Replies are scoped to that interface and server port.
 Ordinary IPv4 UDP binds cannot reserve the DHCPv4 client port. Closing
 the socket or removing the interface ends the scoped transport.
-The kernel does not parse DHCP options or maintain leases.
+The userspace client parses DHCP options and maintains leases.
 Scoped link-local addresses and interface configuration remain part of
 #1221.
 

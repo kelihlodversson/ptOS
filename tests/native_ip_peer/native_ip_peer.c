@@ -226,13 +226,13 @@ static const char *check_dhcp4(long fd)
     static const UBYTE static_ip[] = {192, 0, 2, 99}, leased_ip[] = {192, 0, 2, 15};
     static const UBYTE gateway[] = {192, 0, 2, 2}, mask[] = {255, 255, 255, 0}, zero[4];
     static const UBYTE ipv6[16] = {0x20, 1, 0x0d, 0xb8, 0, 2, [15] = 99};
-    PTOS_IP_IF_CONFIG nic = {.version = PTOS_IP_IF_VERSION, .size = sizeof(nic)};
+    PTOS_IP_IF_CONFIG nic = {.version = PTOS_IP_IF_VERSION, .size = sizeof(nic)}, other = nic;
     char name[IF_NAMESIZE], path[] = "C:\\netcfg";
     char *args[] = {path, "dhcp", name, NULL};
     char *envp[] = {"PTOSTEST=1", NULL};
     long pid, result = 0;
     unsigned attempt;
-    int observed = 0, expired;
+    int observed_initial = 0, observed_router = 0, expired;
 
     if (!find_peer_interface(fd, &nic, 1) || !if_indextoname(nic.id, name) ||
         nic.flags != PTOS_IP_IF_CARRIER)
@@ -256,11 +256,24 @@ static const char *check_dhcp4(long fd)
     memset(nic.mask, 0, sizeof(nic.mask));
     if (Fcntl(fd, (long)&nic, PTOS_IP_IF_SET))
         return "could not set up an interface without an IPv4 address";
+    if (!find_peer_interface(fd, &other, 2) || other.flags != PTOS_IP_IF_CARRIER)
+        return "expected a separate unused interface for the DHCP address collision";
+    other.flags = PTOS_IP_IF_UP;
+    memcpy(other.ipv4, gateway, sizeof(gateway));
+    memcpy(other.mask, mask, sizeof(mask));
+    if (Fcntl(fd, (long)&other, PTOS_IP_IF_SET))
+        return "could not assign the DHCP server's IPv4 address on the separate link";
     pid = Pexecve(100, path, args, envp);
-    if (pid <= 0)
+    if (pid <= 0) {
+        other.flags = 0;
+        memset(other.ipv4, 0, sizeof(other.ipv4));
+        memset(other.mask, 0, sizeof(other.mask));
+        Fcntl(fd, (long)&other, PTOS_IP_IF_SET);
         return "could not start the foreground DHCPv4 client";
+    }
     for (attempt = 0; attempt < 400; attempt++) {
-        observed |= dhcp_fixture_state(fd, &nic, leased_ip, gateway, ipv6, PTOS_IP_IF_DEFAULT);
+        observed_initial |= dhcp_fixture_state(fd, &nic, leased_ip, zero, ipv6, 0);
+        observed_router |= dhcp_fixture_state(fd, &nic, leased_ip, gateway, ipv6, PTOS_IP_IF_DEFAULT);
         result = Pwaitpid((short)pid, 1, 0);
         if (result)
             break;
@@ -276,10 +289,13 @@ static const char *check_dhcp4(long fd)
     memset(nic.mask, 0, sizeof(nic.mask));
     memset(nic.gateway, 0, sizeof(nic.gateway));
     memset(nic.ipv6, 0, sizeof(nic.ipv6));
-    if (Fcntl(fd, (long)&nic, PTOS_IP_IF_SET))
-        return "could not restore the DHCPv4 fixture interface";
-    if (!observed || result != ((pid << 16) | 1) || !expired)
-        return "apply an IPv4 lease and withdraw it on expiry while preserving IPv6";
+    other.flags = 0;
+    memset(other.ipv4, 0, sizeof(other.ipv4));
+    memset(other.mask, 0, sizeof(other.mask));
+    if (Fcntl(fd, (long)&other, PTOS_IP_IF_SET) || Fcntl(fd, (long)&nic, PTOS_IP_IF_SET))
+        return "could not restore the DHCPv4 fixture interfaces";
+    if (!observed_initial || !observed_router || result != ((pid << 16) | 1) || !expired)
+        return "apply a short IPv4 lease, install a router on renewal and withdraw it on expiry";
     return NULL;
 }
 

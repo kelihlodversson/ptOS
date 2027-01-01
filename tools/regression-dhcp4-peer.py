@@ -17,6 +17,7 @@ SERVER_IP = ipaddress.IPv4Address("192.0.2.2").packed
 LEASE_IP = ipaddress.IPv4Address("192.0.2.15").packed
 COOKIE = bytes((99, 130, 83, 99))
 LEASE = 7
+SHORT_LEASE = 3
 
 
 def require(condition, message):
@@ -46,7 +47,7 @@ def checksum(data):
     return (~(total + (total >> 16))) & 0xFFFF
 
 
-def send_dhcp(conn, request, kind, unicast=False):
+def send_dhcp(conn, request, kind, unicast=False, lifetime=LEASE, router=False):
     yiaddr = ZERO if kind == 6 else LEASE_IP
     packet = bytearray(240)
     packet[:4] = bytes((2, 1, 6, 0))
@@ -56,11 +57,15 @@ def send_dhcp(conn, request, kind, unicast=False):
     packet[236:240] = COOKIE
     packet += bytes((53, 1, kind, 54, 4)) + SERVER_IP
     if kind == 5:
-        route = bytes((1, 4, 255, 255, 255, 0, 3, 4)) + SERVER_IP + b"\xff"
+        route = bytes((1, 4, 255, 255, 255, 0))
+        if router:
+            route += bytes((3, 4)) + SERVER_IP
+        route += b"\xff"
         packet[108:108 + len(route)] = route
         packet += bytes((52, 1, 1))
     if kind != 6:
-        for key, value in ((51, LEASE), (58, 2), (59, 5)):
+        timers = (lifetime, 1, 2) if lifetime == SHORT_LEASE else (lifetime, 2, 5)
+        for key, value in zip((51, 58, 59), timers):
             packet += bytes((key, 4)) + struct.pack("!I", value)
     packet += b"\xff"
     udp = struct.pack("!HHHH", 67, 68, 8 + len(packet), 0) + packet
@@ -119,6 +124,7 @@ def serve(conn, deadline):
     discover_xid = None
     selecting_count = 0
     renewed = False
+    stale_request = None
     last_ack = 0
     rebinding = False
     while not rebinding:
@@ -137,21 +143,30 @@ def serve(conn, deadline):
             if selecting_count == 1:
                 send_dhcp(conn, packet, 6)
             elif selecting_count == 2:
-                send_dhcp(conn, packet, 5, unicast=True)
+                # The short lease starts with the retransmission. Timing it
+                # from the first request would already expire it.
+                continue
+            elif selecting_count == 3:
+                send_dhcp(conn, packet, 5, unicast=True, lifetime=SHORT_LEASE)
                 last_ack = time.monotonic()
             else:
                 raise ValueError("client unexpectedly restarted DHCP selection")
         elif kind == b"\x03":
-            require(selecting_count == 2 and source == LEASE_IP and packet[12:16] == LEASE_IP and
+            require(selecting_count == 3 and source == LEASE_IP and packet[12:16] == LEASE_IP and
                     50 not in opts and 54 not in opts, "invalid renewal or rebind REQUEST")
             require(packet[4:8] != discover_xid, "renewal reused the discovery transaction ID")
             if not renewed:
                 require(destination == SERVER_IP, "the first renewal must be a server unicast")
-                send_dhcp(conn, packet, 5, unicast=True)
+                send_dhcp(conn, packet, 5, unicast=True, router=True)
                 renewed = True
                 last_ack = time.monotonic()
             elif destination == BCAST_IP:
+                require(stale_request and stale_request[4:8] != packet[4:8],
+                        "rebinding must use a fresh transaction")
+                send_dhcp(conn, stale_request, 5, unicast=True, lifetime=60, router=True)
                 rebinding = True
+            else:
+                stale_request = packet
     time.sleep(max(0, last_ack + LEASE + 1 - time.monotonic()))
     print("DHCPv4 peer NAK, acquisition, renewal and rebinding: PASS", flush=True)
 

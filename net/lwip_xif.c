@@ -9,6 +9,7 @@
 #include "lwip/ip.h"
 #include "lwip/prot/ip4.h"
 #include "lwip/prot/ip6.h"
+#include "lwip/prot/udp.h"
 #include "lwip/sys.h"
 #include "netif/ethernet.h"
 #include "lwip_local.h"
@@ -141,8 +142,18 @@ static err_t port_output4(struct netif *netif, struct pbuf *packet, const ip4_ad
 
     if (ip4_addr_isloopback(destination))
         return lwip_local_enqueue(packet, 0);
-    if (target)
-        return lwip_local_enqueue(packet, target->id);
+    if (target) {
+        struct ip_hdr header;
+        struct udp_hdr udp;
+
+        /* UDP port 68 is reserved for XIF-scoped DHCP. Its server can share
+         * an address with a local interface on a different link. */
+        if (pbuf_copy_partial(packet, &header, sizeof(header), 0) != sizeof(header) ||
+            IPH_PROTO(&header) != IP_PROTO_UDP ||
+            pbuf_copy_partial(packet, &udp, sizeof(udp), IPH_HL_BYTES(&header)) != sizeof(udp) ||
+            udp.src != lwip_htons(PTOS_DHCP4_CLIENT_PORT) || udp.dest != lwip_htons(PTOS_DHCP4_SERVER_PORT))
+            return lwip_local_enqueue(packet, target->id);
+    }
     if (pbuf_copy_partial(packet, &source.addr, sizeof(source.addr), offsetof(struct ip_hdr, src)) !=
         sizeof(source.addr) || ip4_addr_isloopback(&source))
         return ERR_RTE;
