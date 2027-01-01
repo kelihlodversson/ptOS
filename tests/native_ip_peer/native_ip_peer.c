@@ -244,14 +244,26 @@ static void check_dhcp4(long fd)
     memcpy(nic.ipv4, static_ip, sizeof(static_ip));
     memcpy(nic.mask, mask, sizeof(mask));
     memcpy(nic.ipv6, ipv6, sizeof(ipv6));
-    if (Fcntl(fd, (long)&nic, PTOS_IP_IF_SET) || Pseteuid(1000)) {
-        ptest_fail("could not prepare static addresses and ordinary user");
+    if (Fcntl(fd, (long)&nic, PTOS_IP_IF_SET)) {
+        ptest_fail("could not prepare static addresses");
+        return;
+    }
+    if (Pseteuid(1000) != 1000) {
+        Pseteuid(0);
+        ptest_fail("could not switch to an ordinary user");
         return;
     }
     result = run_netcfg(args);
     if (Pseteuid(0) || result != 1 || !dhcp_fixture_state(fd, &nic, static_ip, zero, ipv6, 0) ||
         run_netcfg(args) != 1 || !dhcp_fixture_state(fd, &nic, static_ip, zero, ipv6, 0)) {
         ptest_fail("permission denial and server NAK must preserve the static configuration");
+        return;
+    }
+    nic.flags = 0;
+    memset(nic.ipv4, 0, sizeof(nic.ipv4));
+    memset(nic.mask, 0, sizeof(nic.mask));
+    if (Fcntl(fd, (long)&nic, PTOS_IP_IF_SET)) {
+        ptest_fail("could not set up an interface without an IPv4 address");
         return;
     }
     pid = Pexecve(100, path, args, envp);
