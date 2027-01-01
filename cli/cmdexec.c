@@ -189,7 +189,8 @@ const char *p;
 }
 
 /*
- *  Check for an ELF program with no filename extension.
+ *  FAT derives execute bits from known extensions by default.
+ *  Recognize an extensionless ELF by its magic and let Pexec load it.
  */
 PRIVATE WORD is_extensionless_elf(const char *path)
 {
