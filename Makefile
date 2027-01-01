@@ -550,6 +550,12 @@ image-extra += pt/login.app
 endif
 TOCLEAN += pt/login.app
 
+ifeq ($(CONF_WITH_NATIVE_IP),y)
+NETCFG_BIN = obj/netcfg
+image-extra += $(NETCFG_BIN)
+endif
+TOCLEAN += obj/netcfg
+
 TOCLEAN += *.img *.map *.elf *.prg *.st *.s19 *.stc *.rom *.adf *.sym *.efi
 
 #
@@ -565,6 +571,24 @@ all: $(IMAGE) $(image-extra)
 X32_CROSS_COMPILE ?= $(CROSS_COMPILE)
 LIBCMINI_BUILDDIR = $(abspath obj/pt-libc-build)
 LIBCMINI_OBJDIR = $(LIBCMINI_BUILDDIR)/./objs
+
+# Native standalone programs use ptLibc's ELF startup and retain relocations.
+# These flag sets exclude the kernel's private ABI flags.
+ifdef ARCH_X86_64
+USER_ELF_CC = $(X32_CC)
+USER_ELF_CPUFLAGS = $(X32_CFLAGS)
+USER_ELF_LIBS =
+USER_ELF_LDFLAGS = $(X32_LDFLAGS) -Wl,-e_start
+else
+USER_ELF_CC = $(CC)
+USER_ELF_CPUFLAGS = $(CPUFLAGS)
+USER_ELF_LIBS = $(LIBS)
+ifdef ARCH_ARM
+USER_ELF_LDFLAGS = -Wl,-q -Wl,-Ttext-segment=0 -Wl,-e_start -Wl,-z,noexecstack
+else
+USER_ELF_LDFLAGS = -Wl,-m,m68kelf,--emit-relocs,--build-id=none,-z,noexecstack,-e,_start
+endif
+endif
 
 ifeq ($(CONF_WITH_ELF_SHARED),y)
 PTLIBC_TARGET := $(patsubst %-,%,$(notdir $(if $(ARCH_X86_64),$(X32_CROSS_COMPILE),$(CROSS_COMPILE))))
@@ -864,6 +888,7 @@ $(X32_CLI_OBJ): $(AUTOCONF_H)
 # headers; util/ and the generated version use the kernel's.
 X32_CLI_INC = -DX32_USERLAND -Icli/x32 -Icli/x32/include \
               -DCLI_VECTOR_EXEC=$(if $(CONF_WITH_CLI_VECTOR_EXEC),1,0) -Iinclude -Iobj -Icli
+obj/x32/cmdexec.o: X32_CLI_INC += -I$(LIBCMINI_INC)
 X32_UTIL_INC = -Iinclude/arch/x86_64 -Iinclude -Iobj -Iutil
 obj/x32/doprintf.o obj/x32/string.o obj/x32/version.o: X32_CLI_INC = $(X32_UTIL_INC)
 
@@ -1500,6 +1525,10 @@ $(LIBCMINI_OBJDIR)/elfcrt0.o: $(LIBCMINI_LIB)
 
 $(LIBCMINI_CRT0): $(LIBCMINI_LIB)
 
+ifeq ($(CONF_WITH_NATIVE_IP),y)
+include ptUtils/build.mk
+endif
+
 ifdef ARCH_X86_64
 # The static console pulls its compatibility bindings from the archive.
 ifneq ($(CONF_WITH_DYNAMIC_CLI),y)
@@ -1761,19 +1790,9 @@ tests/run_tests.c obj/run_hatari_timer_tests.c: Makefile $(wildcard tests/*/*.c)
 # rebase, so a program linked without this flag loads with unrelocated
 # absolute addresses baked into its code whenever it lands away from its
 # link address.
-ifdef ARCH_X86_64
-# The test programs are x32 userland, not the LP64 kernel: the flags the other
-# x32 programs use, and a link like theirs (the kernel's loader maps a
-# freestanding static ELF, keeping its relocations).
-TEST_CC = $(X32_CC)
-# no x32 libgcc on the host, and x32 code needs none (64-bit arithmetic is native)
-TEST_LIBS =
-TEST_CPUFLAGS = $(X32_CFLAGS)
-else
-TEST_CC = $(CC)
-TEST_LIBS = $(LIBS)
-TEST_CPUFLAGS = $(CPUFLAGS)
-endif
+TEST_CC = $(USER_ELF_CC)
+TEST_LIBS = $(USER_ELF_LIBS)
+TEST_CPUFLAGS = $(USER_ELF_CPUFLAGS)
 
 # ROM-window MMU backends deliberately reject private cloning in aspace_clone.
 # Phase C keeps kernel ownership counters/adapters, but its ROM user proof uses
@@ -1904,13 +1923,7 @@ TEST_LD = $(TEST_CC) $(TEST_CPUFLAGS) -nostartfiles -nostdlib
 
 # Link the harness and ordinary helpers as native ELF, retaining relocations
 # for load addresses chosen by the kernel. .TOS is the GEMDOS launch suffix.
-ifdef ARCH_ARM
-TEST_LDFLAGS = -Wl,-q -Wl,-Ttext-segment=0 -Wl,-e_start -Wl,-z,noexecstack
-else ifdef ARCH_X86_64
-TEST_LDFLAGS = $(X32_LDFLAGS) -Wl,-e_start
-else
-TEST_LDFLAGS = -Wl,-m,m68kelf,--emit-relocs,--build-id=none,-z,noexecstack,-e,_start
-endif
+TEST_LDFLAGS = $(USER_ELF_LDFLAGS)
 
 runtests.tos: $(TEST_STARTUP) $(TEST_OBJ) $(TEST_SUITE_OBJ) $(LIBCMINI_LIB)
 	$(TEST_LD) $(TEST_LDFLAGS) $(TEST_STARTUP) $(TEST_OBJ) $(TEST_SUITE_OBJ) $(LIBCMINI_LIB) $(TEST_LIBS) -o $@
@@ -2330,7 +2343,7 @@ obj/IPPEER.ELF: $(PTLIBC_CRT) obj/ip_peer_shared.o $(PTLIBC_SHARED_DIR)/libc.so
 	$(TEST_CC) $(LDSO_APP_LDFLAGS) -o $@ $(filter %.o,$^) $(PTLIBC_LINK) $(TEST_LIBS)
 endif
 
-TEST_HD_FILES = $(LIBVDI_TEST) $(TEST_PREEMPT_FILES) $(TEST_FORK_PARENT_FILES) $(TEST_EXEC_HANDOFF_FILES) $(TEST_EXEC200_FILES) $(TEST_IMAGE_POLICY_FILES) $(TEST_CLONE_ABI_FILES) $(TEST_GLOBAL_FILES) $(TEST_PROCESS_EXEC_FILES) $(TEST_GROUP_FILES) $(TEST_NESTED_FILES) $(LDSO_RUNTIME_DIR) $(LDSO_TEST_APP) $(LDSO_STATIC_TEST_APP) runtests.tos $(EMUCON_TOS) $(EMUDESK_PRG) $(TEST_SHUTDOWN_FILES) $(TEST_VECTOR_FILES) $(TEST_DESK_INF) $(TEST_PIE_FILES) $(TEST_SHARED_VM_FILES) $(TEST_LOAD_FAIL_FILES) $(TEST_PTOS_RELOC_FILES) $(TEST_ISO_FILES) $(TEST_BROAD_VA_FILES)
+TEST_HD_FILES = $(LIBVDI_TEST) $(TEST_PREEMPT_FILES) $(TEST_FORK_PARENT_FILES) $(TEST_EXEC_HANDOFF_FILES) $(TEST_EXEC200_FILES) $(TEST_IMAGE_POLICY_FILES) $(TEST_CLONE_ABI_FILES) $(TEST_GLOBAL_FILES) $(TEST_PROCESS_EXEC_FILES) $(TEST_GROUP_FILES) $(TEST_NESTED_FILES) $(LDSO_RUNTIME_DIR) $(LDSO_TEST_APP) $(LDSO_STATIC_TEST_APP) runtests.tos $(EMUCON_TOS) $(EMUDESK_PRG) $(TEST_SHUTDOWN_FILES) $(TEST_VECTOR_FILES) $(TEST_DESK_INF) $(TEST_PIE_FILES) $(TEST_SHARED_VM_FILES) $(TEST_LOAD_FAIL_FILES) $(TEST_PTOS_RELOC_FILES) $(TEST_ISO_FILES) $(TEST_BROAD_VA_FILES) $(NETCFG_BIN)
 
 $(TEST_FONT_STAGE)/FONTS/PTOSTEST.TTF: tests/fonts/PTOSTEST.TTF
 	@mkdir -p $(dir $@)
@@ -2350,7 +2363,7 @@ $(TEST_FONT_STAGE)/FONTS/LICENSE.TXT: tests/fonts/LICENSE
 # in a 4 MiB disk. Use the next power of two for both suite images.
 test-hd.img test-hd-shell.img test-hd-hatari-timer.img: TEST_HD_SIZE = 8388608
 
-test-hd.img: Makefile $(LIBVDI_TEST) $(TEST_PREEMPT_FILES) $(TEST_FORK_PARENT_FILES) $(TEST_EXEC_HANDOFF_FILES) $(TEST_EXEC200_FILES) $(TEST_IMAGE_POLICY_FILES) $(TEST_CLONE_ABI_FILES) $(TEST_GLOBAL_BUILD) $(TEST_PROCESS_EXEC_FILES) $(TEST_GROUP_FILES) $(TEST_NESTED_FILES) $(LDSO_RUNTIME_FILES) $(LDSO_TEST_APP) $(LDSO_STATIC_TEST_APP) runtests.tos $(EMUCON_TOS) $(EMUDESK_PRG) $(TEST_SHUTDOWN_FILES) $(TEST_VECTOR_FILES) $(TEST_DESK_INF) $(TEST_PIE_FILES) $(TEST_SHARED_VM_FILES) $(TEST_LOAD_FAIL_FILES) $(TEST_PTOS_RELOC_FILES) $(TEST_ISO_FILES) $(TEST_BROAD_VA_FILES) $(TEST_FONT_FILES) $(shell find $(TEST_DESTDIR) -type f)
+test-hd.img: Makefile $(LIBVDI_TEST) $(TEST_PREEMPT_FILES) $(TEST_FORK_PARENT_FILES) $(TEST_EXEC_HANDOFF_FILES) $(TEST_EXEC200_FILES) $(TEST_IMAGE_POLICY_FILES) $(TEST_CLONE_ABI_FILES) $(TEST_GLOBAL_BUILD) $(TEST_PROCESS_EXEC_FILES) $(TEST_GROUP_FILES) $(TEST_NESTED_FILES) $(LDSO_RUNTIME_FILES) $(LDSO_TEST_APP) $(LDSO_STATIC_TEST_APP) runtests.tos $(EMUCON_TOS) $(EMUDESK_PRG) $(TEST_SHUTDOWN_FILES) $(TEST_VECTOR_FILES) $(TEST_DESK_INF) $(TEST_PIE_FILES) $(TEST_SHARED_VM_FILES) $(TEST_LOAD_FAIL_FILES) $(TEST_PTOS_RELOC_FILES) $(TEST_ISO_FILES) $(TEST_BROAD_VA_FILES) $(NETCFG_BIN) $(TEST_FONT_FILES) $(shell find $(TEST_DESTDIR) -type f)
 	@echo '  MKHD   $@'
 	@./tools/mkhdisk.sh $@ $(TEST_HD_SIZE) $(TEST_HD_FILES) $(if $(TEST_GLOBAL_BUILD),obj/global-stage/AUTO) $(TEST_DESTDIR) $(TEST_FONT_STAGE)
 

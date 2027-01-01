@@ -182,6 +182,9 @@ physical card are outside this PC qualification.
 IP interface configuration
 --------------------------
 
+Use the native netcfg utility to inspect Ethernet interfaces and apply
+static IPv4 and IPv6 settings from userspace. See ptUtils/README.md.
+
 Fcntl accepts PTOS_IP_IF_GET (0x4950), PTOS_IP_IF_SET (0x4951) and
 PTOS_IP_IF_NEXT (0x4952) on IP sockets. The fixed 76-byte version-one
 structure in include/ip_interface_abi.h contains native-order scalars

@@ -202,21 +202,92 @@ static int find_peer_interface(long fd, PTOS_IP_IF_CONFIG *nic)
     return 0;
 }
 
+static long run_netcfg(char **argv)
+{
+    char *envp[] = {"PTOSTEST=1", NULL};
+
+    return Pexecve(0, argv[0], argv, envp);
+}
+
+static int check_netcfg_output_failure(char **argv)
+{
+    const long stdout_fd = 1;
+    long saved = Fdup(stdout_fd), read_only = Fopen("C:\\IPPEER.DAT", FO_READ);
+    long status = -1;
+
+    if (saved >= 0 && read_only >= 0 && Fforce(stdout_fd, read_only) == 0) {
+        status = run_netcfg(argv);
+        if (Fforce(stdout_fd, saved) != 0)
+            status = -1;
+    }
+    if (read_only >= 0)
+        Fclose(read_only);
+    if (saved >= 0)
+        Fclose(saved);
+    return status == 1;
+}
+
+static const char *configure_peer_with_netcfg(long fd, PTOS_IP_IF_CONFIG *nic, char name[IF_NAMESIZE])
+{
+    char path[] = "C:\\netcfg";
+    char *list[] = {path, NULL};
+    char *show[] = {path, "show", name, NULL};
+    char *up[] = {path, "set", name, "up", NULL};
+    char *invalid[] = {path, "set", name, "up", "inet", "198.51.100.15/24",
+                       "inet6", "2001:db8:1::f/63", NULL};
+    char *set[] = {path, "set", name, "up", "default", "inet", "198.51.100.15/24",
+                   "gateway", "198.51.100.2", "inet6", "2001:db8:1::f/64", NULL};
+    static const UBYTE ipv4[] = {198, 51, 100, 15}, mask[] = {255, 255, 255, 0};
+    static const UBYTE gateway[] = {198, 51, 100, 2};
+    static const UBYTE ipv6[16] = {0x20, 1, 0x0d, 0xb8, [5] = 1, [15] = 15};
+    PTOS_IP_IF_CONFIG original = *nic;
+    long read_status, write_status;
+
+    if (!if_indextoname(nic->id, name) || run_netcfg(list) != 0)
+        return "netcfg could not list the interfaces";
+    if (!check_netcfg_output_failure(show))
+        return "netcfg did not report a failure writing interface status";
+    if (run_netcfg(invalid) != 1)
+        return "netcfg accepted an unsupported IPv6 prefix";
+    if (Fcntl(fd, (long)nic, PTOS_IP_IF_GET) != 0 || memcmp(nic, &original, sizeof(*nic)))
+        return "netcfg applied part of an invalid configuration";
+
+    if (Pseteuid(123) != 123)
+        return "unable to drop effective UID before running netcfg";
+    read_status = run_netcfg(show);
+    write_status = run_netcfg(up);
+    if (Pseteuid(0) != 0)
+        return "unable to restore effective UID after running netcfg";
+    if (read_status != 0 || write_status != 1)
+        return "netcfg did not allow inspection and deny writes as an ordinary user";
+    if (Fcntl(fd, (long)nic, PTOS_IP_IF_GET) != 0 || memcmp(nic, &original, sizeof(*nic)))
+        return "netcfg changed the interface without permission";
+
+    if (run_netcfg(set) != 0 || Fcntl(fd, (long)nic, PTOS_IP_IF_GET) != 0)
+        return "netcfg could not configure both address families";
+    if ((nic->flags & (PTOS_IP_IF_UP | PTOS_IP_IF_DEFAULT | PTOS_IP_IF_CARRIER)) !=
+        (PTOS_IP_IF_UP | PTOS_IP_IF_DEFAULT | PTOS_IP_IF_CARRIER) ||
+        memcmp(nic->ipv4, ipv4, sizeof(ipv4)) || memcmp(nic->mask, mask, sizeof(mask)) ||
+        memcmp(nic->gateway, gateway, sizeof(gateway)) || memcmp(nic->ipv6, ipv6, sizeof(ipv6)))
+        return "netcfg did not install the requested addresses and default route";
+    return NULL;
+}
+
 void test_native_ip_peer(void)
 {
     static const char *const names[] = {
         "external IPv4 TCP", "external IPv4 UDP", "external IPv6 TCP", "external IPv6 UDP",
     };
     PTOS_IP_IF_CONFIG nic = {.version = PTOS_IP_IF_VERSION, .size = sizeof(nic)};
-    PTOS_IP_IF_CONFIG config = {
-        .version = PTOS_IP_IF_VERSION, .size = sizeof(config), .flags = PTOS_IP_IF_UP,
-        .ipv4 = {198, 51, 100, 15}, .mask = {255, 255, 255, 0},
-        .ipv6 = {0x20, 1, 0x0d, 0xb8, [5] = 1, [15] = 15},
-    };
     PTOS_IP_IF_STATS_REQUEST stats = {.version = PTOS_IP_IF_VERSION, .size = sizeof(stats)};
     PTOS_IF_COUNTERS before;
+    char name[IF_NAMESIZE] = {0};
+    char path[] = "C:\\netcfg";
+    char *show[] = {path, "show", name, NULL};
+    char *clear[] = {path, "set", name, "down", "inet", "none", "inet6", "none", NULL};
+    const char *failure;
     unsigned char ports[9];
-    long count = load_ports(ports);
+    long count = load_ports(ports), result;
     unsigned i;
     long control = -1;
 
@@ -239,12 +310,16 @@ void test_native_ip_peer(void)
         ptest_fail("expected the Linux peer's interface with carrier and no configuration");
         goto done;
     }
-    config.id = nic.id;
+    ptest_pass();
     stats.id = nic.id;
-    if (Fcntl(control, (long)&config, PTOS_IP_IF_SET) != 0) {
-        ptest_fail("unable to configure the Linux peer's interface");
-        goto done;
+    failure = configure_peer_with_netcfg(control, &nic, name);
+    ptest_begin("external netcfg interface configuration");
+    if (failure) {
+        ptest_fail(failure);
+        goto cleanup;
     }
+    ptest_pass();
+    ptest_begin("external IP peer readiness");
     for (i = 0; i < 40; i++) {
         if (Fcntl(control, (long)&nic, PTOS_IP_IF_GET) == 0 &&
             (nic.flags & PTOS_IP_IF_IPV6_READY))
@@ -281,17 +356,24 @@ void test_native_ip_peer(void)
             ptest_pass();
         }
 #endif
+        result = run_netcfg(show);
         ptest_begin("external XIF traffic counters");
-        ptest_assert_msg(Fcntl(control, (long)&stats, PTOS_IP_IF_STATS) == 0 &&
+        ptest_assert_msg(result == 0 && Fcntl(control, (long)&stats, PTOS_IP_IF_STATS) == 0 &&
                          stats.counters.in_packets != before.in_packets &&
                          stats.counters.out_packets != before.out_packets,
                          "peer traffic must update both interface directions");
         ptest_pass();
     }
 
-    ptest_begin("external IP peer cleanup");
-    config = (PTOS_IP_IF_CONFIG){.version = PTOS_IP_IF_VERSION, .size = sizeof(config), .id = nic.id};
-    ptest_assert_msg(Fcntl(control, (long)&config, PTOS_IP_IF_SET) == 0, "interface cleanup failed");
+cleanup:
+    result = name[0] ? run_netcfg(clear) : -1;
+    ptest_begin("external netcfg interface cleanup");
+    ptest_assert_msg(result == 0 && Fcntl(control, (long)&nic, PTOS_IP_IF_GET) == 0 &&
+                     !(nic.flags & (PTOS_IP_IF_UP | PTOS_IP_IF_DEFAULT)) &&
+                     !memcmp(nic.ipv4, (const UBYTE[4]){0}, sizeof(nic.ipv4)) &&
+                     !memcmp(nic.gateway, (const UBYTE[4]){0}, sizeof(nic.gateway)) &&
+                     !memcmp(nic.ipv6, (const UBYTE[16]){0}, sizeof(nic.ipv6)),
+                     "netcfg did not clear the interface configuration");
     ptest_pass();
 done:
     if (control >= 0)

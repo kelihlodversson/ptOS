@@ -15,7 +15,7 @@ import time
 
 KEYS = {
     '.': 'dot', ' ': 'spc', '\\': 'backslash', ':': 'shift-semicolon',
-    '"': 'shift-apostrophe', '>': 'shift-dot',
+    '"': 'shift-apostrophe', '>': 'shift-dot', '-': 'minus',
 }
 
 

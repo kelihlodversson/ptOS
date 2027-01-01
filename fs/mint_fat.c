@@ -1930,12 +1930,13 @@ is_exec (register const char *src)
     /* force uppercase */
     i &= 0xdfdfdf00;
 
-    /* 0x544f5300L = TOS, 0x54545000L = TTP, 0x50524700L = PRG
+    /* A blank extension becomes zero after masking its three spaces.
+     * 0x544f5300L = TOS, 0x54545000L = TTP, 0x50524700L = PRG
      * 0x41505000L = APP, 0x47545000L = GTP, 0x41434300L = ACC
      * 0x534c4200L = SLB, 0x454c4600L = ELF
      */
 
-    return (i == 0x544f5300L || i == 0x54545000L || i == 0x50524700L ||
+    return (i == 0 || i == 0x544f5300L || i == 0x54545000L || i == 0x50524700L ||
         i == 0x41505000L || i == 0x47545000L || i == 0x41434300L ||
         i == 0x534c4200L || i == 0x454c4600L);
 }

@@ -673,7 +673,8 @@ finish_cuis_input() {
 
 finish_ip_peer() {
     [ -n "$ip_peer_pid" ] || return 0
-    set -- 'IPv4 TCP' 'IPv4 UDP' 'IPv6 TCP' 'IPv6 UDP' 'XIF traffic counters'
+    set -- 'netcfg interface configuration' 'IPv4 TCP' 'IPv4 UDP' 'IPv6 TCP' 'IPv6 UDP' \
+        'XIF traffic counters' 'netcfg interface cleanup'
     if grep -qx '#define CONF_WITH_ELF_SHARED 1' "$top/obj/autoconf.h"; then
         set -- "$@" 'shared libc IPv4 and IPv6'
     fi
@@ -720,6 +721,13 @@ check_ip_socket_lifetime() {
 # -- machine 1: the suite, then the power off ---------------------------------
 
 start_vm suite
+if [ "$autorun" = false ] && [ "$native_ip" = true ]; then
+    if type_line 'c:\netcfg --help' && wait_for 'Usage: netcfg [show [INTERFACE]]' 30; then
+        record 'native EmuCON extensionless netcfg' PASS
+    else
+        record 'native EmuCON extensionless netcfg' FAIL 'the command did not print its usage'
+    fi
+fi
 if [ "$autorun" = false ] && [ -f "$top/test-dir/cliargs.tos" ]; then
     type_line 'u:'
     type_line 'path u:\'

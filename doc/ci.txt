@@ -150,6 +150,11 @@ The primary boots also require IPv4 and IPv6 TCP and UDP exchanges
 between the guest BSD socket API and a loopback-only Linux socket peer
 through QEMU user networking. Guest and host both verify payload bytes,
 TCP half-close and EOF, and two distinct UDP datagram lengths.
+The same boots run netcfg to enumerate and configure the peer interface.
+The console profiles also launch it from EmuCON by its extensionless name.
+They verify unprivileged inspection, rejected writes and invalid prefixes,
+and verify a nonzero exit when status output fails. They then check the
+static configuration, both families' peer traffic and cleanup.
 The peer client uses public ptLibc BSD address types and numeric
 conversions. It verifies the public name/ID round trip for the peer
 interface. UDP receives use nested iovecs and request ancillary data,

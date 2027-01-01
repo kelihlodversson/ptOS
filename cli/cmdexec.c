@@ -11,6 +11,7 @@
  */
 #include "cmd.h"
 #include "string.h"
+#include <sys/stat.h>
 
 static LONG old_stdout;
 
@@ -189,7 +190,7 @@ const char *p;
 }
 
 /*
- *  find executable, adding extension if necessary
+ *  find executable, trying an exact name before adding an extension
  */
 PRIVATE WORD find_executable(char *fullname,const char *name)
 {
@@ -197,9 +198,7 @@ char *p, *dot;
 const char *q;
 LONG rc;
 
-    /*
-     *  copy name, adding wildcard if no extension
-     */
+    /* Copy the name and find the extension in the final component. */
     for (p = fullname, q = name, dot = NULL; *q; ) {
         switch(*q) {
         case '.':
@@ -212,14 +211,20 @@ LONG rc;
         }
         *p++ = *q++;
     }
+    *p = '\0';
     if (!dot) {
+        struct stat64 attr;
+
+        if (stat64(fullname,&attr) == 0 && S_ISREG(attr.st_mode) &&
+            (attr.st_mode & (S_IXUSR | S_IXGRP | S_IXOTH)))
+            return 0;
         if (p-fullname+2 >= MAXPATHLEN)
             return -1;
         dot = p;
         *p++ = '.';
         *p++ = '*';
+        *p = '\0';
     }
-    *p = '\0';
 
     /*
      *  look for matching executable
