@@ -55,8 +55,11 @@ def send_dhcp(conn, request, kind, unicast=False):
     packet[28:34] = CLIENT
     packet[236:240] = COOKIE
     packet += bytes((53, 1, kind, 54, 4)) + SERVER_IP
+    if kind == 5:
+        route = bytes((1, 4, 255, 255, 255, 0, 3, 4)) + SERVER_IP + b"\xff"
+        packet[108:108 + len(route)] = route
+        packet += bytes((52, 1, 1))
     if kind != 6:
-        packet += bytes((1, 4, 255, 255, 255, 0, 3, 4)) + SERVER_IP
         for key, value in ((51, LEASE), (58, 2), (59, 5)):
             packet += bytes((key, 4)) + struct.pack("!I", value)
     packet += b"\xff"

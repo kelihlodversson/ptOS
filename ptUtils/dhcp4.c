@@ -17,6 +17,8 @@
 #define BOOTP_CIADDR  12
 #define BOOTP_YIADDR  16
 #define BOOTP_CHADDR  28
+#define BOOTP_SNAME   44
+#define BOOTP_FILE   108
 #define BOOTP_COOKIE 236
 #define DHCP_OPTIONS 240
 #define DHCP_MIN_SEND 300
@@ -29,11 +31,13 @@
 #define DHCP_ACK      5
 #define DHCP_NAK      6
 #define DHCP_RELEASE  7
+#define DHCP_DECLINED -1
 
 #define OPT_MASK       1
 #define OPT_ROUTER     3
 #define OPT_ADDRESS   50
 #define OPT_LEASE     51
+#define OPT_OVERLOAD  52
 #define OPT_TYPE      53
 #define OPT_SERVER    54
 #define OPT_WANT      55
@@ -149,10 +153,40 @@ static int read_option(DHCP_REPLY *reply, const DHCP_CLIENT *client,
     }
 }
 
+static int parse_options(const DHCP_CLIENT *client, const unsigned char *data,
+                         unsigned length, DHCP_REPLY *reply, unsigned *overload)
+{
+    unsigned cursor = 0;
+
+    while (cursor < length) {
+        unsigned option = data[cursor++], size;
+
+        if (option == OPT_END)
+            return 1;
+        if (!option)
+            continue;
+        if (cursor == length)
+            return 0;
+        size = data[cursor++];
+        if (size > length - cursor)
+            return 0;
+        if (option == OPT_OVERLOAD) {
+            if (!overload || size != 1 || data[cursor] < 1 || data[cursor] > 3 ||
+                (*overload && *overload != data[cursor]))
+                return 0;
+            *overload = data[cursor];
+        } else if (!read_option(reply, client, option, data + cursor, size)) {
+            return 0;
+        }
+        cursor += size;
+    }
+    return 0;
+}
+
 static int parse_reply(const DHCP_CLIENT *client, const unsigned char *packet,
                        unsigned length, DHCP_REPLY *reply)
 {
-    unsigned cursor = DHCP_OPTIONS;
+    unsigned overload = 0;
 
     if (length < DHCP_OPTIONS || packet[0] != 2 || packet[1] != 1 || packet[2] != DHCP_MAC_SIZE ||
         get32(packet + BOOTP_XID) != client->xid || memcmp(packet + BOOTP_CHADDR, client->mac, DHCP_MAC_SIZE) ||
@@ -160,21 +194,10 @@ static int parse_reply(const DHCP_CLIENT *client, const unsigned char *packet,
         return 0;
     memset(reply, 0, sizeof(*reply));
     reply->address = get32(packet + BOOTP_YIADDR);
-    while (cursor < length) {
-        unsigned option = packet[cursor++], size;
-
-        if (option == OPT_END)
-            return reply->type && ipv4_unicast(reply->server);
-        if (!option)
-            continue;
-        if (cursor == length)
-            return 0;
-        size = packet[cursor++];
-        if (size > length - cursor || !read_option(reply, client, option, packet + cursor, size))
-            return 0;
-        cursor += size;
-    }
-    return 0;
+    return parse_options(client, packet + DHCP_OPTIONS, length - DHCP_OPTIONS, reply, &overload) &&
+           (!(overload & 1) || parse_options(client, packet + BOOTP_FILE, BOOTP_COOKIE - BOOTP_FILE, reply, NULL)) &&
+           (!(overload & 2) || parse_options(client, packet + BOOTP_SNAME, BOOTP_FILE - BOOTP_SNAME, reply, NULL)) &&
+           reply->type && ipv4_unicast(reply->server);
 }
 
 static unsigned char *add_option(unsigned char *next, unsigned type, unsigned size, const void *value)
@@ -453,7 +476,7 @@ static int renew_lease(DHCP_CLIENT *client, const DHCP_REPLY *lease, int64_t obt
         if (error)
             return error;
         if (reply->type == DHCP_NAK)
-            return EACCES;
+            return DHCP_DECLINED;
         if (reply->type == DHCP_ACK) {
             inherit_options(reply, lease);
             *acknowledged = now_ms();
@@ -520,7 +543,7 @@ int netcfg_dhcp4(long fd, const PTOS_IP_IF_CONFIG *initial, const char *name)
     if (!error) {
         inherit_options(&lease, &offer);
         if (lease.type == DHCP_NAK)
-            error = EACCES;
+            error = DHCP_DECLINED;
         else if (!usable_lease(&lease))
             error = EINVAL;
     }
@@ -563,6 +586,9 @@ int netcfg_dhcp4(long fd, const PTOS_IP_IF_CONFIG *initial, const char *name)
 failed:
     if (error == EINTR && stopping)
         return EXIT_SUCCESS;
-    fprintf(stderr, "netcfg: %s: %s (%d)\n", operation, strerror(error), error);
+    if (error == DHCP_DECLINED)
+        fputs("netcfg: DHCPv4 server declined the lease\n", stderr);
+    else
+        fprintf(stderr, "netcfg: %s: %s (%d)\n", operation, strerror(error), error);
     return EXIT_FAILURE;
 }

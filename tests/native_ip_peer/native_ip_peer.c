@@ -221,7 +221,7 @@ static int dhcp_fixture_state(long fd, PTOS_IP_IF_CONFIG *nic, const UBYTE addre
            !memcmp(nic->gateway, gateway, 4) && !memcmp(nic->ipv6, ipv6, 16);
 }
 
-static void check_dhcp4(long fd)
+static const char *check_dhcp4(long fd)
 {
     static const UBYTE static_ip[] = {192, 0, 2, 99}, leased_ip[] = {192, 0, 2, 15};
     static const UBYTE gateway[] = {192, 0, 2, 2}, mask[] = {255, 255, 255, 0}, zero[4];
@@ -232,45 +232,33 @@ static void check_dhcp4(long fd)
     char *envp[] = {"PTOSTEST=1", NULL};
     long pid, result = 0;
     unsigned attempt;
-    int observed = 0;
+    int observed = 0, expired;
 
-    ptest_begin("external netcfg DHCPv4 lifecycle");
     if (!find_peer_interface(fd, &nic, 1) || !if_indextoname(nic.id, name) ||
-        nic.flags != PTOS_IP_IF_CARRIER) {
-        ptest_fail("expected an unused DHCPv4 fixture interface with carrier");
-        return;
-    }
+        nic.flags != PTOS_IP_IF_CARRIER)
+        return "expected an unused DHCPv4 fixture interface with carrier";
     nic.flags = PTOS_IP_IF_UP;
     memcpy(nic.ipv4, static_ip, sizeof(static_ip));
     memcpy(nic.mask, mask, sizeof(mask));
     memcpy(nic.ipv6, ipv6, sizeof(ipv6));
-    if (Fcntl(fd, (long)&nic, PTOS_IP_IF_SET)) {
-        ptest_fail("could not prepare static addresses");
-        return;
-    }
+    if (Fcntl(fd, (long)&nic, PTOS_IP_IF_SET))
+        return "could not prepare static addresses";
     if (Pseteuid(1000) != 1000) {
         Pseteuid(0);
-        ptest_fail("could not switch to an ordinary user");
-        return;
+        return "could not switch to an ordinary user";
     }
     result = run_netcfg(args);
     if (Pseteuid(0) || result != 1 || !dhcp_fixture_state(fd, &nic, static_ip, zero, ipv6, 0) ||
-        run_netcfg(args) != 1 || !dhcp_fixture_state(fd, &nic, static_ip, zero, ipv6, 0)) {
-        ptest_fail("permission denial and server NAK must preserve the static configuration");
-        return;
-    }
+        run_netcfg(args) != 1 || !dhcp_fixture_state(fd, &nic, static_ip, zero, ipv6, 0))
+        return "permission denial and server NAK must preserve the static configuration";
     nic.flags = 0;
     memset(nic.ipv4, 0, sizeof(nic.ipv4));
     memset(nic.mask, 0, sizeof(nic.mask));
-    if (Fcntl(fd, (long)&nic, PTOS_IP_IF_SET)) {
-        ptest_fail("could not set up an interface without an IPv4 address");
-        return;
-    }
+    if (Fcntl(fd, (long)&nic, PTOS_IP_IF_SET))
+        return "could not set up an interface without an IPv4 address";
     pid = Pexecve(100, path, args, envp);
-    if (pid <= 0) {
-        ptest_fail("could not start the foreground DHCPv4 client");
-        return;
-    }
+    if (pid <= 0)
+        return "could not start the foreground DHCPv4 client";
     for (attempt = 0; attempt < 400; attempt++) {
         observed |= dhcp_fixture_state(fd, &nic, leased_ip, gateway, ipv6, PTOS_IP_IF_DEFAULT);
         result = Pwaitpid((short)pid, 1, 0);
@@ -282,13 +270,17 @@ static void check_dhcp4(long fd)
         Pkill((short)pid, SIGKILL);
         Pwaitpid((short)pid, 0, 0);
     }
-    ptest_assert_msg(observed && result == ((pid << 16) | 1) &&
-                     dhcp_fixture_state(fd, &nic, zero, zero, ipv6, 0),
-                     "apply an IPv4 lease and withdraw it on expiry while preserving IPv6");
+    expired = dhcp_fixture_state(fd, &nic, zero, zero, ipv6, 0);
     nic.flags = 0;
+    memset(nic.ipv4, 0, sizeof(nic.ipv4));
+    memset(nic.mask, 0, sizeof(nic.mask));
+    memset(nic.gateway, 0, sizeof(nic.gateway));
     memset(nic.ipv6, 0, sizeof(nic.ipv6));
-    ptest_assert_msg(Fcntl(fd, (long)&nic, PTOS_IP_IF_SET) == 0, "restore the DHCPv4 fixture interface");
-    ptest_pass();
+    if (Fcntl(fd, (long)&nic, PTOS_IP_IF_SET))
+        return "could not restore the DHCPv4 fixture interface";
+    if (!observed || result != ((pid << 16) | 1) || !expired)
+        return "apply an IPv4 lease and withdraw it on expiry while preserving IPv6";
+    return NULL;
 }
 
 static int check_netcfg_output_failure(char **argv)
@@ -457,7 +449,12 @@ cleanup:
                      !memcmp(nic.ipv6, (const UBYTE[16]){0}, sizeof(nic.ipv6)),
                      "netcfg did not clear the interface configuration");
     ptest_pass();
-    check_dhcp4(control);
+    failure = check_dhcp4(control);
+    ptest_begin("external netcfg DHCPv4 lifecycle");
+    if (failure)
+        ptest_fail(failure);
+    else
+        ptest_pass();
 done:
     if (control >= 0)
         close(control);
