@@ -46,6 +46,7 @@ void x86_64_pic_remap(void);
 /* Unmasks one IRQ line (0-15) on whichever chip owns it, without
  * disturbing any other line's mask bit. */
 void x86_64_pic_unmask(int irq);
+void x86_64_pic_mask(int irq);
 
 /*
  * Signals end-of-interrupt for the given IDT vector (32-47) -- must be

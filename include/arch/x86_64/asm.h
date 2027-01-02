@@ -86,11 +86,11 @@ extern void enable_interrupts(void);
 /* x86 has no software-managed cache/prefetch-buffer state analogous to
  * ARM's coprocessor barriers -- ordinary stores are globally visible
  * without an explicit barrier instruction on this arch (Intel SDM Vol 3A
- * 8.2, for normal write-back memory, which is everything this port uses
- * -- no device/UC mappings that would need one). */
+ * 8.2, for coherent write-back memory and uncached MMIO). Prevent the
+ * compiler from reordering DMA descriptor accesses around the barrier. */
 #define flush_prefetch_buffer()     ((void) 0)
 #define data_sync_barrier()         ((void) 0)
-#define data_mem_barrier()          ((void) 0)
+#define data_mem_barrier()          __asm__ volatile ("" ::: "memory")
 #define peripheral_begin()          ((void) 0)
 #define peripheral_end()            ((void) 0)
 #define instruction_sync_barrier()  ((void) 0)

@@ -5,6 +5,7 @@
 
 #include "emutos.h"
 #include "raspi_io.h"
+#include "raspi_pci.h"
 #include "raspi_vl805.h"
 #include "../../../usb/xhci_platform.h"
 
@@ -32,6 +33,5 @@ BOOL xhci_platform_dma(const void *buffer, ULONG size, UQUAD *address)
     if (!size || size - 1 > UINT32_MAX - phys ||
         virt_to_phys((const UBYTE *)buffer + size - 1) != phys + size - 1)
         return FALSE;
-    *address = phys;
-    return TRUE;
+    return raspi_pci_dma_address(phys, size, address);
 }

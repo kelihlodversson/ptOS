@@ -35,6 +35,7 @@
 #define UCD_NAMSIZ    16    /* maximum ucd name len */
 
 #define USB_CONTRLL    0
+#define UCD_ADDRESS_FIRST 0x0001U /* hardware assigns an address before descriptor reads */
 
 /*
  * ioctl opcodes
@@ -46,6 +47,7 @@
 #define SUBMIT_INT_MSG        (('U'<< 8) | 4)
 #define SUBMIT_ASYNC_INT_MSG  (('U' << 8) | 5)
 #define CANCEL_ASYNC_INT_MSG  (('U' << 8) | 6)
+#define RELEASE_USB_DEVICE    (('U' << 8) | 7)
 
 struct bulk_msg
 {

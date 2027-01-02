@@ -13,6 +13,7 @@
 #include "pci_backend.h"
 
 const pci_backend_t *raspi_pci_backend(void);
+BOOL raspi_pci_dma_address(ULONG physical, ULONG size, UQUAD *bus);
 
 #endif /* MACHINE_RPI */
 

@@ -9,5 +9,6 @@
 #define UCD_XHCI_H
 
 void xhci_init(void);
+void xhci_poll(void);
 
 #endif /* UCD_XHCI_H */
