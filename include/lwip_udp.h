@@ -31,6 +31,8 @@ const LWIP_UDP_RECORD *lwip_udp_peek(const LWIP_UDP_SOCKET *udp);
 void lwip_udp_pop(LWIP_UDP_SOCKET *udp);
 void lwip_udp_retire(void); /* Worker context. */
 #if CONF_WITH_NATIVE_IP
+#include "ip_interface_abi.h"
+LONG lwip_udp_dhcp4_socket(LWIP_UDP_SOCKET *udp, PTOS_DHCP4_SOCKET *request);
 void lwip_udp_retire_scope(unsigned zone);
 #endif
 

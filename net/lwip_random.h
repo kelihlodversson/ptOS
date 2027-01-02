@@ -9,6 +9,9 @@ u32_t ptos_lwip_tcp_isn(const ip_addr_t *local, u16_t local_port,
                        const ip_addr_t *remote, u16_t remote_port);
 err_t lwip_tcp_bind_port(struct tcp_pcb *pcb, const ip_addr_t *ip, u16_t port);
 err_t lwip_udp_bind_port(struct udp_pcb *pcb, const ip_addr_t *ip, u16_t port);
+#if CONF_WITH_NATIVE_IP
+int ptos_lwip_dhcp4_input(const struct netif *input, unsigned source, unsigned destination);
+#endif
 
 #if CONF_WITH_LWIP_LOOPBACK_TEST
 void lwip_random_probe(void);

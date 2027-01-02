@@ -8,6 +8,7 @@
 #define PTOS_IP_IF_SET  0x4951
 #define PTOS_IP_IF_NEXT 0x4952
 #define PTOS_IP_IF_STATS 0x4953
+#define PTOS_IP_DHCP4_SOCKET 0x4954
 #define PTOS_IP_IF_VERSION 1
 
 #define PTOS_IP_IF_UP       0x01U
@@ -44,8 +45,20 @@ typedef struct {
     PTOS_IF_COUNTERS counters;
 } PTOS_IP_IF_STATS_REQUEST;
 
+/* On an unused AF_INET datagram socket, bind client port 68 to this XIF.
+ * Repeat on the same socket and XIF to select the source address and obtain
+ * a fresh transaction ID. Only UDP server port 67 is reachable. */
+#define PTOS_DHCP4_CONFIGURED 0x01U /* Source is the interface's current IPv4 address. */
+#define PTOS_DHCP4_CLIENT_PORT 68
+#define PTOS_DHCP4_SERVER_PORT 67
+typedef struct {
+    UWORD version, size;
+    ULONG id, flags, xid;
+} PTOS_DHCP4_SOCKET;
+
 _Static_assert(sizeof(PTOS_IP_IF_STATS_REQUEST) == 28, "IP interface statistics ABI size");
 _Static_assert(offsetof(PTOS_IP_IF_STATS_REQUEST, counters) == 8, "IP interface statistics offset");
+_Static_assert(sizeof(PTOS_DHCP4_SOCKET) == 16, "DHCPv4 socket control ABI size");
 
 /* FreeMiNT sys/mint/sockio.h and sys/sockets/inet4/if.h. */
 #define GEMDOS_SIOCGIFFLAGS   0x530d

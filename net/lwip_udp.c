@@ -11,6 +11,10 @@
 #include "lwip/ip.h"
 #include "lwip/udp.h"
 #include "lwip_commands.h"
+#if CONF_WITH_NATIVE_IP
+#include "krandom.h"
+#include "lwip_xif.h"
+#endif
 
 #define UDP_SOCKET_LIMIT 4
 #define UDP_RECEIVE_LIMIT 4
@@ -22,13 +26,18 @@ struct lwip_udp {
     unsigned head, queued, queued_bytes;
     BOOL retiring;
     enum { UDP_SCOPE_LIVE, UDP_SCOPE_FAILED, UDP_SCOPE_LOST } scope;
+#if CONF_WITH_NATIVE_IP
+    ULONG dhcp_id;
+    BOOL dhcp_configured;
+#endif
     IP_SOCKET_OPTIONS options;
     LWIP_UDP_RECORD records[UDP_RECEIVE_LIMIT];
 };
 
 static LWIP_UDP_SOCKET sockets[UDP_SOCKET_LIMIT];
 
-typedef enum { UDP_OPEN, UDP_BIND, UDP_CONNECT, UDP_LOCAL, UDP_PEER, UDP_SEND, UDP_SET_OPTION } UDP_OPERATION;
+typedef enum { UDP_OPEN, UDP_BIND, UDP_CONNECT, UDP_LOCAL, UDP_PEER, UDP_SEND, UDP_SET_OPTION,
+               UDP_DHCP4_SOCKET } UDP_OPERATION;
 typedef struct {
     UDP_OPERATION operation;
     LWIP_UDP_SOCKET *udp;
@@ -39,6 +48,9 @@ typedef struct {
     BOOL addressed;
     IP_SOCKET_OPTION option;
     LONG value;
+#if CONF_WITH_NATIVE_IP
+    PTOS_DHCP4_SOCKET *dhcp;
+#endif
 } UDP_REQUEST;
 
 static LONG udp_error(err_t error)
@@ -62,6 +74,14 @@ static void udp_received(void *argument, struct udp_pcb *pcb, struct pbuf *buffe
     unsigned available = capacity > udp->queued_bytes ? capacity - udp->queued_bytes : 0;
 
     ptos_lwip_assert_core();
+#if CONF_WITH_NATIVE_IP
+    if (udp->dhcp_id && (port != PTOS_DHCP4_SERVER_PORT || !IP_IS_V4(address) ||
+        ip4_addr_isany(ip_2_ip4(address)) ||
+        lwip_xif_scope_id(netif_get_index(ip_current_input_netif())) != udp->dhcp_id)) {
+        pbuf_free(buffer);
+        return;
+    }
+#endif
     if (udp->pcb == pcb && !udp->retiring && udp->queued < UDP_RECEIVE_LIMIT &&
         buffer->tot_len <= LWIP_UDP_PAYLOAD && buffer->tot_len <= available) {
         LWIP_UDP_RECORD *record = &udp->records[(udp->head + udp->queued) % UDP_RECEIVE_LIMIT];
@@ -103,6 +123,71 @@ static LONG udp_allocate(UDP_REQUEST *request)
     return ENHNDL;
 }
 
+#if CONF_WITH_NATIVE_IP
+int ptos_lwip_dhcp4_input(const struct netif *input, unsigned source, unsigned destination)
+{
+    unsigned i, zone;
+    ULONG id;
+
+    if (source != lwip_htons(PTOS_DHCP4_SERVER_PORT) || destination != lwip_htons(PTOS_DHCP4_CLIENT_PORT) ||
+        !netif_is_up(input) || !netif_is_link_up(input))
+        return 0;
+    zone = netif_get_index(input);
+    id = lwip_xif_scope_id(zone);
+    if (!id)
+        return 0;
+    for (i = 0; i < ARRAY_SIZE(sockets); i++) {
+        const LWIP_UDP_SOCKET *udp = &sockets[i];
+
+        if (udp->pcb && !udp->retiring && udp->dhcp_id == id)
+            return 1;
+    }
+    return 0;
+}
+
+static LONG udp_dhcp4_socket(LWIP_UDP_SOCKET *udp, PTOS_DHCP4_SOCKET *request)
+{
+    struct udp_pcb *pcb = udp->pcb;
+    struct netif *netif;
+    ULONG xid;
+    LONG rc;
+    unsigned i;
+
+    if (udp->family != PTOS_AF_INET || (pcb->local_port && udp->dhcp_id != request->id))
+        return EINVAL;
+    if (!udp->dhcp_id) {
+        for (i = 0; i < ARRAY_SIZE(sockets); i++) {
+            if (sockets[i].pcb && sockets[i].dhcp_id && sockets[i].dhcp_id == request->id)
+                return EADDRINUSE;
+        }
+    }
+    netif = lwip_xif_attach(request->id);
+    if (!netif)
+        return EUNDEV;
+    if ((request->flags & PTOS_DHCP4_CONFIGURED) && ip4_addr_isany(netif_ip4_addr(netif)))
+        return EACCDN;
+    rc = krandom_read(&xid, sizeof(xid));
+    if (rc < 0)
+        return rc;
+    if (!udp->dhcp_id) {
+        err_t error;
+        u8_t options = pcb->so_options;
+
+        ip_set_option(pcb, SOF_BROADCAST | SOF_REUSEADDR);
+        error = udp_bind(pcb, IP4_ADDR_ANY, PTOS_DHCP4_CLIENT_PORT);
+        if (error != ERR_OK) {
+            pcb->so_options = options;
+            return udp_error(error);
+        }
+        udp_bind_netif(pcb, netif);
+        udp->dhcp_id = request->id;
+    }
+    udp->dhcp_configured = (request->flags & PTOS_DHCP4_CONFIGURED) != 0;
+    request->xid = xid;
+    return E_OK;
+}
+#endif
+
 static LONG udp_send_request(struct udp_pcb *pcb, const UDP_REQUEST *request, const ip_addr_t *address)
 {
     struct pbuf *buffer;
@@ -110,6 +195,25 @@ static LONG udp_send_request(struct udp_pcb *pcb, const UDP_REQUEST *request, co
 
 #if CONF_WITH_NATIVE_IP
     const ip_addr_t *destination = request->addressed ? address : &pcb->remote_ip;
+    const LWIP_UDP_SOCKET *udp = request->udp;
+    struct netif *netif = NULL;
+    const ip_addr_t *source = IP4_ADDR_ANY;
+
+    if (udp->dhcp_id) {
+        if (!request->addressed || request->name.port != PTOS_DHCP4_SERVER_PORT ||
+            ip4_addr_isloopback(ip_2_ip4(address)) || ip4_addr_isany(ip_2_ip4(address)) ||
+            ip4_addr_ismulticast(ip_2_ip4(address)) ||
+            (!udp->dhcp_configured && !ip4_addr_eq(ip_2_ip4(address), IP4_ADDR_BROADCAST)))
+            return EACCDN;
+        netif = netif_get_by_index(pcb->netif_idx);
+        if (!netif || !netif_is_up(netif) || !netif_is_link_up(netif))
+            return EAGAIN;
+        if (udp->dhcp_configured) {
+            source = netif_ip_addr4(netif);
+            if (ip_addr_isany(source))
+                return EACCDN;
+        }
+    }
 
     if (!lwip_socket_same_zone(&pcb->local_ip, destination))
         return EACCDN;
@@ -124,9 +228,15 @@ static LONG udp_send_request(struct udp_pcb *pcb, const UDP_REQUEST *request, co
     error = request->length ? pbuf_take(buffer, request->payload, request->length) : ERR_OK;
     if (error == ERR_OK && !pcb->local_port)
         error = lwip_udp_bind_port(pcb, &pcb->local_ip, 0);
-    if (error == ERR_OK)
-        error = request->addressed ? udp_sendto(pcb, buffer, address, request->name.port) :
-                                    udp_send(pcb, buffer);
+    if (error == ERR_OK) {
+#if CONF_WITH_NATIVE_IP
+        if (netif)
+            error = udp_sendto_if_src(pcb, buffer, address, request->name.port, netif, source);
+        else
+#endif
+            error = request->addressed ? udp_sendto(pcb, buffer, address, request->name.port) :
+                                        udp_send(pcb, buffer);
+    }
     pbuf_free(buffer);
     return error == ERR_OK ? (LONG)request->length : udp_error(error);
 }
@@ -194,11 +304,18 @@ static LONG dispatch_udp(const LWIP_COMMAND_ARGS *args)
         if (rc != E_OK)
             return rc;
 #if CONF_WITH_NATIVE_IP
+        if (request->name.port == PTOS_DHCP4_CLIENT_PORT &&
+            (IP_IS_V4(&address) || IP_IS_ANY_TYPE_VAL(address)))
+            return EACCDN;
         if (!lwip_socket_local_address(&address))
             return EACCDN;
 #endif
         return udp_error(lwip_udp_bind_port(pcb, &address, request->name.port));
     case UDP_CONNECT:
+#if CONF_WITH_NATIVE_IP
+        if (udp->dhcp_id)
+            return EOPNOTSUPP;
+#endif
         rc = lwip_unpack_name(&address, udp->family, udp->options.v6only, &request->name);
         if (rc != E_OK)
             return rc;
@@ -244,6 +361,10 @@ static LONG dispatch_udp(const LWIP_COMMAND_ARGS *args)
         return udp_send_request(pcb, request, &address);
     case UDP_SET_OPTION:
         return udp_set_option(udp, request->option, request->value);
+#if CONF_WITH_NATIVE_IP
+    case UDP_DHCP4_SOCKET:
+        return udp_dhcp4_socket(udp, request->dhcp);
+#endif
     default:
         return EINVFN;
     }
@@ -283,6 +404,10 @@ void lwip_udp_retire(void)
                 udp_remove(udp->pcb);
             udp->pcb = NULL;
             udp->scope = UDP_SCOPE_LIVE;
+#if CONF_WITH_NATIVE_IP
+            udp->dhcp_id = 0;
+            udp->dhcp_configured = FALSE;
+#endif
             udp->head = udp->queued = udp->queued_bytes = 0;
             udp->retiring = FALSE;
         }
@@ -353,6 +478,13 @@ void lwip_udp_clear_scope_error(LWIP_UDP_SOCKET *udp)
 }
 
 #if CONF_WITH_NATIVE_IP
+LONG lwip_udp_dhcp4_socket(LWIP_UDP_SOCKET *udp, PTOS_DHCP4_SOCKET *config)
+{
+    UDP_REQUEST request = {.operation = UDP_DHCP4_SOCKET, .udp = udp, .dhcp = config};
+
+    return lwip_command_call(dispatch_udp, &request);
+}
+
 void lwip_udp_retire_scope(unsigned zone)
 {
     unsigned i;
@@ -362,7 +494,8 @@ void lwip_udp_retire_scope(unsigned zone)
         LWIP_UDP_SOCKET *udp = &sockets[i];
         struct udp_pcb *pcb = udp->pcb;
 
-        if (!pcb || (!lwip_address_in_zone(&pcb->local_ip, zone) &&
+        if (!pcb || (!(udp->dhcp_id && pcb->netif_idx == zone) &&
+                     !lwip_address_in_zone(&pcb->local_ip, zone) &&
                      !lwip_address_in_zone(&pcb->remote_ip, zone)))
             continue;
         udp_remove(pcb);

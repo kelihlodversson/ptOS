@@ -66,6 +66,7 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/ptos-regression.XXXXXX")
 qemu_pid=
 cuis_input_pid=
 ip_peer_pid=
+dhcp_peer_pid=
 qemu_status=0
 log=
 disk=
@@ -113,6 +114,10 @@ cleanup() {
     if [ -n "$ip_peer_pid" ]; then
         kill "$ip_peer_pid" 2>/dev/null
         wait "$ip_peer_pid" 2>/dev/null
+    fi
+    if [ -n "$dhcp_peer_pid" ]; then
+        kill "$dhcp_peer_pid" 2>/dev/null
+        wait "$dhcp_peer_pid" 2>/dev/null
     fi
     rm -rf "$work"
 }
@@ -256,6 +261,25 @@ start_ip_peer() {
     fi
 }
 
+start_dhcp_peer() {
+    set -- "$work/dhcp-port" "$((limit + 120))"
+    if grep -qx '#define CONF_WITH_SIGNALS 1' "$top/obj/autoconf.h"; then
+        set -- "$@" --check-stop
+    fi
+    python3 "$tools/regression-dhcp4-peer.py" "$@" >"$work/dhcp-peer.log" 2>&1 &
+    dhcp_peer_pid=$!
+    n=0
+    while [ ! -s "$work/dhcp-port" ] && kill -0 "$dhcp_peer_pid" 2>/dev/null && [ "$n" -lt 10 ]; do
+        sleep 1
+        n=$((n + 1))
+    done
+    if [ ! -s "$work/dhcp-port" ]; then
+        cat "$work/dhcp-peer.log"
+        die "DHCPv4 peer did not publish its port" "never started"
+    fi
+    dhcp_port=$(cat "$work/dhcp-port")
+}
+
 # start_vm <label>: boot a machine on a copy of test-dir/ and get it to the
 # EmuCON prompt on C:, or to the desktop's INF autorun.
 start_vm() {
@@ -272,8 +296,10 @@ start_vm() {
     mkdir -p "$disk"
     cp -R "$top/test-dir/." "$disk/"
     production_other_net=hubport,id=production-other,hubid=2
+    dhcp_port=
     if [ "$label" = suite ] && [ "$native_ip" = true ]; then
         start_ip_peer
+        start_dhcp_peer
         production_other_net=user,id=production-other,net=198.51.100.0/24,host=198.51.100.2,ipv6-prefix=2001:db8:1::,ipv6-prefixlen=64,ipv6-host=2001:db8:1::2
     fi
     if [ "$label" = cuis ]; then
@@ -391,6 +417,10 @@ c.save(sys.argv[1])' "$disk/GEMSYS/FONTS/LIBSANS.TTC" \
                 -netdev "$production_other_net" \
                 -device virtio-net-device,netdev=production-other,mac=52:54:00:12:24:02
         fi
+        if [ -n "$dhcp_port" ]; then
+            set -- "$@" -netdev "socket,id=dhcp-server,connect=127.0.0.1:$dhcp_port" \
+                -netdev hubport,id=dhcp-uplink,hubid=1,netdev=dhcp-server
+        fi
         if [ "$label" = suite ] &&
            grep -qx '#define CONF_WITH_VIRTIO 1' "$top/obj/autoconf.h" &&
            grep -qx '#define CONF_WITH_LWIP_LOOPBACK_TEST 1' "$top/obj/autoconf.h"; then
@@ -497,6 +527,10 @@ c.save(sys.argv[1])' "$disk/GEMSYS/FONTS/LIBSANS.TTC" \
                 -device virtio-net-pci,disable-legacy=on,netdev=production,mac=52:54:00:12:24:01,addr=09,romfile= \
                 -netdev "$production_other_net" \
                 -device virtio-net-pci,disable-legacy=on,netdev=production-other,mac=52:54:00:12:24:02,addr=0a,romfile=
+        fi
+        if [ -n "$dhcp_port" ]; then
+            set -- "$@" -netdev "socket,id=dhcp-server,connect=127.0.0.1:$dhcp_port" \
+                -netdev hubport,id=dhcp-uplink,hubid=1,netdev=dhcp-server
         fi
         if [ "$label" = suite ] &&
            grep -qx '#define CONF_WITH_PCI_PC 1' "$top/obj/autoconf.h" &&
@@ -704,6 +738,26 @@ finish_ip_peer() {
     ip_peer_pid=
 }
 
+finish_dhcp_peer() {
+    [ -n "$dhcp_peer_pid" ] || return 0
+    n=0
+    while kill -0 "$dhcp_peer_pid" 2>/dev/null && [ "$n" -lt 5 ]; do
+        sleep 1
+        n=$((n + 1))
+    done
+    if kill -0 "$dhcp_peer_pid" 2>/dev/null; then
+        kill "$dhcp_peer_pid" 2>/dev/null
+    fi
+    if wait "$dhcp_peer_pid" && grep -aqF '  external netcfg DHCPv4 lifecycle... PASS' "$suite_log" &&
+       grep -aqE '^netcfg: .* DHCP renewed ' "$suite_log"; then
+        record 'DHCPv4 peer and lease lifecycle' PASS
+    else
+        record 'DHCPv4 peer and lease lifecycle' FAIL 'missing server exchange or guest lease receipt'
+    fi
+    cat "$work/dhcp-peer.log"
+    dhcp_peer_pid=
+}
+
 check_ip_socket_lifetime() {
     config="$top/obj/autoconf.h"
     if grep -qx '#define CONF_WITH_LWIP 1' "$config" &&
@@ -774,6 +828,7 @@ done
 suite_log=$log
 finish_cuis_input
 finish_ip_peer
+finish_dhcp_peer
 
 if [ "${machine#raspi}" = "$machine" ] && grep -aq 'All tests passed\.' "$suite_log" && ! grep -aq 'FAIL' "$suite_log"; then
     if [ "$machine" = pc-x86_64 ] && [ "$autorun" = true ]; then

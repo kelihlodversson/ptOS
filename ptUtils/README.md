@@ -43,3 +43,19 @@ before it submits the updated configuration.
 
 Ordinary users can inspect interfaces. The kernel requires an effective UID
 of zero for `set`. Errors go to stderr and return a nonzero exit status.
+
+### DHCPv4
+
+Run `netcfg dhcp vnet0` as an administrator to acquire and maintain an
+IPv4 lease in the foreground. Use the interface name shown by `netcfg`.
+The client raises the interface for discovery and applies the address,
+subnet mask and on-link router after a DHCPACK. With a router it selects
+the interface as the default. DHCPNAK and acquisition errors preserve the
+previous static IPv4 values. IPv6 addresses are preserved throughout.
+
+The client attempts unicast renewal and then broadcast rebinding. It removes
+the leased IPv4 configuration on expiry, NAK or a handled SIGINT or SIGTERM.
+Expiry and NAK return a nonzero exit status. Check the interface with
+`netcfg show` from another console or process. Run administrative commands
+serially when changing the same interface. The client handles DHCPv4 address
+and route options. DNS resolver setup and startup configuration are separate.
