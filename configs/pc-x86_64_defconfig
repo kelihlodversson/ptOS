@@ -1,5 +1,6 @@
 # x86-64 UEFI EFI application (qemu-system-x86_64 + OVMF)
 MACHINE_PC_X86_64=y
+CONF_WITH_PCI=y
 
 # bios/ide.c now has a MACHINE_PC_X86_64 branch (#363): a real IDE/ATA
 # driver against the legacy PIIX3 IDE controller QEMU's -machine pc (and

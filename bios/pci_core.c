@@ -31,7 +31,7 @@
 #define PCI_BAR_IO              0x00000001UL
 #define PCI_BAR_MEM_TYPE_MASK   0x00000006UL
 #define PCI_BAR_MEM_TYPE_64     0x00000004UL
-#define PCI_BAR_MEM_PREFETCH    0x00000008UL
+#define PCI_BAR_MEM_TYPE_1M     0x00000002UL
 #define PCI_BAR_IO_MASK         0xfffffffcUL
 #define PCI_BAR_MEM_MASK        0xfffffff0UL
 
@@ -68,9 +68,8 @@ static pci_device_t *pci_add_function(UBYTE bus, UBYTE dev, UBYTE func);
 static void pci_scan_bridge(pci_device_t *device);
 static BOOL pci_is_pci_bridge(const pci_device_t *device);
 static void pci_decode_bars(pci_device_t *device);
-static void pci_decode_bar(pci_device_t *device, UWORD bar);
+static void pci_decode_bar(pci_device_t *device, UWORD bar, ULONG low, BOOL wide);
 static UWORD pci_bar_limit(const pci_device_t *device);
-static ULONG pci_bar_size(ULONG mask, BOOL io);
 static BOOL pci_class_matches(ULONG device_class, ULONG requested_class, ULONG requested_mask);
 static void pci_self_check(void);
 static void pci_dummy_interrupt(void *param);
@@ -161,7 +160,7 @@ static void pci_scan_bus(UBYTE bus)
 
     KDEBUG(("pci: scan bus %u\n", bus));
 
-    if (!pci_backend->config_only && bus >= PCI_AUTO_BUS_LIMIT)
+    if (!pci_backend->firmware_assigned && bus >= PCI_AUTO_BUS_LIMIT)
         return;
     if (*scanned & mask)
         return;
@@ -241,7 +240,7 @@ static void pci_scan_bridge(pci_device_t *device)
     subordinate = (UBYTE)value;
 
     if ((secondary == 0U) || (subordinate < secondary)) {
-        if (pci_backend->config_only || pci_next_bus >= PCI_AUTO_BUS_LIMIT)
+        if (pci_backend->firmware_assigned || pci_next_bus >= PCI_AUTO_BUS_LIMIT)
             return;
         secondary = pci_next_bus++;
         subordinate = secondary;
@@ -313,8 +312,7 @@ static pci_device_t *pci_add_function(UBYTE bus, UBYTE dev, UBYTE func)
 
     KDEBUG(("pci: decode BARs %u:%u.%u\n", bus, dev, func));
 
-    if (!pci_backend->config_only)
-        pci_decode_bars(device);
+    pci_decode_bars(device);
 
     KDEBUG(("pci: BARs done %u:%u.%u\n", bus, dev, func));
 
@@ -327,33 +325,49 @@ static pci_device_t *pci_add_function(UBYTE bus, UBYTE dev, UBYTE func)
 static void pci_decode_bars(pci_device_t *device)
 {
     UWORD bar;
-    UWORD last;
-    UWORD limit;
-    ULONG original;
-    BOOL skip_next;
+    UWORD last = PCI_MAX_BARS;
+    UWORD limit = pci_bar_limit(device);
+    ULONG command = 0;
+    BOOL restore_command = FALSE;
 
-    memset(device->resources, 0, sizeof(device->resources));
+    if (!limit)
+        return;
 
-    limit = pci_bar_limit(device);
-    for (bar = 0; bar < limit; bar++) {
-        skip_next = FALSE;
-        if (pci_read_config_raw(device, PCI_CONFIG_BAR0 + (bar * 4U), 4, &original) == PCI_SUCCESSFUL) {
-            if (((original & PCI_BAR_IO) == 0UL) &&
-                ((original & PCI_BAR_MEM_TYPE_MASK) == PCI_BAR_MEM_TYPE_64) &&
-                (bar + 1U < limit))
-                skip_next = TRUE;
+    /*
+     * On a firmware-configured PC, size BARs before drivers claim the
+     * device. Keep both decoders disabled until the original BARs are
+     * back in place. Use a word write so PCI status bits are untouched.
+     */
+    if (pci_backend->firmware_assigned) {
+        ULONG decode = PCI_COMMAND_IO | PCI_COMMAND_MEMORY;
+
+        if (pci_read_config_raw(device, PCI_CONFIG_COMMAND, 2, &command) != PCI_SUCCESSFUL)
+            return;
+        if (command & decode) {
+            if (pci_write_config_raw(device, PCI_CONFIG_COMMAND, 2, command & ~decode) != PCI_SUCCESSFUL)
+                return;
+            restore_command = TRUE;
         }
-        pci_decode_bar(device, bar);
-        if (skip_next)
+    }
+
+    for (bar = 0; bar < limit; bar++) {
+        ULONG low;
+        BOOL wide;
+
+        if (pci_read_config_raw(device, PCI_CONFIG_BAR0 + bar * 4U, 4, &low) != PCI_SUCCESSFUL)
+            continue;
+        wide = !(low & PCI_BAR_IO) && (low & PCI_BAR_MEM_TYPE_MASK) == PCI_BAR_MEM_TYPE_64;
+        if (wide && bar + 1U == limit)
+            break;
+        pci_decode_bar(device, bar, low, wide);
+        if (device->resources[bar].length)
+            last = bar;
+        if (wide)
             bar++;
     }
 
-    last = PCI_MAX_BARS;
-    for (bar = 0; bar < PCI_MAX_BARS; bar++) {
-        if (device->resources[bar].length != 0UL)
-            last = bar;
-    }
-
+    if (restore_command)
+        pci_write_config_raw(device, PCI_CONFIG_COMMAND, 2, command);
     if (last < PCI_MAX_BARS)
         device->resources[last].flags |= PCI_RESOURCE_LAST;
 }
@@ -370,64 +384,73 @@ static UWORD pci_bar_limit(const pci_device_t *device)
     return 0;
 }
 
-static void pci_decode_bar(pci_device_t *device, UWORD bar)
+static void pci_decode_bar(pci_device_t *device, UWORD bar, ULONG low, BOOL wide)
 {
-    UWORD reg;
-    ULONG original;
-    ULONG mask;
-    ULONG masked_address;
+    UWORD reg = PCI_CONFIG_BAR0 + bar * 4U;
+    ULONG low_mask, high_mask = 0;
+    ULONG high = 0;
     ULONG phys_address;
-    BOOL io;
+    BOOL io = (low & PCI_BAR_IO) != 0;
+    ULONG address_mask = io ? PCI_BAR_IO_MASK : PCI_BAR_MEM_MASK;
+    ULONG mem_type = low & PCI_BAR_MEM_TYPE_MASK;
+    UQUAD address, size_mask, length;
+    LONG result;
     pci_resource_t *resource;
 
-    reg = PCI_CONFIG_BAR0 + (bar * 4U);
+    if (!low)
+        return;
+    if (wide && pci_read_config_raw(device, reg + 4U, 4, &high) != PCI_SUCCESSFUL)
+        return;
+    if (!io && mem_type == PCI_BAR_MEM_TYPE_MASK)
+        return;
+    if (!io && mem_type == PCI_BAR_MEM_TYPE_1M)
+        address_mask &= 0xfffffUL;
+    address = ((UQUAD)high << 32) | (low & address_mask);
+    /* A non-PC backend may map a BAR at bus address zero. */
+    if (!address && pci_backend->firmware_assigned)
+        return;
 
-    if (pci_read_config_raw(device, reg, 4, &original) != PCI_SUCCESSFUL)
+    if (pci_write_config_raw(device, reg, 4, UINT32_MAX) != PCI_SUCCESSFUL)
         return;
-    if (original == 0UL)
-        return;
-
-    if (pci_write_config_raw(device, reg, 4, 0xffffffffUL) != PCI_SUCCESSFUL)
-        return;
-    if (pci_read_config_raw(device, reg, 4, &mask) != PCI_SUCCESSFUL) {
-        pci_write_config_raw(device, reg, 4, original);
+    if (wide && pci_write_config_raw(device, reg + 4U, 4, UINT32_MAX) != PCI_SUCCESSFUL) {
+        pci_write_config_raw(device, reg, 4, low);
         return;
     }
-    pci_write_config_raw(device, reg, 4, original);
-
-    if (mask == 0UL)
-        return;
-
-    io = (original & PCI_BAR_IO) != 0UL;
-    masked_address = original & (io ? PCI_BAR_IO_MASK : PCI_BAR_MEM_MASK);
-    mask &= io ? PCI_BAR_IO_MASK : PCI_BAR_MEM_MASK;
-    if (mask == 0UL)
-        return;
-
-    if ((pci_backend != 0) && (pci_backend->bus_to_phys != 0)) {
-        if (pci_backend->bus_to_phys(masked_address, io, &phys_address) != PCI_SUCCESSFUL)
-            return;
-    } else {
-        phys_address = masked_address;
+    result = pci_read_config_raw(device, reg, 4, &low_mask);
+    if (wide) {
+        if (result == PCI_SUCCESSFUL)
+            result = pci_read_config_raw(device, reg + 4U, 4, &high_mask);
+        pci_write_config_raw(device, reg + 4U, 4, high);
     }
+    pci_write_config_raw(device, reg, 4, low);
+    if (result != PCI_SUCCESSFUL)
+        return;
+
+    /* Some I/O BARs decode only the low 16 bits. */
+    if (io && low_mask && !(low_mask & 0xffff0000UL))
+        low_mask |= 0xffff0000UL;
+    if (!io && mem_type == PCI_BAR_MEM_TYPE_1M)
+        low_mask |= 0xfff00000UL;
+    size_mask = ((UQUAD)high_mask << 32) | (low_mask & (io ? PCI_BAR_IO_MASK : PCI_BAR_MEM_MASK));
+    if (!size_mask)
+        return;
+    length = wide ? -size_mask : (ULONG)(0UL - (ULONG)size_mask);
+    if (!length || (length & (length - 1)) || (address & (length - 1)))
+        return;
 
     resource = &device->resources[bar];
+    if (pci_backend->bus_to_phys) {
+        if (address > UINT32_MAX || length - 1 > UINT32_MAX - address ||
+            pci_backend->bus_to_phys((ULONG)address, io, &phys_address) != PCI_SUCCESSFUL)
+            return;
+        resource->offset = phys_address - (ULONG)address;
+    }
     resource->flags = PCI_RESOURCE_8BIT | PCI_RESOURCE_16BIT |
                       PCI_RESOURCE_32BIT | PCI_RESOURCE_ORDER_INTEL;
     if (io)
         resource->flags |= PCI_RESOURCE_IO;
-    resource->start = masked_address;
-    resource->length = pci_bar_size(mask, io);
-    resource->offset = phys_address - masked_address;
-    resource->dmaoffset = 0UL;
-}
-
-static ULONG pci_bar_size(ULONG mask, BOOL io)
-{
-    ULONG masked_size;
-
-    masked_size = mask & (io ? PCI_BAR_IO_MASK : PCI_BAR_MEM_MASK);
-    return (~masked_size) + 1UL;
+    resource->start = address;
+    resource->length = length;
 }
 
 LONG pci_init(void)
@@ -450,7 +473,7 @@ LONG pci_init(void)
         return ret;
 
     /* A firmware-configured PC may have independent roots in segment 0. */
-    buses = pci_backend->config_only ? PCI_BUS_NUMBERS : 1U;
+    buses = pci_backend->firmware_assigned ? PCI_BUS_NUMBERS : 1U;
     for (bus = 0; bus < buses; bus++)
         pci_scan_bus((UBYTE)bus);
     KINFO(("pci: %u device(s) found\n", pci_device_count));
@@ -543,7 +566,7 @@ static void pci_self_check(void)
     if (ret != PCI_BAD_REGISTER_NUMBER)
         KINFO(("pci: self-check invalid register returned %ld\n", (long)ret));
 
-    if (pci_backend->config_only)
+    if (pci_backend->firmware_assigned)
         return;
 
     ret = pci_hook_interrupt(pci_devices[0].handle, pci_dummy_interrupt, 0);
@@ -726,10 +749,13 @@ static LONG pci_find_resource_for_address(pci_device_t *device, BOOL io, ULONG a
 {
     UWORD bar;
     ULONG end;
-    ULONG resource_end;
     pci_resource_t *candidate;
 
     if ((device == 0) || (resource == 0) || (size == 0U))
+        return PCI_BAD_RESOURCE;
+
+    /* PC descriptors contain bus addresses, not mapped CPU pointers. */
+    if (pci_backend->firmware_assigned)
         return PCI_BAD_RESOURCE;
 
     if (((size == 2U) && ((address & 1UL) != 0UL)) ||
@@ -744,12 +770,9 @@ static LONG pci_find_resource_for_address(pci_device_t *device, BOOL io, ULONG a
         candidate = &device->resources[bar];
         if (candidate->length != 0UL) {
             if (((candidate->flags & PCI_RESOURCE_IO) != 0U) == io) {
-                resource_end = candidate->start + candidate->length;
-                if (resource_end >= candidate->start) {
-                    if ((address >= candidate->start) && (end <= resource_end)) {
-                        *resource = candidate;
-                        return PCI_SUCCESSFUL;
-                    }
+                if (address >= candidate->start && end - candidate->start <= candidate->length) {
+                    *resource = candidate;
+                    return PCI_SUCCESSFUL;
                 }
             }
         }
@@ -994,7 +1017,7 @@ LONG pci_virt_to_bus(PCI_HANDLE handle, ULONG address, pci_mem_t *mem)
     device = pci_device_from_handle(handle);
     if (device == 0)
         return PCI_BAD_HANDLE;
-    if (pci_backend->config_only)
+    if (pci_backend->firmware_assigned)
         return PCI_FUNC_NOT_SUPPORTED;
     bus_address = address;
     if ((pci_backend != 0) && (pci_backend->phys_to_bus != 0)) {
@@ -1020,7 +1043,7 @@ LONG pci_bus_to_virt(PCI_HANDLE handle, ULONG address, pci_mem_t *mem)
     device = pci_device_from_handle(handle);
     if (device == 0)
         return PCI_BAD_HANDLE;
-    if (pci_backend->config_only)
+    if (pci_backend->firmware_assigned)
         return PCI_FUNC_NOT_SUPPORTED;
     phys_address = address;
     if ((pci_backend != 0) && (pci_backend->bus_to_phys != 0)) {
@@ -1039,7 +1062,7 @@ LONG pci_virt_to_phys(ULONG address, pci_mem_t *mem)
 {
     if (mem == 0)
         return PCI_GENERAL_ERROR;
-    if (pci_backend && pci_backend->config_only)
+    if (pci_backend && pci_backend->firmware_assigned)
         return PCI_FUNC_NOT_SUPPORTED;
     mem->address = address;
     mem->length = 0xffffffffUL - address;
@@ -1050,7 +1073,7 @@ LONG pci_phys_to_virt(ULONG address, pci_mem_t *mem)
 {
     if (mem == 0)
         return PCI_GENERAL_ERROR;
-    if (pci_backend && pci_backend->config_only)
+    if (pci_backend && pci_backend->firmware_assigned)
         return PCI_FUNC_NOT_SUPPORTED;
     mem->address = address;
     mem->length = 0xffffffffUL - address;
