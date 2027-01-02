@@ -80,6 +80,17 @@ void x86_64_pic_unmask(int irq)
     }
 }
 
+void x86_64_pic_mask(int irq)
+{
+    if (irq < 8) {
+        mask1 |= (UBYTE)(1U << irq);
+        port_outb(PIC1_DATA, mask1);
+    } else {
+        mask2 |= (UBYTE)(1U << (irq - 8));
+        port_outb(PIC2_DATA, mask2);
+    }
+}
+
 void x86_64_pic_send_eoi(int vector)
 {
     if (vector >= X86_64_PIC2_VECTOR_BASE)

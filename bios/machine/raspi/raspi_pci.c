@@ -244,6 +244,15 @@ static void raspi_pci_set_inbound_window(void)
     raspi_pci_writel(PCIE_MISC_RC_BAR1_CONFIG_LO + 12UL, 0UL);
 }
 
+BOOL raspi_pci_dma_address(ULONG physical, ULONG size, UQUAD *bus)
+{
+    if (!bus || !size || physical >= RASPI_PCIE_INBOUND_SIZE ||
+        size > RASPI_PCIE_INBOUND_SIZE - physical)
+        return FALSE;
+    *bus = RASPI_PCIE_DMA_BUS_BASE + physical;
+    return TRUE;
+}
+
 static void raspi_pci_set_root_bridge_class(void)
 {
     ULONG reg;

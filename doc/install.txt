@@ -418,8 +418,27 @@ space and reports assigned I/O and memory BAR addresses and sizes, including
 64-bit memory BARs. Discovery restores the BAR values and PCI command
 register after sizing. PC BAR descriptors carry bus addresses; the legacy
 PCI I/O, MMIO and address-translation helpers do not map them on PC.
-PCI interrupt hooks return PCI_FUNC_NOT_SUPPORTED until PC PCI interrupt
-routing is available.
+The PCI interrupt hooks support the firmware-configured i440FX/PIIX3
+legacy interrupt routes. Other PC platforms currently return
+PCI_FUNC_NOT_SUPPORTED.
+
+To exercise the shared xHCI driver, enable USB stack (CONF_WITH_USB) in
+the standard PC configuration and run the existing QEMU/OVMF boot test
+with PTOS_TEST_XHCI=1:
+
+    make pc-x86_64_defconfig
+    make menuconfig
+    make
+    PTOS_TEST_XHCI=1 tools/ci-x86_64-boot.sh
+
+This mode connects a USB keyboard and mouse to qemu-xhci and disables
+PS/2 input. It checks HID binding, PCI interrupt completion and keyboard
+input into EmuCON. The initial driver supports one PCI xHCI controller
+and directly attached USB 1.x/2.0 devices. USB 3.x, downstream hub routing
+and runtime reconnect require further work. Controllers without a usable
+PCI interrupt route use the 200 Hz boot-platform timer to poll completions.
+Raspberry Pi 4 still requires a CPU-accessible VL805 BAR mapping (#276)
+before the shared driver can be exercised on physical hardware.
 
 The defconfig intentionally sets `CONF_WITH_AES=n`, so this command is a
 headless EmuCON boot check. The UEFI GOP framebuffer also supports the AES and

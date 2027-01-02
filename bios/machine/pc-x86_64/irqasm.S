@@ -57,6 +57,12 @@ C_SYM(x86_64_irq\num):
         irq_stub 33     /* IRQ1  PS/2 keyboard */
         irq_stub 36     /* IRQ4  COM1 */
         irq_stub 44     /* IRQ12 PS/2 mouse (aux port) */
+#if CONF_WITH_PCI_PC
+        irq_stub 37     /* IRQ5 legacy PCI */
+        irq_stub 41     /* IRQ9 legacy PCI */
+        irq_stub 42     /* IRQ10 legacy PCI */
+        irq_stub 43     /* IRQ11 legacy PCI */
+#endif
 
 /*
  * Common trampoline: save every GP register the C ABI doesn't already

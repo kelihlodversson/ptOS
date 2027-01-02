@@ -695,6 +695,11 @@ only that configuration compiles (the same source, the same preprocessing).
                                3 .. 27   each boots or runs something of its
                                          own; keep all
 
+Explicit PC xHCI qualification reuses tools/ci-x86_64-boot.sh with
+PTOS_TEST_XHCI=1 and CONF_WITH_USB enabled. It tests OVMF boot and USB
+keyboard and mouse input over the i440FX PCI interrupt path with PS/2
+disabled. It adds no PR matrix job.
+
 Tests in an emulator:
 
     regression (virt-arm), (virt-arm-traditional-fat), (raspi2b),

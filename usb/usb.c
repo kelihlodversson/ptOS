@@ -156,7 +156,7 @@ LONG usb_submit_async_int_msg(struct usb_async_int_msg *msg)
         return -1;
 
     ucd = msg->dev->controller;
-    return (*ucd->ioctl)(ucd, SUBMIT_ASYNC_INT_MSG, (LONG)msg);
+    return (*ucd->ioctl)(ucd, SUBMIT_ASYNC_INT_MSG, (long)(uintptr_t)msg);
 }
 
 LONG usb_cancel_async_int_msg(struct usb_async_int_msg *msg)
@@ -167,7 +167,7 @@ LONG usb_cancel_async_int_msg(struct usb_async_int_msg *msg)
         return -1;
 
     ucd = msg->dev->controller;
-    return (*ucd->ioctl)(ucd, CANCEL_ASYNC_INT_MSG, (LONG)msg);
+    return (*ucd->ioctl)(ucd, CANCEL_ASYNC_INT_MSG, (long)(uintptr_t)msg);
 }
 
 /*
@@ -840,6 +840,11 @@ usb_disconnect(struct usb_device *dev)
             usb_hub_disconnect(dev);
         }
 
+        if (dev->parent) {
+            struct ucdif *ucd = dev->controller;
+
+            (*ucd->ioctl)(ucd, RELEASE_USB_DEVICE, (long)(uintptr_t)dev);
+        }
         memset(dev, 0, sizeof(struct usb_device));
         dev->devnum = -1;
     }
@@ -896,9 +901,8 @@ struct usb_device *usb_alloc_new_device(void *controller)
 void usb_free_device(long dev_index)
 {
     KDEBUG(("Freeing device node: %ld\n", dev_index));
-    dev_index--;
-    memset(&usb_dev[dev_index], 0, sizeof(struct usb_device));
-    usb_dev[dev_index].devnum = -1;
+    if (dev_index > 0 && dev_index <= USB_MAX_DEVICE)
+        usb_disconnect(&usb_dev[dev_index - 1]);
 }
 
 static int usb_hub_port_reset(struct usb_device *dev, struct usb_device *hub)
@@ -1157,7 +1161,8 @@ long usb_setup_device(struct usb_device *dev, BOOL do_read,
 
 long usb_new_device(struct usb_device *dev)
 {
-    BOOL do_read = TRUE;
+    struct ucdif *ucd = dev->controller;
+    BOOL do_read = !dev->parent || !(ucd->flags & UCD_ADDRESS_FIRST);
     long err;
   int idx = 0;
 

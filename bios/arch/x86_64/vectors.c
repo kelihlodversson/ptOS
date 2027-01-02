@@ -8,6 +8,7 @@
  */
 
 #include "config.h"
+#include "../../../usb/ucd_xhci.h"
 #include "portab.h"
 #include "bios.h"
 #include "tosvars.h"
@@ -85,6 +86,9 @@ void int_timerc(void)
     ksched_preempt_tick();
     hz_200++;
     fpoll_tick();
+#if CONF_WITH_USB_XHCI
+    xhci_poll();
+#endif
     /* rotate left, as m68k's rol.w: unsigned, or the sign bit smears in
      * and the sieve ends up 0xffff, making every call the "4th" one */
     timer_c_sieve = (WORD)(((UWORD)timer_c_sieve << 1) | ((UWORD)timer_c_sieve >> 15));

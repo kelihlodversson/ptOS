@@ -1,5 +1,5 @@
 /*
- * xhci_hw.h - xHCI register layout and TRB definitions (BCM2711/VL805)
+ * xhci_hw.h - xHCI register layout and TRB definitions
  *
  * This file is distributed under the GPL, version 2 or at your
  * option any later version.  See doc/license.txt for details.
@@ -18,6 +18,15 @@
 #define XHCI_CAP_HCCPARAMS1  0x10U   /* ULONG */
 #define XHCI_CAP_DBOFF       0x14U   /* ULONG */
 #define XHCI_CAP_RTSOFF      0x18U   /* ULONG */
+
+/* HCCPARAMS1 and extended capabilities */
+#define XHCI_HCC_AC64           0x01UL
+#define XHCI_HCC_XECP(p)        (((p) >> 16) * 4U)
+#define XHCI_EXT_CAP_LEGACY     1U
+#define XHCI_EXT_CAP_NEXT(p)    ((((p) >> 8) & 0xffU) * 4U)
+#define XHCI_LEGACY_BIOS_OWNED (1UL << 16)
+#define XHCI_LEGACY_OS_OWNED   3U
+#define XHCI_LEGACY_CONTROL    4U
 
 /* HCSPARAMS1 fields */
 #define XHCI_HCS1_MAX_SLOTS(p)   ((p) & 0xffUL)
@@ -41,18 +50,30 @@
 /* USBCMD bits */
 #define XHCI_CMD_RUN     0x00000001UL
 #define XHCI_CMD_RESET   0x00000002UL
+#define XHCI_CMD_INTE    0x00000004UL
 
 /* USBSTS bits */
 #define XHCI_STS_HALT    0x00000001UL
+#define XHCI_STS_EINT    0x00000008UL
 #define XHCI_STS_CNR     0x00000800UL
 
 /* PORTSC bits (read-only status subset needed for bring-up tracing) */
 #define XHCI_PORTSC_CCS          0x00000001UL   /* Current Connect Status */
 #define XHCI_PORTSC_PED          0x00000002UL   /* Port Enabled/Disabled */
+#define XHCI_PORTSC_OCA          (1UL << 3)
+#define XHCI_PORTSC_PR           (1UL << 4)
+#define XHCI_PORTSC_PP           (1UL << 9)
+#define XHCI_PORTSC_CSC          (1UL << 17)
+#define XHCI_PORTSC_PEC          (1UL << 18)
+#define XHCI_PORTSC_OCC          (1UL << 20)
+#define XHCI_PORTSC_PRC          (1UL << 21)
+#define XHCI_PORTSC_WAKE_ENABLE  (7UL << 25)
 #define XHCI_PORTSC_SPEED_SHIFT  10U
 #define XHCI_PORTSC_SPEED_MASK   (0xfUL << XHCI_PORTSC_SPEED_SHIFT)
 
 /* Runtime registers (from base + RTSOFF), Interrupter Register Set 0 at +0x20 */
+#define XHCI_IMAN_PENDING   0x01U
+#define XHCI_IMAN_ENABLE    0x02U
 #define XHCI_RT_IR0_IMAN    0x20U   /* ULONG */
 #define XHCI_RT_IR0_IMOD    0x24U   /* ULONG */
 #define XHCI_RT_IR0_ERSTSZ  0x28U   /* ULONG */
@@ -71,7 +92,33 @@ typedef struct {
 #define XHCI_TRB_LINK_TOGGLE    0x00000002UL
 #define XHCI_TRB_TYPE_SHIFT     10U
 #define XHCI_TRB_TYPE(t)        (((ULONG)(t)) << XHCI_TRB_TYPE_SHIFT)
-#define XHCI_TRB_TYPE_LINK      6UL
+#define XHCI_TRB_NORMAL          1U
+#define XHCI_TRB_SETUP           2U
+#define XHCI_TRB_DATA            3U
+#define XHCI_TRB_STATUS          4U
+#define XHCI_TRB_ENABLE_SLOT     9U
+#define XHCI_TRB_DISABLE_SLOT   10U
+#define XHCI_TRB_ADDRESS_DEVICE 11U
+#define XHCI_TRB_CONFIGURE_EP   12U
+#define XHCI_TRB_EVALUATE_CTX   13U
+#define XHCI_TRB_RESET_EP       14U
+#define XHCI_TRB_SET_DEQUEUE    16U
+#define XHCI_TRB_TRANSFER_EVENT 32U
+#define XHCI_TRB_IOC             (1U << 5)
+#define XHCI_TRB_IDT             (1U << 6)
+#define XHCI_TRB_ISP             (1U << 2)
+#define XHCI_TRB_DIRECTION_IN    (1U << 16)
+#define XHCI_TRB_SLOT_SHIFT      24U
+#define XHCI_TRB_ENDPOINT_SHIFT  16U
+#define XHCI_COMPLETION_SHORT    13U
+#define XHCI_COMPLETION_STALL     6U
+#define XHCI_HCC_CSZ             (1U << 2)
+#define XHCI_TRB_TYPE_LINK      6U
+#define XHCI_TRB_TYPE_CMD_NOOP  23U
+#define XHCI_TRB_TYPE_CMD_EVENT 33U
+#define XHCI_TRB_COMPLETION(p)  ((p) >> 24)
+#define XHCI_COMPLETION_SUCCESS 1U
+#define XHCI_ERDP_BUSY          0x08U
 
 /* A plain 64-bit DMA pointer stored in RAM (DCBAA entries, scratchpad array
  * entries) -- not a register, just memory the controller reads via DMA. */
@@ -99,5 +146,7 @@ typedef struct {
  * real xHCI driver (U-Boot's XHCI_MAX_HALT_USEC/XHCI_MAX_RESET_USEC). */
 #define XHCI_HALT_TIMEOUT_US     16000UL
 #define XHCI_RESET_TIMEOUT_US    250000UL
+#define XHCI_HANDOFF_TIMEOUT_US  1000000UL
+#define XHCI_COMMAND_TIMEOUT_US  250000UL
 
 #endif /* XHCI_HW_H */

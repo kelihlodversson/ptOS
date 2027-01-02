@@ -14,6 +14,7 @@
  */
 
 #include "config.h"
+#include "../../../usb/ucd_xhci.h"
 #include "portab.h"
 #include "biosext.h"
 #include "bios.h"
@@ -197,6 +198,9 @@ void int_timerc(void)
     ksched_preempt_tick();
     hz_200++;
     fpoll_tick();
+#if CONF_WITH_USB_XHCI
+    xhci_poll();
+#endif
 #if defined(MACHINE_VIRT_ARM) && CONF_WITH_VIRTIO_GPU && CONF_WITH_CDIS_SURFACES && CONF_WITH_CUIS
     /* Keep display work moving between opportunities to run the scheduler. */
     cuis_compose_tick();

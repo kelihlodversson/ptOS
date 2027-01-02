@@ -3,6 +3,7 @@
 #include "port_io.h"
 #include "kowner.h"
 #include "pci_backend.h"
+#include "pc_pci_irq.h"
 
 #if !CONF_WITH_PCI_PC
 #error This file requires the PC PCI backend
@@ -65,11 +66,44 @@ static LONG pc_pci_write(UBYTE bus, UBYTE dev, UBYTE func, UWORD reg, UWORD size
     return result;
 }
 
+/*
+ * The i440FX/PIIX3 uses firmware-programmed PIRQ routes into the 8259 PIC.
+ * Require that bridge and a matching programmed route. Other chipsets
+ * need their platform interrupt routing before using this interface.
+ */
+static LONG pc_pci_hook_interrupt(PCI_HANDLE handle, UBYTE line,
+                                  pci_interrupt_handler_t handler, void *param)
+{
+    PCI_HANDLE host, router;
+    UBYTE bus, slot, pin, route;
+    UWORD reg;
+
+    if (pci_find_device(0x8086U, 0x1237U, 0, &host) != PCI_SUCCESSFUL ||
+        pci_find_device(0x8086U, 0x7000U, 0, &router) != PCI_SUCCESSFUL ||
+        pci_get_location(handle, &bus, &slot, NULL) != PCI_SUCCESSFUL || bus || !slot ||
+        pci_read_config_byte(handle, PCI_CONFIG_INTERRUPT_PIN, &pin) != PCI_SUCCESSFUL ||
+        pin < 1 || pin > 4)
+        return PCI_FUNC_NOT_SUPPORTED;
+
+    /* For the standard i440FX slot wiring, device 1 INTA# maps to PIRQA. */
+    reg = 0x60 + ((slot + pin - 2U) & 3U);
+    if (pci_read_config_byte(router, reg, &route) != PCI_SUCCESSFUL || route != line)
+        return PCI_FUNC_NOT_SUPPORTED;
+    return pc_pci_irq_register(handle, line, handler, param);
+}
+
+static LONG pc_pci_unhook_interrupt(PCI_HANDLE handle, UBYTE line)
+{
+    (void)line;
+    return pc_pci_irq_unregister(handle);
+}
+
 static const pci_backend_t pc_pci_backend = {
     .init = pc_pci_init,
     .read_config = pc_pci_read,
     .write_config = pc_pci_write,
-    /* The PIC input number cannot be inferred from a firmware PCI line. */
+    .hook_interrupt = pc_pci_hook_interrupt,
+    .unhook_interrupt = pc_pci_unhook_interrupt,
     .firmware_assigned = TRUE,
 };
 

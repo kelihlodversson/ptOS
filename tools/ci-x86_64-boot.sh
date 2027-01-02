@@ -14,6 +14,14 @@
 
 set -e
 firmware=${OVMF_DIR:-/usr/share/OVMF}
+machine=pc
+xhci_devices=()
+if [ "${PTOS_TEST_XHCI:-0}" = 1 ]; then
+    grep -qx '#define CONF_WITH_USB_XHCI 1' obj/autoconf.h
+    machine=pc,i8042=off,usb=off
+    xhci_devices=(-device qemu-xhci,id=xhci,msi=off,msix=off
+                  -device usb-kbd,bus=xhci.0 -device usb-mouse,bus=xhci.0)
+fi
 
 # Retain the guest's serial evidence in the check annotation as well as the
 # job log, so a firmware refusal can be diagnosed without downloading logs.
@@ -69,12 +77,38 @@ tools/mkhdisk.sh obj/ci-x86_64-boot.img 33554432 esp/*
 
 rm -f boot.log boot-monitor.sock
 set +e
-timeout 60 qemu-system-x86_64 -machine pc -m 256 -cpu qemu64,+pdpe1gb \
+timeout 60 qemu-system-x86_64 -machine "$machine" -m 256 -cpu qemu64,+pdpe1gb \
   -drive if=pflash,format=raw,readonly=on,file="$firmware/OVMF_CODE_4M.fd" \
   -drive if=pflash,format=raw,file=OVMF_VARS_4M.fd \
   -drive format=raw,file=obj/ci-x86_64-boot.img \
   -serial file:boot.log -display none \
-  -monitor unix:boot-monitor.sock,server=on,wait=off
+  -monitor unix:boot-monitor.sock,server=on,wait=off "${xhci_devices[@]}" &
+qemu_pid=$!
+input_exit=0
+if [ "${PTOS_TEST_XHCI:-0}" = 1 ]; then
+    python3 - <<'PYTEST'
+from pathlib import Path
+import socket
+import time
+
+log = Path("boot.log")
+deadline = time.monotonic() + 52
+while time.monotonic() < deadline:
+    if log.exists() and "Welcome to EmuCON2" in log.read_text(errors="replace"):
+        break
+    time.sleep(0.1)
+else:
+    raise SystemExit("EmuCON2 did not reach its prompt before the USB input test")
+
+with socket.socket(socket.AF_UNIX) as monitor:
+    monitor.connect("boot-monitor.sock")
+    for command in ("sendkey h", "sendkey e", "sendkey l", "sendkey p", "sendkey ret", "mouse_move 25 12"):
+        monitor.sendall((command + "\n").encode())
+        time.sleep(0.2)
+PYTEST
+    input_exit=$?
+fi
+wait "$qemu_pid"
 qemu_exit=$?
 set -e
 
@@ -216,6 +250,17 @@ fi
 if ! grep -q 'Welcome to EmuCON2' boot.log; then
   echo "::error::never reached the EmuCON2 shell prompt"
   exit 1
+fi
+
+if [ "${PTOS_TEST_XHCI:-0}" = 1 ]; then
+    test "$input_exit" = 0
+    grep -q 'xhci: PCI interrupt completions enabled' boot.log
+    grep -q 'xhci: command/event ring probe passed' boot.log
+    grep -q 'exit keyboard_probe success' boot.log
+    grep -q 'exit mouse_probe success' boot.log
+    grep -q '^Builtin commands:' boot.log
+    test "$(grep -c 'xhci: first interrupt report' boot.log)" = 2
+    echo "xHCI USB keyboard and mouse via PCI interrupts: PASS"
 fi
 
 echo "Boot test passed: reached the ring-3 EmuCON2 shell, no reset loop, no panic."

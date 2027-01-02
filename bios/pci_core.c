@@ -605,6 +605,21 @@ LONG pci_find_classcode(ULONG classcode, ULONG mask, UWORD index, PCI_HANDLE *ha
     return PCI_DEVICE_NOT_FOUND;
 }
 
+LONG pci_get_location(PCI_HANDLE handle, UBYTE *bus, UBYTE *dev, UBYTE *func)
+{
+    const pci_device_t *device = pci_device_from_handle(handle);
+
+    if (!device)
+        return PCI_BAD_HANDLE;
+    if (bus)
+        *bus = device->bus;
+    if (dev)
+        *dev = device->dev;
+    if (func)
+        *func = device->func;
+    return PCI_SUCCESSFUL;
+}
+
 LONG pci_read_config_byte(PCI_HANDLE handle, UWORD reg, UBYTE *value)
 {
     ULONG raw;

@@ -26,13 +26,12 @@ BOOL raspi_vl805_get_resources(raspi_vl805_resources_t *resources)
     PCI_HANDLE handle;
     pci_resource_t resource;
     ULONG bar0;
-    UBYTE irq;
     LONG ret;
 
     if (resources != 0) {
         resources->mmio_base = 0;
         resources->mmio_size = 0;
-        resources->irq = 0;
+        resources->pci = PCI_HANDLE_NONE;
     }
 
     ret = pci_find_classcode(VL805_XHCI_CLASSCODE, 0UL, 0, &handle);
@@ -64,15 +63,10 @@ BOOL raspi_vl805_get_resources(raspi_vl805_resources_t *resources)
         return FALSE;
     }
 
-    irq = 0;
-    ret = pci_read_config_byte(handle, PCI_CONFIG_INTERRUPT_LINE, &irq);
-    if ((ret != PCI_SUCCESSFUL) || (irq == 0xffU))
-        irq = 0;
-
     if (resources != 0) {
         resources->mmio_base = resource.start + resource.offset;
         resources->mmio_size = resource.length;
-        resources->irq = (UWORD)irq;
+        resources->pci = handle;
     }
 
     return TRUE;
