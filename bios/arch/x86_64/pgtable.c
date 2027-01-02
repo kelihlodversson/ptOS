@@ -14,6 +14,9 @@
 #define PTE_WRITABLE 0x2ULL
 #define PTE_USER     0x4ULL    /* ring-3 accessible; must be set at every level, not just the leaf */
 #define PTE_PS       0x80ULL   /* 2 MiB (PD) or 1 GiB (PDPT) page, context-dependent */
+#define PTE_PWT      0x08ULL
+#define PTE_PCD      0x10ULL
+#define PTE_PAT_4K   0x80ULL
 #define PTE_ADDR_MASK 0xFFFFFFFFFF000ULL
 #define PTE_NX       0x8000000000000000ULL /* no-execute leaf; needs EFER_NXE set first, see trap.c */
 
@@ -244,6 +247,62 @@ void x86_64_map_kernel_pages(UQUAD virt, UQUAD backing_phys, UQUAD count)
 {
     map_2m_range(virt, backing_phys, count);
     reload_cr3();
+}
+
+#define BOOT_MMIO_BASE 0xffffff0000000000ULL
+#define X86_64_PAT_MSR 0x277U
+#define X86_64_PAGE_4K_SIZE 4096ULL
+#define BOOT_MMIO_PAGES 512U
+
+static pgentry_t boot_mmio_pdpt[512] __attribute__((aligned(4096)));
+static pgentry_t boot_mmio_pd[512] __attribute__((aligned(4096)));
+static pgentry_t boot_mmio_pt[BOOT_MMIO_PAGES] __attribute__((aligned(4096)));
+static unsigned boot_mmio_used;
+
+volatile void *x86_64_map_boot_mmio(UQUAD phys, UQUAD size)
+{
+    const unsigned slot = (BOOT_MMIO_BASE >> 39) & 0x1ffU;
+    UQUAD offset = phys & (X86_64_PAGE_4K_SIZE - 1);
+    UQUAD base = phys - offset;
+    unsigned first = boot_mmio_used;
+    ULONG lo, hi;
+    UQUAD pat, flags;
+    unsigned pages;
+    unsigned i;
+
+    if (!size || base > PTE_ADDR_MASK || size - 1 > (PTE_ADDR_MASK | 0xfffULL) - phys ||
+        size > X86_64_PAGE_4K_SIZE * (BOOT_MMIO_PAGES - first) - offset ||
+        first == BOOT_MMIO_PAGES)
+        return NULL;
+
+    /* Select a UC PAT entry from the firmware's actual configuration. */
+    __asm__ volatile ("rdmsr" : "=a"(lo), "=d"(hi) : "c"(X86_64_PAT_MSR));
+    pat = ((UQUAD)hi << 32) | lo;
+    for (i = 0; i < 8; i++) {
+        if (!(pat & 0xffU))
+            break;
+        pat >>= 8;
+    }
+    if (i == 8)
+        return NULL;
+    flags = PTE_PRESENT | PTE_WRITABLE | PTE_NX |
+            ((i & 1) ? PTE_PWT : 0) | ((i & 2) ? PTE_PCD : 0) |
+            ((i & 4) ? PTE_PAT_4K : 0);
+
+    if (!first) {
+        if (pml4[slot] & PTE_PRESENT)
+            return NULL;
+        boot_mmio_pd[0] = phys_addr_of(boot_mmio_pt) | PTE_PRESENT | PTE_WRITABLE;
+        boot_mmio_pdpt[0] = phys_addr_of(boot_mmio_pd) | PTE_PRESENT | PTE_WRITABLE;
+        pml4[slot] = phys_addr_of(boot_mmio_pdpt) | PTE_PRESENT | PTE_WRITABLE;
+    }
+    pages = (offset + size + X86_64_PAGE_4K_SIZE - 1) / X86_64_PAGE_4K_SIZE;
+    for (i = 0; i < pages; i++)
+        boot_mmio_pt[first + i] = (base + i * X86_64_PAGE_4K_SIZE) | flags;
+    boot_mmio_used += pages;
+    reload_cr3();
+
+    return (volatile void *)(uintptr_t)(BOOT_MMIO_BASE + first * X86_64_PAGE_4K_SIZE + offset);
 }
 
 /*

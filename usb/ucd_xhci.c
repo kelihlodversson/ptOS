@@ -11,8 +11,7 @@
 #include "usb.h"
 #include "usb_api.h"
 #include "usb_io.h"
-#include "raspi_vl805.h"
-#include "raspi_int.h"
+#include "xhci_platform.h"
 #include "endian.h"
 #include "biosext.h"
 #include "ucd_xhci.h"
@@ -23,8 +22,13 @@ typedef char xhci_qword_size_check[(sizeof(xhci_qword_t) == 8U) ? 1 : -1];
 typedef char xhci_erst_entry_size_check[(sizeof(xhci_erst_entry_t) == 16U) ? 1 : -1];
 
 struct xhci_priv {
-    raspi_vl805_resources_t resources;
-    BOOL have_resources;
+    xhci_platform_t platform;
+    BOOL ac64;
+    UQUAD cmd_dma;
+    UQUAD event_dma;
+    UQUAD dcbaa_dma;
+    UQUAD erst_dma;
+    volatile UBYTE *doorbell;
     volatile UBYTE *cap_base;
     volatile UBYTE *op_base;
     volatile UBYTE *rt_base;
@@ -66,10 +70,7 @@ static long xhci_open(struct ucdif *u)
 
 static long xhci_close(struct ucdif *u)
 {
-    struct xhci_priv *priv;
-
-    priv = (struct xhci_priv *)u->ucd_priv;
-    priv->have_resources = FALSE;
+    (void)u;
     return E_OK;
 }
 
@@ -91,10 +92,10 @@ static void xhci_writel(volatile UBYTE *base, ULONG offset, ULONG value)
 /* 64-bit registers: write the low dword first, then the high dword --
  * per the xHCI spec, write order is irrelevant on implementations that
  * ignore the high dword, and mandatory (low first) on ones that don't. */
-static void xhci_writeq(volatile UBYTE *base, ULONG offset, ULONG addr_lo)
+static void xhci_writeq(volatile UBYTE *base, ULONG offset, UQUAD address)
 {
-    xhci_writel(base, offset, addr_lo);
-    xhci_writel(base, offset + 4UL, 0UL);
+    xhci_writel(base, offset, (ULONG)address);
+    xhci_writel(base, offset + 4UL, (ULONG)(address >> 32));
 }
 
 static BOOL xhci_wait_clear(volatile UBYTE *base, ULONG offset, ULONG mask, ULONG timeout_us)
@@ -105,7 +106,7 @@ static BOOL xhci_wait_clear(volatile UBYTE *base, ULONG offset, ULONG mask, ULON
     while (xhci_readl(base, offset) & mask) {
         if (waited >= timeout_us)
             return FALSE;
-        raspi_delay_us(10UL);
+        udelay(10UL);
         waited += 10UL;
     }
     return TRUE;
@@ -119,7 +120,7 @@ static BOOL xhci_wait_set(volatile UBYTE *base, ULONG offset, ULONG mask, ULONG 
     while (!(xhci_readl(base, offset) & mask)) {
         if (waited >= timeout_us)
             return FALSE;
-        raspi_delay_us(10UL);
+        udelay(10UL);
         waited += 10UL;
     }
     return TRUE;
@@ -165,12 +166,91 @@ static BOOL xhci_hw_reset(struct xhci_priv *priv)
     return TRUE;
 }
 
-DEFINE_ALIGN_BUFFER(xhci_qword_t, xhci_dcbaa, XHCI_MAX_SLOTS_ENABLED + 1U, XHCI_DMA_ALIGN);
-DEFINE_ALIGN_BUFFER(xhci_trb_t, xhci_cmd_ring, XHCI_TRBS_PER_SEGMENT, XHCI_DMA_ALIGN);
-DEFINE_ALIGN_BUFFER(xhci_trb_t, xhci_event_ring, XHCI_TRBS_PER_SEGMENT, XHCI_DMA_ALIGN);
-DEFINE_ALIGN_BUFFER(xhci_erst_entry_t, xhci_erst, 1U, XHCI_DMA_ALIGN);
-DEFINE_ALIGN_BUFFER(xhci_qword_t, xhci_scratchpad_array, XHCI_MAX_SCRATCHPAD_BUFS, XHCI_DMA_ALIGN);
-DEFINE_ALIGN_BUFFER(UBYTE, xhci_scratchpad_bufs, XHCI_MAX_SCRATCHPAD_BUFS * XHCI_PAGE_SIZE, XHCI_PAGE_SIZE);
+static xhci_qword_t xhci_dcbaa[XHCI_MAX_SLOTS_ENABLED + 1U] __aligned(XHCI_DMA_ALIGN);
+static xhci_trb_t xhci_cmd_ring[XHCI_TRBS_PER_SEGMENT] __aligned(XHCI_DMA_ALIGN);
+static xhci_trb_t xhci_event_ring[XHCI_TRBS_PER_SEGMENT] __aligned(XHCI_DMA_ALIGN);
+static xhci_erst_entry_t xhci_erst __aligned(XHCI_DMA_ALIGN);
+static xhci_qword_t xhci_scratchpad_array[XHCI_MAX_SCRATCHPAD_BUFS] __aligned(XHCI_DMA_ALIGN);
+static UBYTE xhci_scratchpad_bufs[XHCI_MAX_SCRATCHPAD_BUFS][XHCI_PAGE_SIZE] __aligned(XHCI_PAGE_SIZE);
+
+static BOOL xhci_dma(struct xhci_priv *priv, const void *buf, ULONG size, ULONG align, UQUAD *addr)
+{
+    if (!xhci_platform_dma(buf, size, addr) || (*addr & (align - 1)))
+        return FALSE;
+    return priv->ac64 || (*addr <= UINT32_MAX && size - 1 <= UINT32_MAX - *addr);
+}
+
+static void xhci_store_address(xhci_qword_t *entry, UQUAD address)
+{
+    entry->lo = cpu2le32((ULONG)address);
+    entry->hi = cpu2le32((ULONG)(address >> 32));
+}
+
+static BOOL xhci_in_bar(const struct xhci_priv *priv, ULONG start, ULONG size)
+{
+    return start <= priv->platform.length && size <= priv->platform.length - start;
+}
+
+static BOOL xhci_get_layout(struct xhci_priv *priv)
+{
+    ULONG caplength, rtsoff, dboff, hcc;
+    ULONG hcs1;
+
+    if (!xhci_in_bar(priv, 0, XHCI_CAP_RTSOFF + 4U))
+        return FALSE;
+
+    priv->cap_base = priv->platform.mmio;
+    caplength = xhci_readb(priv->cap_base, XHCI_CAP_CAPLENGTH);
+    if (caplength < 0x20U || (caplength & 3))
+        return FALSE;
+
+    hcs1 = xhci_readl(priv->cap_base, XHCI_CAP_HCSPARAMS1);
+    priv->max_ports = XHCI_HCS1_MAX_PORTS(hcs1);
+    priv->max_slots = XHCI_HCS1_MAX_SLOTS(hcs1);
+    rtsoff = xhci_readl(priv->cap_base, XHCI_CAP_RTSOFF) & ~0x1fUL;
+    dboff = xhci_readl(priv->cap_base, XHCI_CAP_DBOFF) & ~3UL;
+    if (!priv->max_slots || !priv->max_ports ||
+        !xhci_in_bar(priv, caplength, XHCI_OP_PORTSC(priv->max_ports - 1U) + 4U) ||
+        !xhci_in_bar(priv, rtsoff, XHCI_RT_IR0_ERDP + 8U) ||
+        !xhci_in_bar(priv, dboff, 4))
+        return FALSE;
+
+    priv->op_base = priv->cap_base + caplength;
+    priv->rt_base = priv->cap_base + rtsoff;
+    priv->doorbell = priv->cap_base + dboff;
+    hcc = xhci_readl(priv->cap_base, XHCI_CAP_HCCPARAMS1);
+    priv->ac64 = (hcc & XHCI_HCC_AC64) != 0;
+    return TRUE;
+}
+
+static BOOL xhci_take_ownership(struct xhci_priv *priv)
+{
+    ULONG pos = XHCI_HCC_XECP(xhci_readl(priv->cap_base, XHCI_CAP_HCCPARAMS1));
+
+    while (pos) {
+        ULONG cap, next;
+
+        if (!xhci_in_bar(priv, pos, 4))
+            return FALSE;
+        cap = xhci_readl(priv->cap_base, pos);
+        if ((cap & 0xffU) == XHCI_EXT_CAP_LEGACY) {
+            if (!xhci_in_bar(priv, pos, 8))
+                return FALSE;
+            writeb(1, priv->cap_base + pos + XHCI_LEGACY_OS_OWNED);
+            if (!xhci_wait_clear(priv->cap_base, pos, XHCI_LEGACY_BIOS_OWNED,
+                                 XHCI_HANDOFF_TIMEOUT_US))
+                return FALSE;
+            /* Disable legacy SMI enables without clearing pending W1C bits. */
+            xhci_writel(priv->cap_base, pos + XHCI_LEGACY_CONTROL, 0);
+            return TRUE;
+        }
+        next = XHCI_EXT_CAP_NEXT(cap);
+        if (!next)
+            break;
+        pos += next;
+    }
+    return TRUE;
+}
 
 /* CONFIG.MaxSlotsEn is capped at XHCI_MAX_SLOTS_ENABLED regardless of what
  * the hardware reports, so the statically-sized DCBAA/context tables never
@@ -178,31 +258,18 @@ DEFINE_ALIGN_BUFFER(UBYTE, xhci_scratchpad_bufs, XHCI_MAX_SCRATCHPAD_BUFS * XHCI
  * the hardware maximum. */
 static void xhci_configure_slots(struct xhci_priv *priv)
 {
-    ULONG hcs1;
-    ULONG hw_max_slots;
+    priv->slots_enabled = priv->max_slots < XHCI_MAX_SLOTS_ENABLED
+        ? priv->max_slots : XHCI_MAX_SLOTS_ENABLED;
 
-    hcs1 = xhci_readl(priv->cap_base, XHCI_CAP_HCSPARAMS1);
-    hw_max_slots = XHCI_HCS1_MAX_SLOTS(hcs1);
-    priv->max_slots = (UWORD)hw_max_slots;
-    priv->slots_enabled = (hw_max_slots < (ULONG)XHCI_MAX_SLOTS_ENABLED)
-        ? (UWORD)hw_max_slots
-        : (UWORD)XHCI_MAX_SLOTS_ENABLED;
-
-    KINFO(("xhci: %lu slots available, %u enabled\n", hw_max_slots, priv->slots_enabled));
+    KINFO(("xhci: %u slots available, %u enabled\n", priv->max_slots, priv->slots_enabled));
 
     xhci_writel(priv->op_base, XHCI_OP_CONFIG, (ULONG)priv->slots_enabled);
 }
 
 static void xhci_init_dcbaa(void)
 {
-    ULONG i;
-
-    for (i = 0UL; i < (ULONG)(XHCI_MAX_SLOTS_ENABLED + 1U); i++) {
-        xhci_dcbaa[i].lo = 0UL;
-        xhci_dcbaa[i].hi = 0UL;
-    }
-    flush_data_cache((void *)xhci_dcbaa,
-                      (long)((ULONG)(XHCI_MAX_SLOTS_ENABLED + 1U) * sizeof(xhci_qword_t)));
+    memset(xhci_dcbaa, 0, sizeof(xhci_dcbaa));
+    flush_data_cache(xhci_dcbaa, sizeof(xhci_dcbaa));
 }
 
 /*
@@ -216,30 +283,14 @@ static void xhci_init_dcbaa(void)
  */
 static void xhci_init_command_ring(struct xhci_priv *priv)
 {
-    ULONG i;
-    ULONG addr;
-    ULONG last;
+    xhci_trb_t *link = &xhci_cmd_ring[XHCI_TRBS_PER_SEGMENT - 1U];
 
-    last = (ULONG)(XHCI_TRBS_PER_SEGMENT - 1U);
-    for (i = 0UL; i < last; i++) {
-        xhci_cmd_ring[i].param_lo = 0UL;
-        xhci_cmd_ring[i].param_hi = 0UL;
-        xhci_cmd_ring[i].status = 0UL;
-        xhci_cmd_ring[i].control = 0UL;
-    }
-
-    addr = virt_to_phys(xhci_cmd_ring);
-    xhci_cmd_ring[last].param_lo = addr;
-    xhci_cmd_ring[last].param_hi = 0UL;
-    xhci_cmd_ring[last].status = 0UL;
-    xhci_cmd_ring[last].control = XHCI_TRB_TYPE(XHCI_TRB_TYPE_LINK) | XHCI_TRB_LINK_TOGGLE;
-
-    flush_data_cache((void *)xhci_cmd_ring, (long)((ULONG)XHCI_TRBS_PER_SEGMENT * sizeof(xhci_trb_t)));
-
-    /* CRCR low dword: 64-byte-aligned ring address with the initial Ring
-     * Cycle State (1) OR'd into the low bits the alignment guarantees
-     * are zero. */
-    xhci_writeq(priv->op_base, XHCI_OP_CRCR, addr | 1UL);
+    memset(xhci_cmd_ring, 0, sizeof(xhci_cmd_ring));
+    link->param_lo = cpu2le32((ULONG)priv->cmd_dma);
+    link->param_hi = cpu2le32((ULONG)(priv->cmd_dma >> 32));
+    link->control = cpu2le32(XHCI_TRB_TYPE(XHCI_TRB_TYPE_LINK) | XHCI_TRB_LINK_TOGGLE);
+    flush_data_cache(xhci_cmd_ring, sizeof(xhci_cmd_ring));
+    xhci_writeq(priv->op_base, XHCI_OP_CRCR, priv->cmd_dma | 1U);
 }
 
 /*
@@ -252,28 +303,18 @@ static void xhci_init_command_ring(struct xhci_priv *priv)
  */
 static void xhci_init_event_ring(struct xhci_priv *priv)
 {
-    ULONG i;
-    ULONG addr;
+    memset(xhci_event_ring, 0, sizeof(xhci_event_ring));
+    flush_data_cache(xhci_event_ring, sizeof(xhci_event_ring));
 
-    for (i = 0UL; i < (ULONG)XHCI_TRBS_PER_SEGMENT; i++) {
-        xhci_event_ring[i].param_lo = 0UL;
-        xhci_event_ring[i].param_hi = 0UL;
-        xhci_event_ring[i].status = 0UL;
-        xhci_event_ring[i].control = 0UL;
-    }
-    flush_data_cache((void *)xhci_event_ring,
-                      (long)((ULONG)XHCI_TRBS_PER_SEGMENT * sizeof(xhci_trb_t)));
+    xhci_erst.seg_addr_lo = cpu2le32((ULONG)priv->event_dma);
+    xhci_erst.seg_addr_hi = cpu2le32((ULONG)(priv->event_dma >> 32));
+    xhci_erst.seg_size = cpu2le32(XHCI_TRBS_PER_SEGMENT);
+    xhci_erst.rsvd = 0;
+    flush_data_cache(&xhci_erst, sizeof(xhci_erst));
 
-    addr = virt_to_phys(xhci_event_ring);
-    xhci_erst[0].seg_addr_lo = addr;
-    xhci_erst[0].seg_addr_hi = 0UL;
-    xhci_erst[0].seg_size = (ULONG)XHCI_TRBS_PER_SEGMENT;
-    xhci_erst[0].rsvd = 0UL;
-    flush_data_cache((void *)xhci_erst, (long)sizeof(xhci_erst_entry_t));
-
-    xhci_writeq(priv->rt_base, XHCI_RT_IR0_ERDP, addr);
-    xhci_writel(priv->rt_base, XHCI_RT_IR0_ERSTSZ, 1UL);
-    xhci_writeq(priv->rt_base, XHCI_RT_IR0_ERSTBA, virt_to_phys(xhci_erst));
+    xhci_writeq(priv->rt_base, XHCI_RT_IR0_ERDP, priv->event_dma);
+    xhci_writel(priv->rt_base, XHCI_RT_IR0_ERSTSZ, 1);
+    xhci_writeq(priv->rt_base, XHCI_RT_IR0_ERSTBA, priv->erst_dma);
 }
 
 /*
@@ -288,59 +329,28 @@ static void xhci_init_event_ring(struct xhci_priv *priv)
  */
 static BOOL xhci_init_scratchpad(struct xhci_priv *priv)
 {
-    ULONG hcs2;
-    ULONG num_sp;
-    ULONG page_size_bits;
-    ULONG page_size;
+    ULONG hcs2 = xhci_readl(priv->cap_base, XHCI_CAP_HCSPARAMS2);
+    ULONG count = XHCI_HCS2_MAX_SCRATCHPAD(hcs2);
     ULONG i;
-    ULONG addr;
+    UQUAD addr;
 
-    hcs2 = xhci_readl(priv->cap_base, XHCI_CAP_HCSPARAMS2);
-    num_sp = XHCI_HCS2_MAX_SCRATCHPAD(hcs2);
-
-    if (num_sp == 0UL) {
+    if (!count)
         return TRUE;
-    }
-    if (num_sp > (ULONG)XHCI_MAX_SCRATCHPAD_BUFS) {
-        KINFO(("xhci: %lu scratchpad buffers required, only %lu supported\n",
-               num_sp, (ULONG)XHCI_MAX_SCRATCHPAD_BUFS));
+    if (count > XHCI_MAX_SCRATCHPAD_BUFS ||
+        !(xhci_readl(priv->op_base, XHCI_OP_PAGESIZE) & 1U))
         return FALSE;
-    }
 
-    page_size_bits = xhci_readl(priv->op_base, XHCI_OP_PAGESIZE) & 0xffffUL;
-    for (i = 0UL; i < 16UL; i++) {
-        if (page_size_bits & 1UL)
-            break;
-        page_size_bits >>= 1;
+    for (i = 0; i < count; i++) {
+        if (!xhci_dma(priv, xhci_scratchpad_bufs[i], XHCI_PAGE_SIZE, XHCI_PAGE_SIZE, &addr))
+            return FALSE;
+        xhci_store_address(&xhci_scratchpad_array[i], addr);
     }
-    if (i == 16UL) {
-        KINFO(("xhci: PAGESIZE register reports no valid page size\n"));
+    flush_data_cache(xhci_scratchpad_bufs, count * XHCI_PAGE_SIZE);
+    flush_data_cache(xhci_scratchpad_array, count * sizeof(xhci_qword_t));
+    if (!xhci_dma(priv, xhci_scratchpad_array, sizeof(xhci_scratchpad_array), 64, &addr))
         return FALSE;
-    }
-    page_size = 4096UL << i;
-    if (page_size != XHCI_PAGE_SIZE) {
-        KINFO(("xhci: unsupported hardware page size %lu (only %lu supported)\n",
-               page_size, XHCI_PAGE_SIZE));
-        return FALSE;
-    }
-
-    if (((ULONG)xhci_scratchpad_bufs & (XHCI_PAGE_SIZE - 1UL)) != 0UL) {
-        KINFO(("xhci: scratchpad buffer pool is not page-aligned\n"));
-        return FALSE;
-    }
-
-    for (i = 0UL; i < num_sp; i++) {
-        addr = virt_to_phys(xhci_scratchpad_bufs + (i * XHCI_PAGE_SIZE));
-        xhci_scratchpad_array[i].lo = addr;
-        xhci_scratchpad_array[i].hi = 0UL;
-    }
-    flush_data_cache((void *)xhci_scratchpad_bufs, (long)(num_sp * XHCI_PAGE_SIZE));
-    flush_data_cache((void *)xhci_scratchpad_array, (long)(num_sp * sizeof(xhci_qword_t)));
-
-    xhci_dcbaa[0].lo = virt_to_phys(xhci_scratchpad_array);
-    xhci_dcbaa[0].hi = 0UL;
-    flush_data_cache((void *)&xhci_dcbaa[0], (long)sizeof(xhci_qword_t));
-
+    xhci_store_address(&xhci_dcbaa[0], addr);
+    flush_data_cache(xhci_dcbaa, sizeof(xhci_dcbaa));
     return TRUE;
 }
 
@@ -357,102 +367,105 @@ static BOOL xhci_hw_start(struct xhci_priv *priv)
 
 static void xhci_trace_ports(struct xhci_priv *priv)
 {
-    ULONG hcs1;
-    ULONG hw_max_ports;
-    ULONG n;
-    ULONG port;
-    ULONG value;
-    ULONG speed;
+    unsigned port;
+    unsigned count = priv->max_ports < XHCI_MAX_PORTS_TRACED
+        ? priv->max_ports : XHCI_MAX_PORTS_TRACED;
 
-    hcs1 = xhci_readl(priv->cap_base, XHCI_CAP_HCSPARAMS1);
-    hw_max_ports = XHCI_HCS1_MAX_PORTS(hcs1);
-    priv->max_ports = (UWORD)hw_max_ports;
+    KINFO(("xhci: %u root hub ports\n", priv->max_ports));
+    for (port = 0; port < count; port++) {
+        ULONG value = xhci_readl(priv->op_base, XHCI_OP_PORTSC(port));
+        unsigned speed = (value & XHCI_PORTSC_SPEED_MASK) >> XHCI_PORTSC_SPEED_SHIFT;
 
-    KINFO(("xhci: %lu root hub ports\n", hw_max_ports));
-
-    n = (hw_max_ports < (ULONG)XHCI_MAX_PORTS_TRACED) ? hw_max_ports : (ULONG)XHCI_MAX_PORTS_TRACED;
-
-    for (port = 0UL; port < n; port++) {
-        value = xhci_readl(priv->op_base, XHCI_OP_PORTSC(port));
-        speed = (value & XHCI_PORTSC_SPEED_MASK) >> XHCI_PORTSC_SPEED_SHIFT;
-        KINFO(("xhci: port %lu: connect=%lu enabled=%lu speed=%lu\n",
-               port + 1UL,
-               (value & XHCI_PORTSC_CCS) ? 1UL : 0UL,
-               (value & XHCI_PORTSC_PED) ? 1UL : 0UL,
-               speed));
+        KINFO(("xhci: port %u: connect=%u enabled=%u speed=%u\n",
+               port + 1, (value & XHCI_PORTSC_CCS) != 0,
+               (value & XHCI_PORTSC_PED) != 0, speed));
     }
+}
+
+static BOOL xhci_command_probe(struct xhci_priv *priv)
+{
+    ULONG waited, index = 0;
+    xhci_trb_t *command = &xhci_cmd_ring[0];
+
+    command->control = cpu2le32(XHCI_TRB_TYPE(XHCI_TRB_TYPE_CMD_NOOP) | XHCI_TRB_CYCLE);
+    flush_data_cache(command, sizeof(*command));
+    xhci_writel(priv->doorbell, 0, 0);
+
+    for (waited = 0; waited < XHCI_COMMAND_TIMEOUT_US; waited += 10U) {
+        const volatile xhci_trb_t *event = &xhci_event_ring[index];
+        ULONG control, status;
+        UQUAD address;
+
+        invalidate_data_cache(&xhci_event_ring[index], sizeof(*event));
+        control = le2cpu32(event->control);
+        if (!(control & XHCI_TRB_CYCLE)) {
+            udelay(10);
+            continue;
+        }
+        data_mem_barrier();
+        address = ((UQUAD)le2cpu32(event->param_hi) << 32) | le2cpu32(event->param_lo);
+        status = le2cpu32(event->status);
+        index++;
+        xhci_writeq(priv->rt_base, XHCI_RT_IR0_ERDP,
+                    (priv->event_dma + index * sizeof(*event)) | XHCI_ERDP_BUSY);
+        if (((control >> XHCI_TRB_TYPE_SHIFT) & 0x3fU) == XHCI_TRB_TYPE_CMD_EVENT)
+            return address == priv->cmd_dma && XHCI_TRB_COMPLETION(status) == XHCI_COMPLETION_SUCCESS;
+        if (index == XHCI_TRBS_PER_SEGMENT - 1U)
+            break;
+    }
+    return FALSE;
 }
 
 static long xhci_lowlevel_init(struct xhci_priv *priv)
 {
-    UBYTE caplength;
-    ULONG rtsoff;
+    UWORD command;
+    long result = EOPNOTSUPP;
 
-    priv->have_resources = raspi_vl805_get_resources(&priv->resources);
-    if (!priv->have_resources) {
-        KINFO(("xhci: VL805 controller not available\n"));
+    if (!xhci_platform_probe(&priv->platform)) {
+        KINFO(("xhci: PCI controller resources unavailable\n"));
         return EOPNOTSUPP;
     }
-
-    KINFO(("xhci: MMIO 0x%lx size 0x%lx irq %u\n",
-           priv->resources.mmio_base,
-           priv->resources.mmio_size,
-           priv->resources.irq));
-
-    priv->cap_base = (volatile UBYTE *)priv->resources.mmio_base;
-    caplength = xhci_readb(priv->cap_base, XHCI_CAP_CAPLENGTH);
-    priv->op_base = priv->cap_base + caplength;
-
-    rtsoff = xhci_readl(priv->cap_base, XHCI_CAP_RTSOFF) & ~0x1fUL;
-    priv->rt_base = priv->cap_base + rtsoff;
-
-    if (!xhci_hw_reset(priv)) {
-        return ETIMEDOUT;
-    }
-    KINFO(("xhci: controller reset complete\n"));
+    command = priv->platform.pci_command;
+    if (!xhci_get_layout(priv) || !xhci_take_ownership(priv) ||
+        !xhci_hw_reset(priv))
+        goto restore_pci;
 
     xhci_configure_slots(priv);
     xhci_init_dcbaa();
+    if (!xhci_dma(priv, xhci_dcbaa, sizeof(xhci_dcbaa), 64, &priv->dcbaa_dma) ||
+        !xhci_dma(priv, xhci_cmd_ring, sizeof(xhci_cmd_ring), 64, &priv->cmd_dma) ||
+        !xhci_dma(priv, xhci_event_ring, sizeof(xhci_event_ring), 64, &priv->event_dma) ||
+        !xhci_dma(priv, &xhci_erst, sizeof(xhci_erst), 64, &priv->erst_dma) ||
+        !xhci_init_scratchpad(priv)) {
+        KINFO(("xhci: controller DMA requirements cannot be met\n"));
+        goto restore_pci;
+    }
+
     xhci_init_command_ring(priv);
-    xhci_writeq(priv->op_base, XHCI_OP_DCBAAP, virt_to_phys(xhci_dcbaa));
+    xhci_writeq(priv->op_base, XHCI_OP_DCBAAP, priv->dcbaa_dma);
     xhci_init_event_ring(priv);
+    xhci_writel(priv->op_base, XHCI_OP_DNCTRL, 0);
 
-    if (!xhci_init_scratchpad(priv)) {
-        return EOPNOTSUPP;
+    if (pci_write_config_word(priv->platform.pci, PCI_CONFIG_COMMAND,
+                              command | PCI_COMMAND_MEMORY | PCI_COMMAND_BUS_MASTER) != PCI_SUCCESSFUL)
+        goto restore_pci;
+    if (!xhci_hw_start(priv) || !xhci_command_probe(priv)) {
+        KINFO(("xhci: command/event ring probe failed\n"));
+        result = ETIMEDOUT;
+    } else {
+        xhci_trace_ports(priv);
+        KINFO(("xhci: command/event ring probe passed\n"));
     }
 
-    xhci_writel(priv->op_base, XHCI_OP_DNCTRL, 0UL);
-
-    if (!xhci_hw_start(priv)) {
-        KINFO(("xhci: controller did not start\n"));
-        return ETIMEDOUT;
+    /* Until transfer servicing exists, leave no active DMA on return. */
+    if (!xhci_hw_reset(priv)) {
+        command &= ~PCI_COMMAND_BUS_MASTER;
+        result = ETIMEDOUT;
     }
-    KINFO(("xhci: controller running\n"));
 
-    xhci_trace_ports(priv);
-
-    KINFO(("xhci: bring-up complete; transfer support is not implemented yet\n"));
-
-    /*
-     * Once this returns E_OK, ucd_register() proceeds to allocate a root
-     * hub device and call usb_new_device() -- which will fail at its
-     * first control transfer (SUBMIT_CONTROL_MSG is still EOPNOTSUPP) and
-     * be torn down by usb/ucd.c's existing failure path, without ever
-     * calling LOWLEVEL_STOP. root_hub_dev (this file's static) is left
-     * pointing at the now-freed device as a result -- harmless today
-     * since nothing else reads it, but worth knowing for a later stage.
-     * Separately, since nothing will halt this controller once that
-     * happens, halt it proactively here rather than leave it running
-     * with nothing servicing its Event Ring (Port Status Change Events
-     * would otherwise accumulate in the 64-entry ring indefinitely).
-     * xhci_hw_reset() already implements the correct stop + HCRST +
-     * CNR-wait sequence; its result is ignored since bring-up itself
-     * already succeeded by this point -- a failure to re-halt cleanly
-     * doesn't undo the fact that reset/start/port-trace all worked.
-     */
-    (void)xhci_hw_reset(priv);
-
-    return E_OK;
+restore_pci:
+    pci_write_config_word(priv->platform.pci, PCI_CONFIG_COMMAND, command);
+    return result;
 }
 
 static long xhci_ioctl(struct ucdif *u, short cmd, long arg)
@@ -465,7 +478,6 @@ static long xhci_ioctl(struct ucdif *u, short cmd, long arg)
     case LOWLEVEL_INIT:
         return xhci_lowlevel_init(priv);
     case LOWLEVEL_STOP:
-        priv->have_resources = FALSE;
         return E_OK;
     case SUBMIT_CONTROL_MSG:
     case SUBMIT_BULK_MSG:

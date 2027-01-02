@@ -8,12 +8,12 @@
 #ifndef RASPI_VL805_H
 #define RASPI_VL805_H
 
-#include "portab.h"
+#include "pci.h"
 
 typedef struct {
     ULONG mmio_base;
     ULONG mmio_size;
-    UWORD irq;
+    PCI_HANDLE pci;
 } raspi_vl805_resources_t;
 
 BOOL raspi_vl805_get_resources(raspi_vl805_resources_t *resources);

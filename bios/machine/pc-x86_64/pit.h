@@ -21,5 +21,6 @@
  * before something is ready to handle it.
  */
 void x86_64_pit_init(UWORD hz);
+void x86_64_pit_delay_us(ULONG us);
 
 #endif /* PC_X86_64_PIT_H */

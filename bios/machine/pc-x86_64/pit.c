@@ -14,6 +14,7 @@
 
 #include "portab.h"
 #include "io.h"
+#include "kowner.h"
 #include "pit.h"
 
 #define PIT_CHANNEL0_DATA 0x40
@@ -31,6 +32,12 @@
  * the resulting ~0.0026% rate error is far smaller than this tick's own
  * consumers (key repeat timing, VBL emulation) need to be exact to. */
 #define PIT_INPUT_HZ 1193182UL
+#define PIT_CHANNEL2_DATA 0x42
+#define PIT_CHANNEL2_MODE0_LOHI 0xb0
+#define PIT_PORT_B 0x61
+#define PIT2_GATE 0x01
+#define PIT2_SPEAKER 0x02
+#define PIT2_OUTPUT 0x20
 
 void x86_64_pit_init(UWORD hz)
 {
@@ -39,4 +46,30 @@ void x86_64_pit_init(UWORD hz)
     port_outb(PIT_COMMAND, PIT_CMD_CHANNEL0_MODE2_LOHI);
     port_outb(PIT_CHANNEL0_DATA, (UBYTE)(divisor & 0xFF));
     port_outb(PIT_CHANNEL0_DATA, (UBYTE)((divisor >> 8) & 0xFF));
+}
+
+/* Channel 2 can be polled even before the IRQ0 clock is enabled. */
+void x86_64_pit_delay_us(ULONG us)
+{
+    while (us) {
+        ULONG chunk = us > 10000UL ? 10000UL : us;
+        ULONG ticks = (chunk * 1194UL + 999UL) / 1000UL;
+        ULONG polls = 200000UL;
+        uintptr_t flags = kowner_irq_save();
+        UBYTE port_b = port_inb(PIT_PORT_B);
+        UBYTE quiet = port_b & ~(PIT2_GATE | PIT2_SPEAKER);
+
+        port_outb(PIT_PORT_B, quiet);
+        port_outb(PIT_COMMAND, PIT_CHANNEL2_MODE0_LOHI);
+        port_outb(PIT_CHANNEL2_DATA, (UBYTE)ticks);
+        port_outb(PIT_CHANNEL2_DATA, (UBYTE)(ticks >> 8));
+        port_outb(PIT_PORT_B, quiet | PIT2_GATE);
+        while (!(port_inb(PIT_PORT_B) & PIT2_OUTPUT) && --polls)
+            ;
+        port_outb(PIT_PORT_B, port_b);
+        kowner_irq_restore(flags);
+        if (!polls)
+            return;
+        us -= chunk;
+    }
 }

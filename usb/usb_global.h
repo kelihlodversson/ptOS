@@ -39,18 +39,6 @@
 #include "raspi_int.h"
 #endif
 
-#ifndef MACHINE_RPI
-static inline ULONG phys_to_bus(ULONG phys)
-{
-    return phys;
-}
-
-static inline ULONG bus_to_phys(ULONG bus)
-{
-    return bus;
-}
-#endif
-
 typedef char Path[MAXPATHLEN];
 
 /*
@@ -70,8 +58,10 @@ typedef char Path[MAXPATHLEN];
 #define mdelay(x)     raspi_delay_ms(x)
 #define udelay(x)     raspi_delay_us(x)
 #define get_timer(x) raspi_get_timer(x)
-#else
-#error "The USB driver can currently only be compiled on RPI"
+#elif defined(MACHINE_PC_X86_64)
+#include "pit.h"
+#define mdelay(x)    x86_64_pit_delay_us((x) * 1000UL)
+#define udelay(x)    x86_64_pit_delay_us(x)
 #endif
 
 #define min3(x,y,z) ((x)<(y)?((x)<(z)?(x):(z)):((y)<(z)?(y):(z)))

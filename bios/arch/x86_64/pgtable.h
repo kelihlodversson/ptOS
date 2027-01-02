@@ -113,6 +113,10 @@ void x86_64_drop_identity_map(void);
  */
 void x86_64_map_kernel_pages(UQUAD virt, UQUAD backing_phys, UQUAD count);
 
+/* Permanently map an MMIO range uncached before creating user PML4s.
+ * The small boot window is shared by all later address spaces. */
+volatile void *x86_64_map_boot_mmio(UQUAD phys, UQUAD size);
+
 /*
  * True iff virt is backed by a present mapping in this kernel's own page
  * tables, checked read-only (never allocates, unlike

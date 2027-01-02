@@ -156,7 +156,7 @@ LONG usb_submit_async_int_msg(struct usb_async_int_msg *msg)
         return -1;
 
     ucd = msg->dev->controller;
-    return (*ucd->ioctl)(ucd, SUBMIT_ASYNC_INT_MSG, (LONG)msg);
+    return (*ucd->ioctl)(ucd, SUBMIT_ASYNC_INT_MSG, (long)(uintptr_t)msg);
 }
 
 LONG usb_cancel_async_int_msg(struct usb_async_int_msg *msg)
@@ -167,7 +167,7 @@ LONG usb_cancel_async_int_msg(struct usb_async_int_msg *msg)
         return -1;
 
     ucd = msg->dev->controller;
-    return (*ucd->ioctl)(ucd, CANCEL_ASYNC_INT_MSG, (LONG)msg);
+    return (*ucd->ioctl)(ucd, CANCEL_ASYNC_INT_MSG, (long)(uintptr_t)msg);
 }
 
 /*

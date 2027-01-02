@@ -1,5 +1,5 @@
 /*
- * xhci_hw.h - xHCI register layout and TRB definitions (BCM2711/VL805)
+ * xhci_hw.h - xHCI register layout and TRB definitions
  *
  * This file is distributed under the GPL, version 2 or at your
  * option any later version.  See doc/license.txt for details.
@@ -18,6 +18,15 @@
 #define XHCI_CAP_HCCPARAMS1  0x10U   /* ULONG */
 #define XHCI_CAP_DBOFF       0x14U   /* ULONG */
 #define XHCI_CAP_RTSOFF      0x18U   /* ULONG */
+
+/* HCCPARAMS1 and extended capabilities */
+#define XHCI_HCC_AC64           0x01UL
+#define XHCI_HCC_XECP(p)        (((p) >> 16) * 4U)
+#define XHCI_EXT_CAP_LEGACY     1U
+#define XHCI_EXT_CAP_NEXT(p)    ((((p) >> 8) & 0xffU) * 4U)
+#define XHCI_LEGACY_BIOS_OWNED (1UL << 16)
+#define XHCI_LEGACY_OS_OWNED   3U
+#define XHCI_LEGACY_CONTROL    4U
 
 /* HCSPARAMS1 fields */
 #define XHCI_HCS1_MAX_SLOTS(p)   ((p) & 0xffUL)
@@ -71,7 +80,12 @@ typedef struct {
 #define XHCI_TRB_LINK_TOGGLE    0x00000002UL
 #define XHCI_TRB_TYPE_SHIFT     10U
 #define XHCI_TRB_TYPE(t)        (((ULONG)(t)) << XHCI_TRB_TYPE_SHIFT)
-#define XHCI_TRB_TYPE_LINK      6UL
+#define XHCI_TRB_TYPE_LINK      6U
+#define XHCI_TRB_TYPE_CMD_NOOP  23U
+#define XHCI_TRB_TYPE_CMD_EVENT 33U
+#define XHCI_TRB_COMPLETION(p)  ((p) >> 24)
+#define XHCI_COMPLETION_SUCCESS 1U
+#define XHCI_ERDP_BUSY          0x08U
 
 /* A plain 64-bit DMA pointer stored in RAM (DCBAA entries, scratchpad array
  * entries) -- not a register, just memory the controller reads via DMA. */
@@ -99,5 +113,7 @@ typedef struct {
  * real xHCI driver (U-Boot's XHCI_MAX_HALT_USEC/XHCI_MAX_RESET_USEC). */
 #define XHCI_HALT_TIMEOUT_US     16000UL
 #define XHCI_RESET_TIMEOUT_US    250000UL
+#define XHCI_HANDOFF_TIMEOUT_US  1000000UL
+#define XHCI_COMMAND_TIMEOUT_US  250000UL
 
 #endif /* XHCI_HW_H */
